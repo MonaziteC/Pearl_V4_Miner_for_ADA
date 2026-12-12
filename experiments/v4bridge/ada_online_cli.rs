@@ -1332,6 +1332,7 @@ fn real_main()->Result<bool>{
     let result=run(s,exe);
     let ok=result.is_ok()||ui::stopping();
     if let Err(e)=result{trace!("[ADA_SESSION_END] user_cancelled={} detail={e:#}",u8::from(ui::stopping()));}
+    trace!("{}",work::fold13_census_summary());
     ui.finish(ok,MACS);
     Ok(ok)
 }
