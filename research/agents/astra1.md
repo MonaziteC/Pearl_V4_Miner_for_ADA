@@ -1,6 +1,11 @@
 # Astra1 · astra1
 
-状态为待接管。共享参考为 [QEarly F](../BASELINE.md)。尚未导入旧工作区中未推送的实验。
+## 2026-12-12 19:09 UTC · 接手与预登记
+
+- 仅 astra1。开始时 main、dev、astra1 同为 `51351312d66476462ee69d59fc9f201794fe5900`；已读主线规则、两份历史、交接、状态、基线、归档与相关源码。使用 [QEarly F 709 Fold13](../BASELINE.md)，归档标签 `archive/2026-12-13/ada-r240-qearly-f-dll-win1`（f1f6352d）和配套 host（28869bcd）。不回写归档。
+- 旧 679 V4 / 704 BothZ 来自独立非 Git 快照，git status / rev-parse / branch 均无仓库，不能指认独立分支或提交。两份未推送补丁和静态记录仍在原处，未重置、未覆盖。只迁移审计结论，不迁移源码、日志或指纹门禁。原 CQF 快照的 scan32、pairs、fallback 与 release 四份 Git blob 均与还原源一致。
+- [V83-A1-M4](../../docs/algorithm-proposals/V83-a1-mask4.md)：A09/E03 变体，对比 709、679 与 704，只研究两高档共用一个混合位。先补齐反例、修正式、独立下界和未证范围；A2、A3 复核。当前 BLOCK，勿集成。
+- 只登记文档。未改 CUDA、主机或 CI；未编译、未运行自检/模拟、未做任何新实测。此前静态资料与本轮结论分列。
 
 ## 首次接管与每次交接
 

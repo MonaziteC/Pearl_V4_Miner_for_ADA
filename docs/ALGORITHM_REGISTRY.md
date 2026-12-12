@@ -95,3 +95,7 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 ## V68 以后与当前交接
 
 见 [后续研发索引](../research/ALGORITHM_LEDGER.md)、[实验问题](../research/FAILED_DESIGNS.md) 和 [115 个原始提交入口](../research/archive/INDEX.md)。QEarly F 重建只恢复既有实现，分类为 CONTROL_ONLY。原 709 参考保留。新增提案继续按本表模板登记，不能依据新分支名称认定数学创新。
+
+| Candidate | Classification | Parents | Decision | Evidence/proposal |
+|---|---|---|---|---|
+| V83-A1-M4 | VARIANT / 逐位重放分类，不改 R240 | A09, E03, V64, 709 Fold13 | BLOCK：先审共用混合位下界；679 拒绝，704 不替换基线 | [预登记与反例](algorithm-proposals/V83-a1-mask4.md) |
