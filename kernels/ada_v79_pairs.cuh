@@ -440,25 +440,31 @@ __device__ __forceinline__ void a2_tri(bool raw,bool tail,uint32_t da,uint32_t d
     // defined even when the unsigned exponent subtraction wraps.
     // Tiny operands have zero projection, so add the exact clipped product;
     // all other operands only need the (negative) discarded residue.
-    // The most significant bit of m0|m1 occurs in max(m0,m1).
-    // Each column still clears its own top set bit in descending order.
-    while(m0|m1){
-        asm volatile(
+    // Pending P: the original column masks stay immutable. A fresh
+    // highest bit services column 1 first if present. Only a tie leaves
+    // a debt to column 0; reuse idx, bit and at on the very next pass,
+    // even if removing this bit already emptied todo. Each column still
+    // visits exactly its own bits, descending, with its own clip and low.
+    // Keep the entire loop in one scope: idx/bit/at are loop-carried.
+    asm volatile(
           "{\n\t"
-          ".reg .pred choose,neg,tiny;\n\t"
-          ".reg .u32 clip,idx,aptr,bptr,at,bt,sh,z,clear,tmp,aa,bb,p,q,sgn,rr;\n\t"
-          "setp.gt.u32 choose,%1,%0;\n\t"
-          "selp.b32 clip,%7,%6,choose;\n\t"
-          "bfind.u32 idx,%8;\n\t"
-          "bmsk.clamp.b32 clear,0,idx;\n\t"
+          ".reg .pred ready,debt,more,choose,neg,tiny;\n\t"
+          ".reg .u32 todo,bit,idx,aptr,bptr,at,bt,clip,sh,z,aa,bb,p,acc0,acc1;\n\t"
+          "mov.b32 acc0,%0; mov.b32 acc1,%1;\n\t"
+          "setp.eq.s32 ready,0,0; lop3.and.b32 todo|ready,%2,%3,0,0xfc,ready;\n\t"
+          "@!ready bra P_DONE;\n\t"
+          "P_NEXT: @ready bfind.u32 idx,todo;\n\t"
+          "@ready shl.b32 bit,1,idx;\n\t"
           "mad.lo.u32 aptr,idx,2,%4;\n\t"
           "mad.lo.u32 bptr,idx,2,%5;\n\t"
+          "add.u32 aptr,aptr,%8; @ready ld.shared.u16 at,[aptr];\n\t"
+          "lop3.and.b32 _|choose,bit,%3,0,0xc0,ready;\n\t"
           "@choose add.u32 bptr,bptr,1040;\n\t"
-          "add.u32 aptr,aptr,%9;ld.shared.u16 at,[aptr];\n\t"
-          "add.u32 bptr,bptr,%10;ld.shared.u16 bt,[bptr];\n\t"
-          "@choose and.b32 %1,%1,clear;\n\t"
-          "@!choose and.b32 %0,%0,clear;\n\t"
-
+          "add.u32 bptr,bptr,%9; ld.shared.u16 bt,[bptr];\n\t"
+          "selp.b32 clip,%7,%6,choose;\n\t"
+          "lop3.and.b32 _|debt,bit,%2,0,0xc0,choose;\n\t"
+          "lop3.or.b32 todo|more,todo,bit,0,0x30,debt;\n\t"
+          "not.pred ready,debt;\n\t"
           "add.u32 sh,at,bt;\n\t"
           "add.u32 sh,sh,-1024;\n\t"
           "shr.u32 sh,sh,10;\n\t"
@@ -471,13 +477,14 @@ __device__ __forceinline__ void a2_tri(bool raw,bool tail,uint32_t da,uint32_t d
           "lop3.b32 z,p,clip,0,0x30;\n\t"
           "@!tiny sub.u32 z,z,p;\n\t"
           "@neg neg.s32 z,z;\n\t"
-          "@choose add.u32 %3,%3,z;\n\t"
-          "@!choose add.u32 %2,%2,z;\n\t"
+          "@choose add.u32 acc1,acc1,z;\n\t"
+          "@!choose add.u32 acc0,acc0,z;\n\t"
+          "@more bra P_NEXT;\n\t"
+          "P_DONE: mov.b32 %0,acc0; mov.b32 %1,acc1;\n\t"
           "}"
-          : "+r"(m0),"+r"(m1),"+r"(lo0),"+r"(lo1)
-          : "r"(da),"r"(db),"r"((rc0>>8)-1u),"r"((rc1>>8)-1u),"r"(m0|m1),"r"(oa),"r"(ob)
+          : "+r"(lo0),"+r"(lo1)
+          : "r"(m0),"r"(m1),"r"(da),"r"(db),"r"((rc0>>8)-1u),"r"((rc1>>8)-1u),"r"(oa),"r"(ob)
           : "memory");
-    }
     p0=a2_tri_end(lo0,hi0,h0,p0,rc0,pre0,tail);
     p1=a2_tri_end(lo1,hi1,h1,p1,rc1,pre1,tail);
 #endif

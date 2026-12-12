@@ -146,7 +146,9 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
     uint32_t da0=0, db0=0, pc319=0, pd319=0;
     if constexpr(V79_ARM==319){
         const unsigned row0=wr*16+g,col0=64+wc*32+2*t;
-        const unsigned rA=16u*row0+1024u*(row0&3u)+v75_shared(tags);
+        // W32M: keep the A coordinate relative. Bit 10 only identifies
+        // row parity before adding any shared-memory base or slot offset.
+        const unsigned rA=16u*row0+1024u*(row0&3u);
         const unsigned rB=16u*col0+1024u*(col0&3u)+v75_shared(tags)+3136u;
         asm volatile("mov.u32 %0,%1;" : "=r"(da0):"r"(rA));
         asm volatile("mov.u32 %0,%1;" : "=r"(db0):"r"(rB));
@@ -180,14 +182,15 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
           const auto panel=reinterpret_cast<const uint8_t*>((pc319>>31)?bm:am);
           const uint8_t* base=panel+((pc319&0x0fffffffu)+s*11264u);
           const unsigned ww=pd319&0x3fffu;
-          const unsigned xy=ww-64u*(pc319&32u);
-          const unsigned ws=ww+64u*(pc319&16u);
-          const unsigned de=v75_shared(enc)+xy,dt=v75_shared(tags)+xy;
-          const unsigned dw=v75_shared(enc)+8320u;
-          v75_copy(de,base);v75_copy(de+2080u,base+2048u);
-          v75_copy(dw+ww,base+4096u);
-          v75_copy(dt,base+6144u);v75_copy(dt+2080u,base+8192u);
-          if(!(pc319&1024u)) v75_copy(dw+ws+32u,base+10240u);
+          // W32M: all five 32-byte planes use the W row permutation.
+          // For the first 64 copies per side ww also maps successive
+          // mask pairs into the two 16-byte holes after each even W.
+          const unsigned de=v75_shared(enc)+ww,dt=v75_shared(tags)+ww;
+          const unsigned dw=de+8320u;
+          v75_copy(de,base);v75_copy(de+32u,base+2048u);
+          v75_copy(dw,base+4096u);
+          v75_copy(dt,base+6144u);v75_copy(dt+32u,base+8192u);
+          if(!(pc319&1024u)) v75_copy(dw+32u,base+10240u);
           asm volatile("cp.async.commit_group;":::"memory");
         }else {
 #endif
@@ -434,6 +437,8 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                 meta.nz=0;return meta;
             };
             const unsigned delta=v75_shared(enc)+8352u-v75_shared(tags);
+            const unsigned mask_a0=(da0&~1024u)+v75_shared(enc)+8352u;
+            const unsigned replay_a0=da0+v75_shared(tags);
             // Keep each of the five A fragments once across j=0..3.
             // The low and high B masks below stay live for both q pairs.
             // HMMA K16+K16, VV, UU, VV-WW and both correction queues
@@ -460,7 +465,8 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                 for (int i=0;i<4;i++)mm[i]=vv[i];
                 project(V70Plane<2>{},mm);
                 const auto bp0=a2p(db0+j*128u+delta);
-                const auto bp1=a2p(db0+j*128u+1040u+delta);
+                // Only M is paired here. The replay tags remain 1040 B apart.
+                const auto bp1=a2p(db0+j*128u+16u+delta);
 #pragma unroll
                 for(int q=0;q<4;q+=2){
                     const bool use_xh=(j==3||q==2);
@@ -469,8 +475,8 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                     int h0,h1;
                     asm volatile("mad.lo.s32 %0,%1,241,%2;" : "=r"(h0):"r"(uu[q]),"r"(mm[q]));
                     asm volatile("mad.lo.s32 %0,%1,241,%2;" : "=r"(h1):"r"(uu[q+1]),"r"(mm[q+1]));
-                    a2_tri(use_xh,j==3&&q==2,da0,db0,q*64u,j*128u,
-                           a2p(da0+q*64u+delta),bp0,bp1,x0,x1,
+                    a2_tri(use_xh,j==3&&q==2,replay_a0,db0,q*64u,j*128u,
+                           a2p(mask_a0+q*64u),bp0,bp1,x0,x1,
                            prev[j][q],prev[j][q+1],64*vv[q],h0,64*vv[q+1],h1);
                 }
             }
@@ -893,6 +899,20 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
         uint32_t lo=0,hi=0;
 #pragma unroll
         for(int j=0;j<4;++j)for(int v=0;v<4;++v){
+#if defined(ADA_SCAN32_V79_BODY)
+            if constexpr(V79_ARM==319){
+                // a2_tri_end returns +0 for q=0; otherwise |q/2^32| >= 2^-24.
+                // Exact rescaling by 64 cannot introduce -0. Keep all other
+                // arms on scan_fold21, including its signed-zero check.
+                if(t==v){
+                    auto fold319=[](uint32_t x,uint32_t word){
+                        x=x*0x9e3779b1u+word;return (x<<13)|(x>>19);
+                    };
+                    lo=fold319(fold319(lo,prev[j][0]),prev[j][1]);
+                    hi=fold319(fold319(hi,prev[j][2]),prev[j][3]);
+                }
+            }else
+#endif
             if(t==v){lo=scan_fold21(scan_fold21(lo,prev[j][0]),prev[j][1]);hi=scan_fold21(scan_fold21(hi,prev[j][2]),prev[j][3]);}
             lo=__shfl_sync(0xffffffffu,lo,v,4);hi=__shfl_sync(0xffffffffu,hi,v,4);
         }
