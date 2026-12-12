@@ -23,3 +23,5 @@
 ## NEXT 两行量化
 
 - [R240-A3-Q2x2](../../docs/algorithm-proposals/V-R240-A3-Q2x2.md)：归档 PackedQ 的同排四元不能直接用在现役跨两排的量化。考察两组独立行参数、独立 coin 在一字内并排处理；不改 709、QEarly F 门禁、已留的独立补丁或采样探针。先登记，仅做隔离源码审计。
+
+- [73758120](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/commit/737581208bd845d6463e3c9a91c0003758bf3e2a) 后隔离源码已成，Astra1、Astra2 独核两行顺序、舍入和阈值，Astra2 同时核对 AP1 与本项源级可分离。仅改 driver 的量化末段，未编，资源门和性能均待证。不能从现有 PackedQ 的指令推算这一版收益。
