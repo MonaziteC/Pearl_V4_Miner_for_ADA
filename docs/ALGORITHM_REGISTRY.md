@@ -108,3 +108,7 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 ### R240 NEXT quantization variants
 
 - [R240-A3-Q2x2](algorithm-proposals/V-R240-A3-Q2x2.md) · E05 + A01 COMBINATION · Two-row packed encoding for rank-32 NEXT. Not the earlier single-row PackedQ and not an E/F producer change. Source review only, UNVERIFIED.
+
+### R240 main prefix variants
+
+- [R240-A3-XH2](algorithm-proposals/V-R240-A3-XH2.md) · E01/A09 VARIANT · BLOCK, arithmetic review only. Fuse the two anchor offsets in the five packed pairs; full eight-pair extension separate. No changed replay, rounding or source.
