@@ -1,0 +1,41 @@
+name: Retire verified historical Ada branches
+on:
+  push:
+    branches: [dev]
+    paths: ['.github/workflows/retire-once.yml']
+permissions:
+  contents: write
+jobs:
+  retire:
+    if: github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.event.before == '058b28c86270a34f1ad33c03e987bf48619d0c4b'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Require the archived object, exact tip and unchanged handoff before retiring each ref
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git hash-object research/archive/heads.tsv)" = 5cb02056f367475a7e68e420fff10b52732367b1
+          python3 scripts/archive.py
+          for active in main astra1 astra2 astra3 astra4 astra5; do
+            test "$(git rev-parse "refs/remotes/origin/$active")" = 058b28c86270a34f1ad33c03e987bf48619d0c4b
+          done
+          leases=()
+          retired=()
+          while read -r sha name; do
+            case "$name" in
+              main|v49-scan32|v50-scan32) continue ;;
+              ada-*|h[1-4]-*|v[4-6][0-9]-*) ;;
+              *) exit 1 ;;
+            esac
+            test "$(git rev-parse "refs/tags/archive/2026-12-13/$name")" = "$sha"
+            test "$(git rev-parse "refs/remotes/origin/$name")" = "$sha"
+            leases+=("--force-with-lease=refs/heads/$name:$sha")
+            retired+=(":refs/heads/$name")
+          done < research/archive/heads.tsv
+          test "${#retired[@]}" -eq 112
+          git push --atomic "${leases[@]}" origin "${retired[@]}"
+          python3 scripts/archive.py
