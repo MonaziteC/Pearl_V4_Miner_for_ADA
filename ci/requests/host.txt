@@ -1,0 +1,1 @@
+A4-FOLD13-CENSUS: Windows EXE-only on the staged diagnostic source; preserve the 709 DLL and original checks.
