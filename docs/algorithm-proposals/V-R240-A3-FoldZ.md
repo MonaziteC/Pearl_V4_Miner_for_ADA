@@ -13,3 +13,14 @@
 登记 [d7a9170b](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/commit/d7a9170b647ff3e0f89ea01cc13ad4942417ba6f) 后，FoldZ 独立补丁 SHA-256 `908036f1088b1b6b09ddc1ef1ae520ea82afdb203008762ec1c6a974a8c4edf1`。两位独审复核了 0x9e3779b1、13/19 位旋转、原 t==v 门和 shuffle。与 Pending P、W32M 按六种顺序逐段还原，合并后 inc 为 `635961fba88b87ed2bad896fbb79249b152a3ecbca46cf878fa1aec7c1fd810c`。
 
 [Main3 首次集成](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/commit/9b30e28eb48ad925fbac2784fda526ada6ed97d8) 的 [SM89 公开构建](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions/runs/49023542085/job/150790595777) **REJECT**：两次 ptxas 均为 80R、24,960 B、184 B 栈、348 B spill stores、396 B spill loads。静态审计为 1,960 总位置、866 热段、17 分支、157 个全臂 local 位置、[12,8,5]。未过门，不交付。没有失败 SASS；全臂 local 与热段增长量碰巧相同，不能据此断言溢出位置或把失败归因于某一个变体。FoldZ 在循环外，没有新增显式跨窗临时值，但不能排除其对全函数排程的间接影响。
+
+## 两次只改合版的资源结果与 S1 边界
+
+两次均为集成者的公开构建。审计中 ptxas 主编和独立编译的 arm319 结论一致，均为 80R / 24,960 B，16 B frame、12 B spill stores、12 B spill loads，仍未达到原来的零栈及零溢出要求。静态总位置 1,824、17 个热段分支、全臂 6 个 local 位置、矩阵计数 [12,8,5]：
+
+- [R1](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/commit/c2c877fb0011e84dedcd5e64fa439178968abcb8) 的 [公开日志](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions/runs/49024466580/job/150793612166)：Pending P1 + W32MR + FoldZ，热段 746，REJECT。
+- [R2](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/commit/23654090f8d856018090570e0ee93e33013d6cfa) 的 [公开日志](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions/runs/49025108829/job/150795701006)：Pending P2 + W32MR + FoldZ，热段 747，REJECT。两个可变列掩码加一个 u16 缓存字取代独立 todo；两版仍使用相同的 inc（Git c9d2a8e1）与生产者。少一个显式状态不等于少一个物理寄存器。
+
+失败发生在产出 SASS 之前，不能从资源总数定位溢出所在的指令，也不能把其中任何一个子项单独判死。若只需对 R2 归因，分别检查撤去 P2、W32MR、FoldZ 的三个同源对照；撤 W32MR 必须同时恢复共享地址和对应生产者。纯 W32MR 的 inc 是 Git 70c5f5f033301edd3bfcace1c9af85270f1be557，纯 FoldZ 的 inc 是 Git 3c438404d00ebfee499042b47b782d699e705f87。未运行这些对照。
+
+**[S1](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/blob/f3d668ecb4df7a127f4cadcb90a68e267ec05640/docs/algorithm-proposals/V83-a1-s1.md) 与 FoldZ 的接口条件（并非本次组合）**：各列独立的负项偏置在 s64 合成前完成。原宽整数 q 是 rc=2^(d+8) 的倍数，补偿后 q≤q′<q+rc；rc 整除 2³²，因此 q′ 高字与 q 相同。每格每个 K32 都必须在低字 I2F 之前执行 uint32(q′) 与 (0u−rc) 的按位交，再以原有双 I2F、FFMA.RZ 写前缀；不能推迟到最终折叠。这样回到原 q，含原零、完全抵消、补回 tiny 及未删项的情况，FoldZ 的正零前提才继续成立。若另有改写触碰 FFMA、精度或前缀位型，必须重新证明。资源与性能不能由此推得。

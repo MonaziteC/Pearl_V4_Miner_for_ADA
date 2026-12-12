@@ -117,3 +117,5 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 
 - [R240-A3-C17](algorithm-proposals/V-R240-A3-C17.md) · A04/E01 VARIANT · BLOCK. Exact threshold and counterexamples for early rounding of a window subtotal.
 - [R240-A3-G4](algorithm-proposals/V-R240-A3-G4.md) · E02 VARIANT · BLOCK. Four-column digest relay within one warp; tail only.
+
+- [R240-A3-D8](algorithm-proposals/V-R240-A3-D8.md) · A02/A09/E01 COMBINATION · BLOCK. Signed-byte tag product plus mandatory negative-zero safety; no verified gain.

@@ -35,3 +35,6 @@
 
 - [Main3 首次整合失败](../../docs/algorithm-proposals/V-R240-A3-FoldZ.md#联合源码复核及首次否决)：184 B 栈，拒绝；无证据单独归因 FoldZ。独核修订版单 tag cache 与相对地址，未在本分支发起构建。
 - [C17 精确边界](../../docs/algorithm-proposals/V-R240-A3-C17.md)、[G4 摘要接力](../../docs/algorithm-proposals/V-R240-A3-G4.md) 均为纸面 BLOCK，不混入当前修复。
+
+- [Main3 R1、R2 与 S1 边界](../../docs/algorithm-proposals/V-R240-A3-FoldZ.md#两次只改合版的资源结果与-s1-边界)：R1 和 R2 均仍有 16 B frame、12/12 B spills，均拒绝，不能由总量单独归因。S1 要先在每窗恢复原宽整数低位，才可沿用 FoldZ 的证明。
+- [D8 有符号低字节](../../docs/algorithm-proposals/V-R240-A3-D8.md)：修正 BF16 归一和区间，保留首式反例。D8 若不对锚负零显式清符号则不安全；即使修正也缺少净收益证据，BLOCK，仅文档。
