@@ -109,3 +109,7 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 [R4](algorithm-proposals/V83-a2-r4.md) · E02/E03/E04 VARIANT / COMBINATION · astra2 · BLOCK. Two-phase layout rejected at the existing shared-memory gate. Four targeted j phases share the B pages with the original arithmetic and byte count. Design only, added rendezvous and live-address cost unverified. No implementation or build.
 
 - [R3](algorithm-proposals/V83-a2-r4.md) · E02/E03/E04 VARIANT of R4. One less rendezvous than R4, still one more than 709. PARK as a design, not a measured improvement.
+
+### V83-A2-U20T · dual-column replay
+
+[U21 / U20T](algorithm-proposals/V83-a2-u20t.md) · A09/E02/E03 COMBINATION / VARIANT of the R19 early pass and paired replay. The B tag transpose and per-column validity gate avoid updating a non-selected high operand. Only bounds and counterexamples are established. BLOCK; no code or build. ER7 kept as an alternate encoding, not additive.
