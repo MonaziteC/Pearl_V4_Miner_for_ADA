@@ -99,3 +99,7 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 ### V83-A2-AP1 · K2 successor pack
 
 [AP1](algorithm-proposals/V83-a2-next-pack.md) · VARIANT (E05/E03) · astra2 · BLOCK for release. Only the placement of the next A pack is under review. No change to arithmetic or accepted baseline. No candidate performance measurement.
+
+### V83-A2-CB1 · 709 joint cost control
+
+[CB1](algorithm-proposals/V83-a2-joint-budget.md) · CONTROL_ONLY · 709 QEarly F, A09/E01/E02/E03/E05. Same-window scan/NEXT and host service budgets. No new arithmetic, instrumentation, candidate code or build. [AP1](algorithm-proposals/V83-a2-next-pack.md) source review is complete; PARK as a small optional scheduling variant, still blocked for release.
