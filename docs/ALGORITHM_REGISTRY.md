@@ -107,3 +107,5 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 ### V83-A2-R4 · 709 staged slices
 
 [R4](algorithm-proposals/V83-a2-r4.md) · E02/E03/E04 VARIANT / COMBINATION · astra2 · BLOCK. Two-phase layout rejected at the existing shared-memory gate. Four targeted j phases share the B pages with the original arithmetic and byte count. Design only, added rendezvous and live-address cost unverified. No implementation or build.
+
+- [R3](algorithm-proposals/V83-a2-r4.md) · E02/E03/E04 VARIANT of R4. One less rendezvous than R4, still one more than 709. PARK as a design, not a measured improvement.
