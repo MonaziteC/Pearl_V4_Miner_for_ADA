@@ -103,3 +103,7 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 ### V83-A2-CB1 · 709 joint cost control
 
 [CB1](algorithm-proposals/V83-a2-joint-budget.md) · CONTROL_ONLY · 709 QEarly F, A09/E01/E02/E03/E05. Same-window scan/NEXT and host service budgets. No new arithmetic, instrumentation, candidate code or build. [AP1](algorithm-proposals/V83-a2-next-pack.md) source review is complete; PARK as a small optional scheduling variant, still blocked for release.
+
+### V83-A2-R4 · 709 staged slices
+
+[R4](algorithm-proposals/V83-a2-r4.md) · E02/E03/E04 VARIANT / COMBINATION · astra2 · BLOCK. Two-phase layout rejected at the existing shared-memory gate. Four targeted j phases share the B pages with the original arithmetic and byte count. Design only, added rendezvous and live-address cost unverified. No implementation or build.
