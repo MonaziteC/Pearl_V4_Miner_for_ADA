@@ -123,3 +123,9 @@
 | `v59-uger-pairmin` | [4cee2af72](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/commit/4cee2af7201d9f399c71abaa20377221f3b07fb0) | V59: trigger incremental ABI1 Windows DLL build for packed-grid candidate |
 | `v60-uger-cost-audit` | [aca60cbd2](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/commit/aca60cbd2c5d76dba81b96b0f27677fcda50fe33) | V60: instrument UGER costs and keep MODE18 as mining baseline |
 | `v61-grid-exact` | [d40fd8aa6](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/commit/d40fd8aa69e089d6770a8e778bc47b3c75fbecb8) | research: mark V61 grid-exact blocked by current policy gate |
+
+## 迁移验收
+
+- [创建标签](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions/runs/49008040413) 后逐个核对了 115 个原分支与标签。独立空仓库通过标签恢复了 QEarly F DLL 分支，提交为 f1f6352d。
+- [清理历史分支](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions/runs/49008988386) 对 112 个未变更的分支检查提交并原子删除，随后复核标签。一次性迁移流程已移除。
+- 工作分支为 main、dev、astra1–astra5。另留 v49-scan32 和 v50-scan32 供现有 PR 使用。旧分支链接可按本表改为提交链接。历史原始产物可能已过期，提交和标签可长期检出。
