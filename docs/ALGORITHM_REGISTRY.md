@@ -114,3 +114,6 @@ V83-A1-M4 结论：两种受限共享接线有解析矛盾，保持 BLOCK。[同
 - [R19 早筛](algorithm-proposals/V83-a1-r19.md) · 同一变体，E 用单行码，P 用 B 相邻两行合码；掩码与整轮不变。只给整队 n、r 的筛选式，暂无实盘覆盖，BLOCK。
 
 - [V83-A1-Pending](algorithm-proposals/V83-a1-pending.md) · VARIANT / A09、E03，原 709 通用重放；D、P 两种同轮数递推互斥。控制目标与实际延时分开，BLOCK，仅纸面审计。
+
+- [Pending 实施记录](algorithm-proposals/V83-a1-pending.md)：整段 PTX 与单轮 P1 均因 80R 下溢出被挡，P2 复用原列序。属于已登记的重放迭代变体，不改变 709 对照。
+- [V83-A1-S1](algorithm-proposals/V83-a1-s1.md) · COMBINATION / VARIANT，A09、E01、E03，709 + 四平面重编码 + 逐列末笔恢复。d≤16 可在每个有非 T 待项的输出中省一笔，净整轮数未知；BLOCK，未编未测。

@@ -44,3 +44,9 @@ A2/A3 复核过 [R19](../../docs/algorithm-proposals/V83-a1-r19.md) 的标签、
 ### 独立控制项
 
 [Pending](../../docs/algorithm-proposals/V83-a1-pending.md) 只改两列迭代控制。A2、A3 独审了保留原 R 的两种递推，P 允许复用同 k 的 A 标签。每轮至多一站，列选依赖与跨回边存活仍有代价，BLOCK。无源码、CI 或实测。
+
+### 后续分支与 S1
+
+已核 [Pending 三次接线](../../docs/algorithm-proposals/V83-a1-pending.md) 的源语义及 W32MR/FoldZ 组合接口。首版整段 PTX 与单轮 P1 均在 Windows 静编触发溢出，不能发；P2 以原两掩码和单字缓存保持 709 原列序，单独记录资源结果，不宣称已通过运行。
+
+另证 [S1](../../docs/algorithm-proposals/V83-a1-s1.md) 四面签名和逐列一笔隐式校正：d≤16 时有非 tiny 待项就去一笔，末宽位恢复。原 R19 与 Pending 仍独立，S1 没有覆盖率或性能结论，暂不实施。
