@@ -13,3 +13,7 @@
 ## 长期容量边界
 
 - [R240-A3-Capacity](../../docs/algorithm-proposals/V-R240-A3-capacity.md)：现有工作量下的服务能力约束，非吞吐预测。独立 K32 双半宽归约只作数学留档，不改官方路径，不编译。短期回到 6.5 T 的真实串行段。
+
+## K2 常态交接
+
+- [R240-A3-CQGuard](../../docs/algorithm-proposals/V-R240-A3-channel-control.md)：仅静态复核旧 channel-v1 能否在新 K2/CQF 主机保留同一截止仲裁并省去两次临时线程生命周期。不是重启 V87。与 QDrop 分开，不推源码，不编译。
