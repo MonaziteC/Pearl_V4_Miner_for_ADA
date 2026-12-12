@@ -105,3 +105,6 @@ V83-A1-M4 结论：两种受限共享接线有解析矛盾，保持 BLOCK。[同
 - [V83-A1-G11](algorithm-proposals/V83-a1-grid11.md) · COMBINATION / VARIANT（A04、A06、A09；V29、V38.2、709）：整格单遍高位的跨窗充分条件及第 43 窗反例。BLOCK，覆盖与收益未证，非新版本。
 
 - V83-A1-M4 续 · [常态档约束与付费删项](algorithm-proposals/V83-a1-mask4.md)：低档固定末门的解析限制；A13 是单侧改码，低档另需一门。真实整轮覆盖未知，继续 BLOCK。
+
+- V83-A1-M4 · A13 影子重放只少 23/98,714 轮，**停止**。[同页补充零乘及最慢 lane 判据](algorithm-proposals/V83-a1-mask4.md)。
+- [V83-A1-R19](algorithm-proposals/V83-a1-r19.md) · COMBINATION / VARIANT，A09/E03，709 + M4；不删真项，尝试整队低位乘积。BLOCK，先核双用途标签与分流代价。
