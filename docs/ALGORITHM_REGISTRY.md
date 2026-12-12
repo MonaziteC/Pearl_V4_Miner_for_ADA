@@ -103,3 +103,5 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 V83-A1-M4 结论：两种受限共享接线有解析矛盾，保持 BLOCK。[同页附 679 第四窗反例及 704 的修复边界](algorithm-proposals/V83-a1-mask4.md)。仅文档和静态复核，不改对照。
 
 - [V83-A1-G11](algorithm-proposals/V83-a1-grid11.md) · COMBINATION / VARIANT（A04、A06、A09；V29、V38.2、709）：整格单遍高位的跨窗充分条件及第 43 窗反例。BLOCK，覆盖与收益未证，非新版本。
+
+- V83-A1-M4 续 · [常态档约束与付费删项](algorithm-proposals/V83-a1-mask4.md)：低档固定末门的解析限制；A13 是单侧改码，低档另需一门。真实整轮覆盖未知，继续 BLOCK。
