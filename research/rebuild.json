@@ -1,0 +1,17 @@
+{
+  "host_commit": "fdd5a3329c574b615e490535028c126c203079ee",
+  "host_run": 49007973902,
+  "payload_commit": "7e2dd4ce7ba0fb93df89f8ff9e212d74cdee1f74",
+  "payload_run": 49008304180,
+  "gpu_rerun": false,
+  "sha256": {
+    "Pearl-Ada.exe": "00c1712bdc1c86c0c97f03e9f2bd6c18e0f16435747b2df3ed8469b8368fbde2",
+    "ada763-jfs-arm319.sass": "b7915c2e84a3ba0bb31b1f47b3b35073cd73520bcd3a3fee738c46b93b5a5651",
+    "cuda-version.txt": "584ec5d3cb4d0a32b9baac0a680317188e804e20462dde652cd4d1532e8af024",
+    "fp8-engine.exe": "3fa59261ccfeacc60472e8ab6d423e208d367400c977e0aebd97cd8d488bbb94",
+    "fp8-payload.dll": "3402f0647559d9762befb3bd0b284fe9ac6f86ee6c9b16f6b7bf103b2df3a31e",
+    "jfs-driver-ptxas.txt": "5811737242072430f241a8e864cf19e8e67d9c42733acc1fa83aabad4a9de7d4",
+    "rtz-fallback-ptxas.txt": "5c55960ec48925e2f189eb5226fd3dde62a7e8e8b16c62485e311fea78325b5f",
+    "rtz-final.json": "51e281689996b05cb5facf7a0483a708f4b184a55e29032b17e2832a79116577"
+  }
+}

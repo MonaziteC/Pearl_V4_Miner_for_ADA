@@ -91,3 +91,7 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 | V64 XPlane exponent sidecar | A09/E01 VARIANT on V62 Split33; exact once-per-row/K32 exponent-mask generation with same-stream copying | V27/V30/V48/V59/V62/V63 | Candidate; subject to strict SM89 resource limits and original real-job ABBA | [V64 proof/budget](algorithm-proposals/V64-xplane-sidecar.md) |
 
 | V65 overlapped exact B receipt | E05 variant of original queue28/V64; two exact tile slabs, pinned async receipt, direct resident Q | V30/V50/V64 | Private candidate, same authenticated job ABBA/live only | [V65 receipt proof](algorithm-proposals/V65-receipt-overlap.md) |
+
+## V68 以后与当前交接
+
+见 [后续研发索引](../research/ALGORITHM_LEDGER.md)、[实验问题](../research/FAILED_DESIGNS.md) 和 [115 个原始提交入口](../research/archive/INDEX.md)。QEarly F 重建只恢复既有实现，分类为 CONTROL_ONLY。原 709 参考保留。新增提案继续按本表模板登记，不能依据新分支名称认定数学创新。

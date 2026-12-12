@@ -13,3 +13,7 @@ Follow the required pre-proposal comparison template in the registry. If EXACT_D
 - No new version solely to rename, alter CTA or repeat a known failed idea. No compilation for documentation-only work.
 
 These instructions also apply to AI coding assistants and future branches. The registry is the persistent source of truth; keep it up to date.
+
+## Ada branch handoff
+
+Read [research/HANDOFF.md](research/HANDOFF.md), [research/BASELINE.md](research/BASELINE.md) and your [agent status](research/agents/README.md) before touching a worktree. Preserve local-only work and compare it to the archived tip before migration. Use main for accepted baselines, dev for integration and astra1 through astra5 for individual work. Push normally to the assigned branch. Do not re-create per-build branches or embed source patches in workflows. Keep the ABI loader, Windows host and CUDA payload separate. All archived references and original arithmetic gates remain controls. A successful build alone does not qualify a new mining baseline.
