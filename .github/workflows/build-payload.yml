@@ -287,7 +287,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Cannot restore tracked QEarly F inputs" }
           git diff --exit-code -- kernels experiments
           if ($LASTEXITCODE -ne 0) { throw 'Unexpected candidate source drift' }
-          $fingerprints=@{'ada_scan32_kernel.inc'='ae9e6d66bbc63ded7d57a84fbb386b2f79e2c0373fb60f3b96711110470d0501';'ada_v79_pairs.cuh'='1b613be9490bbfb2967e3d79438d8b3e08e7ca5ae4231c5891696e231cd895d4';'scan_fallback38.cu'='6317abd8abc646188c7454cb0f8a1ee211b1fd9443e1e725d1101b209c3d0952';'ada_v38_release.cuh'='399755652461b253afbe32172beb9ece9506b835f640a822d073e31f31bbeb3c'}
+          $fingerprints=@{'ada_scan32_kernel.inc'='ae9e6d66bbc63ded7d57a84fbb386b2f79e2c0373fb60f3b96711110470d0501';'ada_v79_pairs.cuh'='79e61a9ffd151821ff396b0f7283f81a74b58ee9c71b5f7c5723cfd9aa9fac68';'scan_fallback38.cu'='6317abd8abc646188c7454cb0f8a1ee211b1fd9443e1e725d1101b209c3d0952';'ada_v38_release.cuh'='7b88a7f3c08035a76060749610075f94a2b027fbf7c4c13bfc52b3698eedf793'}
           foreach ($f in $fingerprints.Keys) {
             if ((Get-FileHash "kernels/$f" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $fingerprints[$f]) { throw "Main3 source fingerprint mismatch $f" }
           }
@@ -423,7 +423,7 @@ jobs:
           $file=(Resolve-Path 'build/v91/dist/A3-RTZ/fp8-payload.dll').Path
           $bytes=[IO.File]::ReadAllBytes($file)
           $strings=[Text.Encoding]::ASCII.GetString($bytes)
-          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_C09] seq=','c091_split=1','[ADA_NEXT_ACK1]','[ADA_%s_END1]','CUDA child requires binary pipes','K2 summary format failed','incomplete K2 result frames','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-MAIN3-R1 candidate=PendingP1-W32MR-FoldZ base_709=3c1025499d5ae1fd3f905820050e6126cf8b433bd44c56a8a9f128bc4f368d6d','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
+          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_C09] seq=','c091_split=1','[ADA_NEXT_ACK1]','[ADA_%s_END1]','CUDA child requires binary pipes','K2 summary format failed','incomplete K2 result frames','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-MAIN3-R2 candidate=PendingP2-W32MR-FoldZ base_709=3c1025499d5ae1fd3f905820050e6126cf8b433bd44c56a8a9f128bc4f368d6d','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
             if (!$strings.Contains($tag)) { throw "Missing RTZ route marker $tag" }
           }
           foreach ($tag in @('[ADA_V75_ABBA]','[ADA_V82_ABBA]','[ADA_V83_Q_WINDOW]','[ADA_SAMPLE_ABBA_BEGIN]','[ADA_V97_POPC_','split_upload=1')) {
