@@ -1,0 +1,31 @@
+name: Archive Ada branch tips before migration
+on:
+  push:
+    branches: [dev]
+    paths: ['.github/workflows/archive-once.yml']
+permissions:
+  contents: write
+jobs:
+  archive:
+    if: github.repository == 'MonaziteC/pearl_miner_for_ada_fp8'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Pin the 115 original branch tips as lightweight tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git hash-object research/archive/heads.tsv)" = "5cb02056f367475a7e68e420fff10b52732367b1"
+          tags=()
+          while read -r sha name; do
+            test "$(git rev-parse "refs/remotes/origin/$name")" = "$sha"
+            tag="refs/tags/archive/2026-12-13/$name"
+            tags+=("$sha:$tag")
+          done < research/archive/heads.tsv
+          test "${#tags[@]}" -eq 115
+          git push --atomic origin "${tags[@]}"
+          git ls-remote --refs --tags origin 'refs/tags/archive/2026-12-13/*' | sed 's@refs/tags/archive/2026-12-13/@@' | sort > "$RUNNER_TEMP/tags"
+          sort research/archive/heads.tsv | diff - "$RUNNER_TEMP/tags"
