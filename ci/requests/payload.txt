@@ -1,1 +1,1 @@
-Restore original Windows working path for SM89 image identity, build ABI loader
+A3-Q2X2: one Windows SM89 DLL candidate with exact 709 controls and independent paired FP8 quantization audit. Do not run GPU jobs.
