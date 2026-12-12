@@ -112,3 +112,5 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 ### R240 main prefix variants
 
 - [R240-A3-XH2](algorithm-proposals/V-R240-A3-XH2.md) · E01/A09 VARIANT · BLOCK, arithmetic review only. Fuse the two anchor offsets in the five packed pairs; full eight-pair extension separate. No changed replay, rounding or source.
+
+- [R240-A3-FoldZ](algorithm-proposals/V-R240-A3-FoldZ.md) · E01/E02 VARIANT · exact positive-zero proof for the arm319 final fold only. No shuffle change. UNVERIFIED.
