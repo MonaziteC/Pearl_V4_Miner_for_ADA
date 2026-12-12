@@ -438,7 +438,6 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
             };
             const unsigned delta=v75_shared(enc)+8352u-v75_shared(tags);
             const unsigned mask_a0=(da0&~1024u)+v75_shared(enc)+8352u;
-            const unsigned replay_a0=da0+v75_shared(tags);
             // Keep each of the five A fragments once across j=0..3.
             // The low and high B masks below stay live for both q pairs.
             // HMMA K16+K16, VV, UU, VV-WW and both correction queues
@@ -475,7 +474,9 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                     int h0,h1;
                     asm volatile("mad.lo.s32 %0,%1,241,%2;" : "=r"(h0):"r"(uu[q]),"r"(mm[q]));
                     asm volatile("mad.lo.s32 %0,%1,241,%2;" : "=r"(h1):"r"(uu[q+1]),"r"(mm[q+1]));
-                    a2_tri(use_xh,j==3&&q==2,replay_a0,db0,q*64u,j*128u,
+                    // Keep A relative until the replay load. The constant
+                    // tag origin belongs to the existing per-pair offset.
+                    a2_tri(use_xh,j==3&&q==2,da0,db0,v75_shared(tags)+q*64u,j*128u,
                            a2p(mask_a0+q*64u),bp0,bp1,x0,x1,
                            prev[j][q],prev[j][q+1],64*vv[q],h0,64*vv[q+1],h1);
                 }
