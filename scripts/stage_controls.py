@@ -1,10 +1,10 @@
-"""Prepare the Windows CI comparison tree without touching candidate files."""
+"""Stage comparison-only kernels in a disposable Windows CI checkout."""
 from pathlib import Path
-import shutil
+import os, shutil, subprocess
 root = Path(__file__).resolve().parents[1]
-out = root.parent / 'controls'
-out.mkdir(exist_ok=False)
-for sub in ('experiments', 'kernels', 'ci/controls'):
-    shutil.copytree(root/sub, out/sub)
-shutil.copytree(root/'ci/controls/v83', out/'kernels', dirs_exist_ok=True)
-shutil.copytree(root/'ci/controls/v82', out/'build/v82-reference/kernels')
+if os.environ.get('GITHUB_ACTIONS') != 'true' or root.name != 'frozen':
+    raise SystemExit('Only run in a fresh frozen CI checkout')
+if subprocess.check_output(['git','status','--porcelain','--','kernels'],cwd=root):
+    raise SystemExit('Refusing to overlay a modified kernel tree')
+shutil.copytree(root/'ci/controls/v83', root/'kernels', dirs_exist_ok=True)
+shutil.copytree(root/'ci/controls/v82', root/'build/v82-reference/kernels')

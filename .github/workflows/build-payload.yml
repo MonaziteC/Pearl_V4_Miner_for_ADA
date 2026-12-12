@@ -31,7 +31,6 @@ jobs:
           python scripts/stage_controls.py
           if ($LASTEXITCODE -ne 0) { throw 'Control staging failed' }
       - name: Refuse preexisting project build artifacts
-        working-directory: controls
         run: |
           if (Test-Path build) {
             $files = @(Get-ChildItem build -Recurse -File -Force | Where-Object { $_.Extension -in @('.obj','.o','.lib','.a','.dll','.exe','.cubin','.fatbin') })
@@ -39,7 +38,6 @@ jobs:
           }
           Write-Output 'V91B CLEAN BUILD: no project cache or copied build outputs; historical binaries are validation-only.'
       - name: Generate canonical device helpers
-        working-directory: controls
         run: python experiments/fp8/gen_scan_common32.py
       - uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
         with:
@@ -52,14 +50,12 @@ jobs:
 
       - name: Freshly compile f780
         shell: pwsh
-        working-directory: controls
         run: |
           New-Item -ItemType Directory -Force build | Out-Null
           nvcc -O3 -std=c++20 -cudart static -gencode arch=compute_120,code=sm_120 -c kernels/f780.cu -o build/f780.obj
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Freshly compile driver38
         shell: pwsh
-        working-directory: controls
         run: |
           New-Item -ItemType Directory -Force build | Out-Null
           $PSNativeCommandUseErrorActionPreference = $false
@@ -68,7 +64,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build final SM89 fallback and retain ptxas evidence
         shell: pwsh
-        working-directory: controls
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           New-Item -ItemType Directory -Force build/audit | Out-Null
@@ -76,25 +71,21 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or !(Test-Path build/fallback38.obj)) { throw 'SM89 fallback compilation failed' }
       - name: Freshly compile native38
         shell: pwsh
-        working-directory: controls
         run: |
           New-Item -ItemType Directory -Force build | Out-Null
           nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_native38.cu -o build/native38.obj
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Freshly compile dispatch38
         shell: pwsh
-        working-directory: controls
         run: |
           New-Item -ItemType Directory -Force build | Out-Null
           nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 -DADA_V79_LOCAL=1 -DADA_V80_SIGNED=1 -DADA_V81_DESCENDING=1 -DADA_V82_B_LUT=1 -DADA_V82_B_PACK=1 -DADA_V83_QUANT_PROBE=1 -DADA_V83_QUANT_ONLINE=1 -c kernels/scan_dispatch38.cu -o build/dispatch38.obj
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Independently compile the sealed V82 quant machine-code control
-        working-directory: controls
         run: |
           nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -DADA_V79_LOCAL=1 -DADA_V80_SIGNED=1 -DADA_V81_DESCENDING=1 -DADA_V82_B_LUT=1 -DADA_V82_B_PACK=1 -cubin build/v82-reference/kernels/scan_driver38.cu -o build/v82-quant-control.cubin
           if ($LASTEXITCODE -ne 0 -or !(Test-Path build/v82-quant-control.cubin) -or !(Test-Path build/audit/v83-driver-ptxas.txt)) { throw 'Missing independent old quant control or final driver ptxas evidence' }
       - name: Link Windows x64 SM89-only DLL
-        working-directory: controls
         run: |
           New-Item -ItemType Directory -Force build/dist,build/audit,build/sm89 | Out-Null
           nvcc --version | Set-Content -Encoding utf8 build/audit/cuda-version.txt
@@ -109,7 +100,6 @@ jobs:
           $rows = Get-ChildItem build/*.obj,build/sm89/*.obj | Sort-Object FullName | ForEach-Object { "$( (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower() )  $( Resolve-Path -Relative $_.FullName )" }
           $rows | Set-Content -Encoding utf8 build/audit/object-sha256.txt
       - name: Gate final DLL architecture, mandatory native path and resources
-        working-directory: controls
         run: |
           $dll = 'build/dist/fp8-payload.dll'
           $images = & cuobjdump --list-elf $dll
@@ -162,10 +152,8 @@ jobs:
           $sha = (Get-FileHash $dll -Algorithm SHA256).Hash.ToLower()
           "$sha  fp8-payload.dll" | Set-Content -Encoding ascii build/audit/payload-sha256.txt
       - name: Select checked-in blocking control
-        working-directory: controls
         run: Copy-Item ci/controls/pure/* kernels/ -Force
       - name: Compile and link only the V82 blocking DLL
-        working-directory: controls
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           New-Item -ItemType Directory -Force build/v91/dist/B-blocking | Out-Null
@@ -195,7 +183,6 @@ jobs:
             } | Set-Content -Encoding ascii "build/audit/v91-$arm-host-object-sha.txt"
           }
       - name: Prove every shipped SM89 image matches original executed bits and resources
-        working-directory: controls
         run: |
           @'
           import hashlib,json,os,pathlib,re,struct,subprocess,tempfile
@@ -295,10 +282,9 @@ jobs:
           '@ | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Select the unmodified Git checkout and compile its driver
-        working-directory: controls
         run: |
-          Copy-Item -Recurse build ../frozen/build
-          Set-Location ../frozen
+          git restore --source=HEAD --worktree -- kernels
+          if ($LASTEXITCODE -ne 0) { throw "Cannot restore tracked QEarly F inputs" }
           git diff --exit-code -- kernels experiments
           if ($LASTEXITCODE -ne 0) { throw 'Unexpected candidate source drift' }
           $PSNativeCommandUseErrorActionPreference = $false
@@ -436,6 +422,20 @@ jobs:
           $record=Get-Content -Raw build/audit/rtz-final.json | ConvertFrom-Json
           if ($hash -ne $record.dll_sha256 -or (@(Get-ChildItem build/v91/dist/A3-RTZ -Force).Name -join ',') -ne 'fp8-payload.dll') { throw 'DLL changed after final inspection or unexpected file in release directory' }
           Write-Output "R240_QF_DLL_SEAL source=$env:GITHUB_SHA sha256=$hash loader=PASS real_gpu=NOT_RUN"
+      - name: Build matching ABI loader and inspect the payload without mining
+        run: |
+          New-Item -ItemType Directory -Force build/engine | Out-Null
+          cl /nologo /O2 /MT /EHsc /std:c++17 kernels/payload_host.cpp /Fe:build/engine/fp8-engine.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Loader build failed' }
+          Copy-Item build/v91/dist/A3-RTZ/fp8-payload.dll build/engine/
+          $reply = & ./build/engine/fp8-engine.exe --payload-info
+          if ($LASTEXITCODE -ne 0 -or $reply -notmatch 'PAYLOAD_INFO abi=1 algorithm=83') { throw 'Loader rejected DLL' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pearl-Ada-Windows-Engine-${{ github.sha }}
+          path: frozen/build/engine/fp8-engine.exe
+          if-no-files-found: error
+          retention-days: 1
       - uses: actions/upload-artifact@v4
         with:
           name: Pearl-Ada-Windows-DLL-${{ github.sha }}
