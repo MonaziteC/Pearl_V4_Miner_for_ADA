@@ -1,1 +1,1 @@
-Restore original Windows working path for SM89 image identity, build ABI loader
+709-MAIN3: Windows SM89 DLL + assembly audit only. Joint Pending-P, W32M and FoldZ after independent review; known controls and exact admission retained.
