@@ -32,3 +32,6 @@
 - [R240-A3-XH2](../../docs/algorithm-proposals/V-R240-A3-XH2.md)：两格锚点的字节选择与指数偏置合并，先只看旧 5 对，另列全 8 对的接口条件。与回放守门独立，但组合寄存器和依赖必须重审。仅数学和源码结论，无构建、无实测。
 
 - [R240-A3-FoldZ](../../docs/algorithm-proposals/V-R240-A3-FoldZ.md)：仅 arm319、只去终局冗余负零判断。已登记，先独立静审，未将上游、XH2、qpartial 或额外折叠改动带入。
+
+- [Main3 首次整合失败](../../docs/algorithm-proposals/V-R240-A3-FoldZ.md#联合源码复核及首次否决)：184 B 栈，拒绝；无证据单独归因 FoldZ。独核修订版单 tag cache 与相对地址，未在本分支发起构建。
+- [C17 精确边界](../../docs/algorithm-proposals/V-R240-A3-C17.md)、[G4 摘要接力](../../docs/algorithm-proposals/V-R240-A3-G4.md) 均为纸面 BLOCK，不混入当前修复。
