@@ -40,3 +40,7 @@ A2/A3 复核过 [R19](../../docs/algorithm-proposals/V83-a1-r19.md) 的标签、
 ### R19 早筛冻结
 
 [早筛 E/P](../../docs/algorithm-proposals/V83-a1-r19.md) 由 A2、A3 复核。E 不重排，P 改相邻 B 掩码和线程映射；二者与扩码版互斥。需要分别按整队联合计数，不从 A13 或单个命中比率推算。尚无源码、CI 或新增生产计数。
+
+### 独立控制项
+
+[Pending](../../docs/algorithm-proposals/V83-a1-pending.md) 只改两列迭代控制。A2、A3 独审了保留原 R 的两种递推，P 允许复用同 k 的 A 标签。每轮至多一站，列选依赖与跨回边存活仍有代价，BLOCK。无源码、CI 或实测。
