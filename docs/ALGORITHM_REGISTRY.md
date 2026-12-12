@@ -113,3 +113,7 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 ### V83-A2-U20T · dual-column replay
 
 [U21 / U20T](algorithm-proposals/V83-a2-u20t.md) · A09/E02/E03 COMBINATION / VARIANT of the R19 early pass and paired replay. The B tag transpose and per-column validity gate avoid updating a non-selected high operand. Only bounds and counterexamples are established. BLOCK; no code or build. ER7 kept as an alternate encoding, not additive.
+
+### V83-A2-W32M · common 709 copy destinations
+
+[W32 / W32M](algorithm-proposals/V83-a2-w32m.md) · E02/E03 VARIANT / COMBINATION. Same K32 count, masks and arithmetic. Repack five global planes in the existing W order and map two M records into the spare upper half of each even W row. One variable shared offset, no additional transfer or barrier. Source-level address identity, not measured savings. BLOCK.
