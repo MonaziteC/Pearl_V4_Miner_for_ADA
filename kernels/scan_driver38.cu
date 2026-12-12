@@ -43,17 +43,39 @@ __global__ void pack(const uint8_t* e,const uint8_t* f,uint8_t* dst){
     dst[i+stride]=uint8_t(w);
     dst[i+stride*2]=uint8_t(v);
 }
-// Exact RNE on the original binary32 value, including negative zero.
-// Below 2^-6, adding 2^14 rounds to a multiple of 2^-9 (ties to even);
-// otherwise round the retained mantissa directly with ties to even,
-// shift the exponent bias 127->7 and apply the original finite clamp.
-__device__ __forceinline__ uint32_t encoded(uint32_t bits,uint32_t meta,bool coin){
-    unsigned x=bits&0x7fffffffu;
-    unsigned tiny=__float_as_uint(__fadd_rn(__uint_as_float(x),0x1p14f))-0x46800000u;
-    unsigned normal=((x+0x7ffffu+((x>>20)&1u))>>20)-960u;
-    unsigned q=x<0x3c800000u?tiny:min(normal,126u);
-    unsigned mag=coin&&q<(meta&255u)?((meta>>8)<<3)|(q&7u)|1u:q;
-    return ((bits>>24)&128u)|mag;
+// Q2x2: two distinct rows, two adjacent columns per row. Low byte is
+// the first cell. Convert directly from FP32, never through FP16.
+__device__ __forceinline__ uint16_t rn_pair(uint32_t x,uint32_t y){
+    uint16_t result;
+    asm("cvt.rn.satfinite.e4m3x2.f32 %0,%2,%1;" : "=h"(result)
+        : "f"(__uint_as_float(x)),"f"(__uint_as_float(y)));
+    return result;
+}
+__device__ __forceinline__ uint32_t encode_two_rows(
+    uint32_t x,uint32_t y,uint32_t u,uint32_t v,
+    uint32_t meta0,uint32_t meta1,int lane){
+    // One original 4-cell coin per row. Duplicate its source byte within
+    // that row before shuffling from the same even lane for both rows.
+    const unsigned coins=__shfl_sync(0xffffffffu,__byte_perm(x,u,0x5511u),lane&~1);
+    const unsigned packed=unsigned(rn_pair(x,y))|(unsigned(rn_pair(u,v))<<16);
+    const unsigned one=0x01010101u,high=0x80808080u;
+    const unsigned mag=packed&~high;
+    // Map 127 to the original finite sentinel, before testing thresholds.
+    // Adding one cannot carry to an adjacent byte; only 127 reaches 128.
+    const unsigned q=mag-(((mag+one)&high)>>7);
+    const unsigned thresholds=__byte_perm(meta0,meta1,0x4400u);
+    // 1..254 independently in each byte. A threshold >=128 always fails
+    // q>=threshold. Coin bits 4..6 equal 111 exactly when remap is off.
+    const unsigned cmp=(q|high)-(thresholds&~high);
+    const unsigned keep_bits=(cmp&~thresholds)|((coins&0x70707070u)+0x10101010u);
+    unsigned keep;
+    // Generic PRMT sign extension, not the 3-bit __byte_perm selector.
+    asm("prmt.b32 %0,%1,0,0xba98;" : "=r"(keep) : "r"(keep_bits));
+    const unsigned exp=(__byte_perm(meta0,meta1,0x5511u)<<3)&0xf8f8f8f8u;
+    const unsigned remap=exp|(q&0x06060606u)|one;
+    const unsigned signs=__byte_perm(__byte_perm(x,y,0x0073u),
+                                      __byte_perm(u,v,0x0073u),0x5410u)&high;
+    return signs|(keep&q)|(~keep&remap);
 }
 // Prepacked E words are exactly {p,p+256,p+16,p+272} of adj_a8;
 // F words are {p,p+16} of adj_b8. Each row tile and plane has
@@ -90,31 +112,33 @@ __global__ void __maxnreg__(32) quant32(const uint8_t* __restrict__ packed,
     for(int j=0;j<4;++j)mix[j]*=127;
     adj_mma8(lane_e(a+stride),lane_f(b+stride),mix);
     adj_mma8(lane_e(a+2*stride),lane_f(b+2*stride),v);
+    unsigned z[4],meta[2];
+    int at[2];
 #pragma unroll
     for(int s=0;s<2;++s){
         int row=r+g+8*s, col=c+2*t;
-        int at=row*cols+col;
+        at[s]=row*cols+col;
         float ra=__uint_as_float(rowmeta[3*row]);
         float rb=__uint_as_float(rowmeta[3*row+1]);
-        unsigned meta=rowmeta[3*row+2];
+        meta[s]=rowmeta[3*row+2];
         // Both bases are cudaMalloc allocations. Row stride, warp offset
         // and lane column are all even; each access is 2-byte aligned.
-        const uchar2 raw_pair=reinterpret_cast<const uchar2*>(raw)[at/2];
-        unsigned z[2];
+        const uchar2 raw_pair=reinterpret_cast<const uchar2*>(raw)[at[s]/2];
 #pragma unroll
         for(int j=0;j<2;++j){
             int q=s*2+j;
             int sum=128*mix[q]-127*v[q];
             float n=__fmul_rn(__int2float_rz(sum),0x1p-10f);
             float base=__fmul_rn(ra,float(int8_t(j?raw_pair.y:raw_pair.x)));
-            z[j]=__float_as_uint(__fmaf_rn(rb,n,base));
+            z[q]=__float_as_uint(__fmaf_rn(rb,n,base));
         }
-        // Each even lane starts the original four-cell coin interval.
-        // All 32 lanes participate, including odd lanes consuming that coin.
-        unsigned first=__shfl_sync(0xffffffffu,z[0],lane&~1);
-        bool coin=((first>>8)&127u)<112u;
-        reinterpret_cast<uchar2*>(out)[at/2]=make_uchar2(
-            uint8_t(encoded(z[0],meta,coin)),uint8_t(encoded(z[1],meta,coin)));
+    }
+    const unsigned bytes=encode_two_rows(z[0],z[1],z[2],z[3],meta[0],meta[1],lane);
+#pragma unroll
+    for(int s=0;s<2;++s){
+        const unsigned pair=bytes>>(16*s);
+        reinterpret_cast<uchar2*>(out)[at[s]/2]=make_uchar2(
+            uint8_t(pair),uint8_t(pair>>8));
     }
 }
 } // namespace next_rank

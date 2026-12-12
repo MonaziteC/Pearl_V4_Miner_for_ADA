@@ -287,12 +287,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Cannot restore tracked QEarly F inputs" }
           git diff --exit-code -- kernels experiments
           if ($LASTEXITCODE -ne 0) { throw 'Unexpected candidate source drift' }
+          if ((git rev-parse HEAD:kernels) -ne 'd00428c4ebb680965821a63d28cb40af3f1576ec' -or (Get-FileHash kernels/scan_driver38.cu -Algorithm SHA256).Hash.ToLowerInvariant() -ne '7f62b70e5d3134caf457923a557205680bdbee7f90d3eaab0cbe85afe48b08d5') { throw 'Q2x2 candidate source fingerprint mismatch' }
           $PSNativeCommandUseErrorActionPreference = $false
           $opt=@('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1')
           & nvcc @opt -c kernels/scan_driver38.cu -o build/v91/jfs-driver.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/jfs-driver-ptxas.txt
           if ($LASTEXITCODE -ne 0 -or !(Test-Path build/v91/jfs-driver.obj)) { throw 'JFS Windows driver did not compile' }
           $log = Get-Content -Raw build/audit/jfs-driver-ptxas.txt
           if (([regex]::Matches($log, '0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads')).Count -ne 7 -or !$log.Contains('next_rank')) { throw 'Mandatory seven zero-spill JFS functions missing' }
+          & nvcc @opt -cubin kernels/scan_driver38.cu -o build/v91/q2x2-driver.cubin 2>&1 | ForEach-Object ToString | Tee-Object build/audit/q2x2-cubin-ptxas.txt
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path build/v91/q2x2-driver.cubin)) { throw 'Independent Q2x2 SM89 compilation failed' }
       - name: Compile Windows exact RTZ plus unchanged V82 numerical reference
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
@@ -313,7 +316,7 @@ jobs:
       - name: Verify the final Windows DLL retains all original SM89 kernels plus one exact RTZ arm
         run: |
           @'
-          import hashlib,json,pathlib,re,struct,subprocess,tempfile
+          import collections,hashlib,json,pathlib,re,struct,subprocess,tempfile
           P=pathlib.Path
           def sha(x):return hashlib.sha256(x).hexdigest()
           def run(*cmd, **kwargs):
@@ -365,9 +368,39 @@ jobs:
               ".text._ZN9next_rank4packEPKhS1_Ph":("4ac3d8fe81d022fd653c4bfd741209c3e4fcbfb4654f6456b6266103ff3c5e1e",10),
               ".text._ZN9next_rank7quant32EPKhS1_PKjPh":("130af9f2bb1c01b1ae5b37ad4118caa93b897b9a5d43902fd640ecba2c7ccacd",32)}
           assert len(only)==5 and set(packs)|set(next_arms)<=only,only
+          qname=".text._ZN9next_rank7quant32EPKhS1_PKjPh"
           for name,(digest,regs) in next_arms.items():
               blob,nregs=new[name]
-              assert sha(blob)==digest and nregs==regs and stats_nomove_local(blob)==0,name
+              if name!=qname:
+                  assert sha(blob)==digest and nregs==regs and stats_nomove_local(blob)==0,name
+                  continue
+              assert sha(blob)!=digest and 0<nregs<=regs and stats_nomove_local(blob)==0,(name,nregs)
+              ctl=P("build/v91/q2x2-driver.cubin").read_bytes()
+              assert ctl[:7]==b"\x7fELF\x02\x01\x01"
+              elf=struct.unpack_from("<16sHHIQQQIHHHHHH",ctl)
+              assert elf[2]==190 and elf[7]&255==89 and elf[11]==64
+              sections=[struct.unpack_from("<IIQQQQIIQQ",ctl,elf[6]+64*i) for i in range(elf[12])]
+              names=sections[elf[13]]
+              names=ctl[names[4]:names[4]+names[5]]
+              eq=[s for s in sections if names[s[0]:].split(b"\0",1)[0].decode("ascii")==name and s[2]&4]
+              assert len(eq)==1
+              q=eq[0]
+              assert (ctl[q[4]:q[4]+q[5]],q[7]>>24)==(blob,nregs),"Q2x2 differs from independent SM89 image"
+              words=list(struct.iter_unpack("<QQ",blob))
+              opc=lambda w:w[0]&0xfff
+              width=lambda w:(w[1]>>9)&7
+              ex=[i for i,w in enumerate(words) if opc(w)==0x94d]
+              assert len(ex)==1 and ((words[ex[0]][0]>>12)&15)==7,ex
+              live=words[:ex[0]+1]
+              ops=collections.Counter(opc(w) for w in live)
+              assert len(live)<=150 and ops[0x947]==0 and ops[0x23e]==2 and sum((opc(w)&255)==0x89 for w in live)==1,(len(live),ops)
+              assert sum(opc(w)==0x237 and (w[1]&0xff00)==0x5c00 for w in live)==3
+              assert collections.Counter(width(w) for w in live if opc(w)==0x981)=={2:2,4:6,5:3,6:3}
+              assert [width(w) for w in live if opc(w)==0x986]==[2,2]
+              logq=P("build/audit/jfs-driver-ptxas.txt").read_text(encoding="utf-8-sig",errors="strict")
+              assert re.search(r"Function properties for "+re.escape(name.removeprefix(".text."))+r"[^\r\n]*[\r\n]+\s*0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads[\r\n]+[^\r\n]*Used "+str(nregs)+r" registers",logq),name
+              q2x2={"text_sha256":sha(blob),"original_quant32_text":digest,"registers":nregs,"executed_static_region_sites":len(live),"pair_converts":2,"shuffles":1,"local":0,"independent_cubin_match":True}
+              P("build/audit/q2x2-quant32.sass").write_text(run("cuobjdump","--dump-sass","--function",name.removeprefix(".text."),str(fresh)),encoding="utf-8")
           for name, digest in packs.items():
               blob,nregs=new[name]
               assert sha(blob)==digest and nregs==33 and stats_nomove_local(blob)==0, name
@@ -385,7 +418,7 @@ jobs:
           assert match,"No exact 80-reg/24960-byte/zero-spill Windows ptxas evidence"
           for name in packs:
               assert re.search(r"Function properties for "+re.escape(name.removeprefix(".text."))+r"[^\r\n]*[\r\n]+\s*0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads[\r\n]+[^\r\n]*Used 33 registers",log),name
-          identity={"dll_sha256":sha(fresh.read_bytes()),"original_v82_text":sha(raw0),"candidate_text":sha(raw1),"unchanged_device_symbols":len(base),"new_packers":packs,"next_a":next_arms,"baseline":st0,"candidate":st1,"runtime_gpu":"not run by CI"}
+          identity={"dll_sha256":sha(fresh.read_bytes()),"original_v82_text":sha(raw0),"candidate_text":sha(raw1),"unchanged_device_symbols":len(base),"new_packers":packs,"next_a_control":next_arms,"q2x2":q2x2,"baseline":st0,"candidate":st1,"runtime_gpu":"not run by CI"}
           P("build/audit/rtz-final.json").write_text(json.dumps(identity,indent=2),encoding="utf-8")
           disasm=run("cuobjdump","--dump-sass","--function",a.removeprefix(".text."),str(fresh))
           assert "ELi319EEv" in disasm and "IMMA" in disasm
@@ -432,12 +465,6 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $reply -notmatch 'PAYLOAD_INFO abi=1 algorithm=83') { throw 'Loader rejected DLL' }
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-Ada-Windows-Engine-${{ github.sha }}
-          path: frozen/build/engine/fp8-engine.exe
-          if-no-files-found: error
-          retention-days: 1
-      - uses: actions/upload-artifact@v4
-        with:
           name: Pearl-Ada-Windows-DLL-${{ github.sha }}
           path: frozen/build/v91/dist/A3-RTZ/fp8-payload.dll
           if-no-files-found: error
@@ -451,5 +478,7 @@ jobs:
             frozen/build/audit/jfs-driver-ptxas.txt
             frozen/build/audit/cuda-version.txt
             frozen/build/audit/ada763-jfs-arm319.sass
+            frozen/build/audit/q2x2-quant32.sass
+            frozen/build/audit/q2x2-cubin-ptxas.txt
           if-no-files-found: error
           retention-days: 1
