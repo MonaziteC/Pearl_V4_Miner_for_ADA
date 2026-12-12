@@ -1,0 +1,1 @@
+A1-S1-CENSUS: Windows EXE-only; default live K2 authenticated 1/32 queue work census; use unchanged 709 Fold13 DLL.
