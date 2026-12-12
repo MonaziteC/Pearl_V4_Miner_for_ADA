@@ -1,1 +1,1 @@
-709-MAIN3: Windows SM89 DLL + assembly audit only. Joint Pending-P, W32M and FoldZ after independent review; known controls and exact admission retained.
+709-MAIN3-R1: Windows SM89 DLL and audit only. P1 + W32MR with FoldZ; original no-spill and exact-reference gates retained.
