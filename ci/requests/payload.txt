@@ -1,1 +1,1 @@
-709-MAIN3-R1: Windows SM89 DLL and audit only. P1 + W32MR with FoldZ; original no-spill and exact-reference gates retained.
+709-MAIN3-R2: Windows SM89 DLL and audit only; exact Pending-P2 + W32MR + FoldZ, original gates.
