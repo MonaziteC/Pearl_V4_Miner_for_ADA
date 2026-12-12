@@ -39,3 +39,9 @@
 ## 当前：V83-A2-W32M
 
 - [W32M 固定装载](../../docs/algorithm-proposals/V83-a2-w32m.md)。每个 K32 将 V/U/W/K0/K1 和两行合并的 M 正确落入共享区；保留原版回放标签、投影、异步组和 bank。A1、A3 已独立复核，必须只对 A 的相对坐标清 bit10。与 U20T 的 B 标签布局互斥。只是源级固定地址简化，未测发码、资源或生产收益。未推源码、未编、未触发 CI。
+
+- 首次组合 [Main3](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/9b30e28eb48ad925fbac2784fda526ada6ed97d8) 未过资源门。主控记录 184 B 栈与 348/396 B spill，未交付。W32MR 以 Main3 的 inc 为底只把 A 标签基址放到原 oa 偏移，隔离源和反向校验已过。A1/A3 独审通过；不判定根因或声称修复，见上页。
+
+## 独立设计：V83-A2-UW17
+
+- [B 片段路由](../../docs/algorithm-proposals/V83-a2-uw17.md)，以稳定 709 为底。交换 B 的 V 与 W 写槽，单取 V 后配对取 W/U，每窗 17 次矩阵装载的意图已独核。仍是原矩阵字节，不续接主控候选，未编译或实测。

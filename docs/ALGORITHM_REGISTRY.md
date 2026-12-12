@@ -117,3 +117,9 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 ### V83-A2-W32M · common 709 copy destinations
 
 [W32 / W32M](algorithm-proposals/V83-a2-w32m.md) · E02/E03 VARIANT / COMBINATION. Same K32 count, masks and arithmetic. Repack five global planes in the existing W order and map two M records into the spare upper half of each even W row. One variable shared offset, no additional transfer or barrier. Source-level address identity, not measured savings. BLOCK.
+
+- W32M 与 Pending-P、FoldZ 的 Main3 联合首编触发硬资源门，**整组 REJECT**。[W32MR](algorithm-proposals/V83-a2-w32m.md) 仅记录相对地址等价修订，不归因或宣称修复。
+
+### V83-A2-UW17 · fixed B fragment routing
+
+[UW17](algorithm-proposals/V83-a2-uw17.md) · E02/E03 VARIANT / COMBINATION. B V in a single x2 and B W/U in a paired x4, plus paired anchors. Same 709 arithmetic and matrix bytes. Design only, separate from Main3; BLOCK.
