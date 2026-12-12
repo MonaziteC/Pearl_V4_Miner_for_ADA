@@ -1,0 +1,33 @@
+{
+  "name": "R240 QEarly F / TRI-R240-709-FOLD13",
+  "source_commit": "fdd5a3329c574b615e490535028c126c203079ee",
+  "original": [
+    {
+      "filename": "Pearl-Ada-R240-QEarly-F-Windows-DLL.zip",
+      "sha256": "412f95ce360a3a8eae7fcd3a91b7ebcec87be2c04c39f27da0af4145294df77b",
+      "run": 48975608373,
+      "commit": "f1f6352dde002ec4ad6d4c51c50011fb96e6dbdc"
+    },
+    {
+      "filename": "Pearl-Ada-R240-QEarly-F-Windows-Assembly-Audit.zip",
+      "sha256": "4efac25168cec0248c5431f8ea784c19d5c03848974ba40cb0b75f50efb9bafa",
+      "run": 48975608373,
+      "commit": "f1f6352dde002ec4ad6d4c51c50011fb96e6dbdc"
+    },
+    {
+      "filename": "Pearl-Ada-R240-QEarly-F-Windows-EXE.zip",
+      "sha256": "1a03c3edc99a7673b0d375a6940ddfb4df00caa6a4c8afee22ca618c2c680778",
+      "run": 48975609639,
+      "commit": "28869bcd1f99e63b62404a237b0b2d6d362140d6"
+    }
+  ],
+  "exe_sha256": "9a0c0a1fdf7676efd76479fbb598cad46099886ebd8277bdf6fc5cf376d83338",
+  "dll_sha256": "b6c0e40040316820859216efff7cbdcf6618657318b3dbdffcde09f1865bc328",
+  "source_trees": {
+    "kernels": "2ba999516461b5083e1dfcf42921bdd130f6753e",
+    "experiments/v4bridge": "107b1b3c671f6738cfb7b81650b3170130617ad7",
+    "experiments/fp8": "54bb7908bc62dd15579e9ac5a8a70c30e99a4a3b",
+    "ci/controls": "f6d5cf9353d4c3a30ddb4d886532e9f4bec55c5f"
+  },
+  "verifier": "c205b5e5737f4ba5a82b37464a9b46d1860519a9"
+}

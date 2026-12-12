@@ -1,0 +1,49 @@
+name: Assemble Windows reference package
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    uses: ./.github/workflows/audit.yml
+  host:
+    needs: audit
+    uses: ./.github/workflows/build-host.yml
+  payload:
+    needs: audit
+    uses: ./.github/workflows/build-payload.yml
+  package:
+    needs: [host, payload]
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Pearl-Ada-Windows-*-${{ github.sha }}
+          merge-multiple: true
+          path: package
+      - name: Verify same-run binaries, record digests and add source
+        shell: pwsh
+        run: |
+          python scripts/check.py --baseline
+          if ($LASTEXITCODE -ne 0) { throw 'Not a reviewed reference tree' }
+          $info = & ./package/fp8-engine.exe --payload-info
+          if ($LASTEXITCODE -ne 0 -or $info -notmatch 'PAYLOAD_INFO abi=1 algorithm=83') { throw 'ABI mismatch' }
+          & ./package/Pearl-Ada.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Host smoke check failed' }
+          $audit = Get-Content -Raw package/rtz-final.json | ConvertFrom-Json
+          if ((Get-FileHash package/fp8-payload.dll).Hash -ne $audit.dll_sha256) { throw 'DLL audit mismatch' }
+          git archive --format=zip --output=package/source.zip HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Source archive failed' }
+          $env:GITHUB_SHA | Set-Content -Encoding ascii package/COMMIT.txt
+          Get-ChildItem package -File | ForEach-Object { "$((Get-FileHash $_.FullName).Hash)  $($_.Name)" } | Set-Content -Encoding ascii SHA256SUMS
+          Move-Item SHA256SUMS package/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pearl-Ada-verified-${{ github.sha }}
+          path: package/
+          retention-days: 1
+          if-no-files-found: error

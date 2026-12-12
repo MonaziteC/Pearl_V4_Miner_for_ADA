@@ -1,0 +1,23 @@
+name: Ada source and portable checks
+on:
+  workflow_dispatch:
+  workflow_call:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main, astra1, astra2, astra3, astra4, astra5]
+    paths: ['kernels/**', 'experiments/**', 'ci/**', 'scripts/**', '.github/workflows/**', 'research/baseline.json']
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 scripts/check.py --portable
+      - name: Verify baseline record and archive
+        if: github.event_name != 'pull_request'
+        run: python3 scripts/archive.py
