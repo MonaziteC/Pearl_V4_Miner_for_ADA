@@ -101,3 +101,5 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 | V83-A1-M4 | VARIANT / 逐位重放分类，不改 R240 | A09, E03, V64, 709 Fold13 | BLOCK：先审共用混合位下界；679 拒绝，704 不替换基线 | [预登记与反例](algorithm-proposals/V83-a1-mask4.md) |
 
 V83-A1-M4 结论：两种受限共享接线有解析矛盾，保持 BLOCK。[同页附 679 第四窗反例及 704 的修复边界](algorithm-proposals/V83-a1-mask4.md)。仅文档和静态复核，不改对照。
+
+- [V83-A1-G11](algorithm-proposals/V83-a1-grid11.md) · COMBINATION / VARIANT（A04、A06、A09；V29、V38.2、709）：整格单遍高位的跨窗充分条件及第 43 窗反例。BLOCK，覆盖与收益未证，非新版本。
