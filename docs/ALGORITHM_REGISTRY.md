@@ -69,6 +69,25 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 | V51 CRT2 | VARIANT/COMBINATION | A04,A05,A10 | PARK | history V51 |
 | V52 CRT3 | VARIANT | A04,A05,A10 | UNVERIFIED | history V52 |
 
-| V53 EBP | COMBINATION | A04,A09,A10 | APPROVE_FOR_TEST | [V53 novelty gate](algorithm-proposals/V53-fp8-bands.md) |
-| V53 sparse complement | VARIANT | A10,E02 | APPROVE_FOR_TEST | [V53 novelty gate](algorithm-proposals/V53-fp8-bands.md) |
-| V53 encoding search | COMBINATION | A03,A07,A10 | APPROVE_FOR_TEST | [V53 novelty gate](algorithm-proposals/V53-fp8-bands.md) |
+| V53 EBP | COMBINATION | A04,A09,A10 | PARK (user-reported performance below 1 TMAC/s) | [V53 novelty gate](algorithm-proposals/V53-fp8-bands.md) |
+| V53 sparse complement | VARIANT | A10,E02 | PARK (user-reported performance below 1 TMAC/s) | [V53 novelty gate](algorithm-proposals/V53-fp8-bands.md) |
+| V53 encoding search | COMBINATION | A03,A07,A10 | PARK (user-reported performance below 1 TMAC/s) | [V53 novelty gate](algorithm-proposals/V53-fp8-bands.md) |
+| V54 SCAN32 pipeline diagnostic | CONTROL_ONLY / instrumentation; no new arithmetic | A07,A09,E01,E02 | APPROVE_FOR_MEASUREMENT | [V54 pipeline diagnostic](algorithm-proposals/V54-scan32-pipeline.md) |
+
+| V55 Replay46 internal profile | CONTROL_ONLY / five-stage clock64 instrumentation; no arithmetic change | A09, V54 | APPROVE_FOR_MEASUREMENT | [V55 Replay46 profile](algorithm-proposals/V55-replay46-internal-profile.md) |
+
+| V55.1 Replay46 sampled-timing correction | CONTROL_ONLY / diagnostic bug fix; no arithmetic change | V55 | APPROVE_FOR_MEASUREMENT | [V55.1 timing correction](../experiments/fp8/V55.1.md) |
+
+| V56 Replay46 low-register isolated-stage profile | CONTROL_ONLY / four isolated diagnostic kernels; no arithmetic change | A09, V55.1 | APPROVE_FOR_MEASUREMENT | [V56 low-register Replay46 profile](algorithm-proposals/V56-low-register-replay46.md) |
+
+| V57 One-hit Residue46 | VARIANT / controlled COMBINATION | A09, E01, V50 MODE18 | APPROVE_FOR_TEST | [V57 one-hit Residue46](algorithm-proposals/V57-onehit-residue46.md) |
+
+| V59 packed K8 upper-grid replay | VARIANT with upper-grid exactness proof and packed borrow guard | A09, V50 MODE18, bounded15/replay31 | APPROVE_FOR_TEST; synthetic only; real same-run regression recorded | [V59 proof and model](../experiments/fp8/V59.md) |
+
+| V60 UGER real-device cost audit | CONTROL_ONLY / instrumentation, no arithmetic change | A09, V50 MODE18, V56, V59 MODE22 | APPROVE_FOR_MEASUREMENT; V59 excluded from AUTO promotion | [V60 cost audit](algorithm-proposals/V60-uger-cost-audit.md) |
+
+| V62 exact split-to-signed33 | VARIANT / keep signed33 sign through exact same K32 | E01, A09, V31/V50 | Candidate only; matched real admission/resource and time thresholds required | [V62 split signed33](algorithm-proposals/V62-split-signed33.md) |
+
+| V64 XPlane exponent sidecar | A09/E01 VARIANT on V62 Split33; exact once-per-row/K32 exponent-mask generation with same-stream copying | V27/V30/V48/V59/V62/V63 | Candidate; subject to strict SM89 resource limits and original real-job ABBA | [V64 proof/budget](algorithm-proposals/V64-xplane-sidecar.md) |
+
+| V65 overlapped exact B receipt | E05 variant of original queue28/V64; two exact tile slabs, pinned async receipt, direct resident Q | V30/V50/V64 | Private candidate, same authenticated job ABBA/live only | [V65 receipt proof](algorithm-proposals/V65-receipt-overlap.md) |

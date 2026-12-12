@@ -1,0 +1,455 @@
+name: Ada SM89 payload and native audit
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    branches: [dev, astra1, astra2, astra3, astra4, astra5]
+    paths: ['ci/requests/payload.txt', 'ci/requests/pair.txt']
+permissions:
+  contents: read
+concurrency:
+  group: ada-payload-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  payload:
+    runs-on: windows-2022
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: frozen
+    steps:
+      - name: Preserve LF source bytes
+        working-directory: .
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          path: frozen
+          persist-credentials: false
+      - name: Stage reference builds separately from the tracked candidate
+        run: |
+          python scripts/stage_controls.py
+          if ($LASTEXITCODE -ne 0) { throw 'Control staging failed' }
+      - name: Refuse preexisting project build artifacts
+        working-directory: controls
+        run: |
+          if (Test-Path build) {
+            $files = @(Get-ChildItem build -Recurse -File -Force | Where-Object { $_.Extension -in @('.obj','.o','.lib','.a','.dll','.exe','.cubin','.fatbin') })
+            if ($files.Count) { throw 'Unexpected preexisting compiled build inputs' }
+          }
+          Write-Output 'V91B CLEAN BUILD: no project cache or copied build outputs; historical binaries are validation-only.'
+      - name: Generate canonical device helpers
+        working-directory: controls
+        run: python experiments/fp8/gen_scan_common32.py
+      - uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
+        with:
+          cuda: '12.8.1'
+          method: 'network'
+          sub-packages: '["nvcc","cudart","cuobjdump","nvdisasm","nvprune"]'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Freshly compile f780
+        shell: pwsh
+        working-directory: controls
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++20 -cudart static -gencode arch=compute_120,code=sm_120 -c kernels/f780.cu -o build/f780.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Freshly compile driver38
+        shell: pwsh
+        working-directory: controls
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          $PSNativeCommandUseErrorActionPreference = $false
+          New-Item -ItemType Directory -Force build/audit | Out-Null
+          & nvcc -O3 -std=c++17 -lineinfo -Xptxas=-v -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -DADA_V79_LOCAL=1 -DADA_V80_SIGNED=1 -DADA_V81_DESCENDING=1 -DADA_V82_B_LUT=1 -DADA_V82_B_PACK=1 -DADA_V83_QUANT_PROBE=1 -DADA_V83_QUANT_ONLINE=1 -c kernels/scan_driver38.cu -o build/driver38.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/v83-driver-ptxas.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build final SM89 fallback and retain ptxas evidence
+        shell: pwsh
+        working-directory: controls
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          New-Item -ItemType Directory -Force build/audit | Out-Null
+          & nvcc -O3 -std=c++17 -lineinfo -Xptxas=-v -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -DADA_V79_LOCAL=1 -DADA_V80_SIGNED=1 -DADA_V81_DESCENDING=1 -DADA_V82_B_LUT=1 -DADA_V82_B_PACK=1 -c kernels/scan_fallback38.cu -o build/fallback38.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/fallback38-ptxas.txt
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path build/fallback38.obj)) { throw 'SM89 fallback compilation failed' }
+      - name: Freshly compile native38
+        shell: pwsh
+        working-directory: controls
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_native38.cu -o build/native38.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Freshly compile dispatch38
+        shell: pwsh
+        working-directory: controls
+        run: |
+          New-Item -ItemType Directory -Force build | Out-Null
+          nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 -DADA_V79_LOCAL=1 -DADA_V80_SIGNED=1 -DADA_V81_DESCENDING=1 -DADA_V82_B_LUT=1 -DADA_V82_B_PACK=1 -DADA_V83_QUANT_PROBE=1 -DADA_V83_QUANT_ONLINE=1 -c kernels/scan_dispatch38.cu -o build/dispatch38.obj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Independently compile the sealed V82 quant machine-code control
+        working-directory: controls
+        run: |
+          nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -DADA_V79_LOCAL=1 -DADA_V80_SIGNED=1 -DADA_V81_DESCENDING=1 -DADA_V82_B_LUT=1 -DADA_V82_B_PACK=1 -cubin build/v82-reference/kernels/scan_driver38.cu -o build/v82-quant-control.cubin
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path build/v82-quant-control.cubin) -or !(Test-Path build/audit/v83-driver-ptxas.txt)) { throw 'Missing independent old quant control or final driver ptxas evidence' }
+      - name: Link Windows x64 SM89-only DLL
+        working-directory: controls
+        run: |
+          New-Item -ItemType Directory -Force build/dist,build/audit,build/sm89 | Out-Null
+          nvcc --version | Set-Content -Encoding utf8 build/audit/cuda-version.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot identify CUDA toolkit' }
+          foreach ($obj in @('f780','driver38','dispatch38')) {
+            # Keep the COFF host symbols/registrations for ABI1, strip non-Ada device images.
+            nvprune -arch sm_89 -o "build/sm89/$obj.obj" "build/$obj.obj"
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path "build/sm89/$obj.obj")) { throw "SM89 prune failed: $obj" }
+          }
+          nvcc -shared -cudart static -gencode arch=compute_89,code=sm_89 build/sm89/driver38.obj build/sm89/dispatch38.obj build/fallback38.obj build/native38.obj build/sm89/f780.obj -o build/dist/fp8-payload.dll
+          if ($LASTEXITCODE -ne 0) { throw 'DLL link failed' }
+          $rows = Get-ChildItem build/*.obj,build/sm89/*.obj | Sort-Object FullName | ForEach-Object { "$( (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower() )  $( Resolve-Path -Relative $_.FullName )" }
+          $rows | Set-Content -Encoding utf8 build/audit/object-sha256.txt
+      - name: Gate final DLL architecture, mandatory native path and resources
+        working-directory: controls
+        run: |
+          $dll = 'build/dist/fp8-payload.dll'
+          $images = & cuobjdump --list-elf $dll
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot list native device images' }
+          $sms = [regex]::Matches(($images -join ' '), 'sm_[0-9]+') | ForEach-Object Value | Sort-Object -Unique
+          if (($sms -join ',') -ne 'sm_89') { throw "Unexpected device images: $sms" }
+          $PSNativeCommandUseErrorActionPreference = $false
+          $root = (Get-Location).Path
+          $dllPath = (Resolve-Path $dll).Path
+          $Extract = Join-Path $env:RUNNER_TEMP 'v75-native-images'
+          New-Item -ItemType Directory -Force $Extract | Out-Null
+          Push-Location $Extract
+          try {
+            & cuobjdump --extract-elf sm_89 $dllPath
+            if ($LASTEXITCODE -ne 0) { throw 'SM89 image extraction failed' }
+            $pass = @()
+            foreach ($image in Get-ChildItem -File | Where-Object { $_.Extension -in @('.cubin','.elf') }) {
+              $report = & python "$root/experiments/fp8/audit_v75_cubin.py" $image.FullName --ptxas-log "$root/build/audit/fallback38-ptxas.txt" 2>&1 | ForEach-Object ToString
+              if ($LASTEXITCODE -eq 0) {
+                $report | Set-Content -Encoding utf8 "$root/build/audit/v75-native-gate.txt"
+                $report | Write-Output
+                $v82 = & python "$root/experiments/fp8/audit_v82_cubin.py" $image.FullName --ptxas-log "$root/build/audit/fallback38-ptxas.txt" 2>&1 | ForEach-Object ToString
+                $v82 | Set-Content -Encoding utf8 "$root/build/audit/v82-native-gate.txt"
+                $v82 | Write-Output
+                if ($LASTEXITCODE -ne 0) { throw 'V82 shared B LUT/transpose, descending signed DP4A or V75 gate failed' }
+                $pass += $image.Name
+              } elseif ($image.Name -match 'scan_fallback38') {
+                Write-Output "V75_NATIVE_AUDIT_FAILURE_IMAGE=$($image.Name)"
+                $report | Write-Output
+              }
+            }
+            if ($pass.Count -ne 1) { throw "Expected exactly one passing production SM89 image: $pass" }
+            $quantPass = @()
+            foreach ($image in Get-ChildItem -File | Where-Object { $_.Extension -in @('.cubin','.elf') }) {
+              $report83 = & python "$root/experiments/fp8/audit_v83_quant_online.py" "$root/build/v82-quant-control.cubin" $image.FullName "$root/build/audit/v83-driver-ptxas.txt" 2>&1 | ForEach-Object ToString
+              if ($LASTEXITCODE -eq 0) {
+                $report83 | Set-Content -Encoding utf8 "$root/build/audit/v83-quant-native-gate.txt"
+                $report83 | Write-Output
+                $quantPass += $image.Name
+              } elseif ($image.Name -match 'scan_driver38') {
+                $report83 | Write-Output
+              }
+            }
+            if ($quantPass.Count -ne 1) { throw "Expected exactly one passing V83 driver SM89 image: $quantPass" }
+          } finally { Pop-Location }
+          foreach ($flag in @('--dump-sass','--dump-resource-usage')) {
+            cuobjdump $flag $dll | Set-Content -Encoding utf8 ("build/audit/"+$flag.Substring(2)+".txt")
+            if ($LASTEXITCODE -ne 0) { throw "Cannot audit final DLL: $flag" }
+          }
+          $sha = (Get-FileHash $dll -Algorithm SHA256).Hash.ToLower()
+          "$sha  fp8-payload.dll" | Set-Content -Encoding ascii build/audit/payload-sha256.txt
+      - name: Select checked-in blocking control
+        working-directory: controls
+        run: Copy-Item ci/controls/pure/* kernels/ -Force
+      - name: Compile and link only the V82 blocking DLL
+        working-directory: controls
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          New-Item -ItemType Directory -Force build/v91/dist/B-blocking | Out-Null
+          $PSNativeCommandUseErrorActionPreference = $false
+          & nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -DADA_V79_LOCAL=1 -DADA_V80_SIGNED=1 -DADA_V81_DESCENDING=1 -DADA_V82_B_LUT=1 -DADA_V82_B_PACK=1 -c kernels/scan_driver38.cu -o build/v91/pure-driver.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/v82-pure-driver-compile.txt
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path build/v91/pure-driver.obj)) { throw 'Fixed V82 driver did not compile' }
+          $shared = @('build/v91/pure-driver.obj','build/fallback38.obj','build/native38.obj','build/sm89/f780.obj')
+          $sharedHash = @($shared | ForEach-Object { (Get-FileHash $_ -Algorithm SHA256).Hash.ToLowerInvariant() })
+          foreach ($arm in @('B-blocking')) {
+            $choice = 1
+            $obj = "build/v91/$arm-dispatch.obj"
+            $pruned = "build/v91/$arm-dispatch-sm89.obj"
+            & nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120 -DADA_V79_LOCAL=1 -DADA_V80_SIGNED=1 -DADA_V81_DESCENDING=1 -DADA_V82_B_LUT=1 -DADA_V82_B_PACK=1 "-DADA_V91_SCAN_WAIT=$choice" -c kernels/scan_dispatch38.cu -o $obj 2>&1 | ForEach-Object ToString | Tee-Object "build/audit/v91-$arm-dispatch-compile.txt"
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path $obj)) { throw "V91 $arm dispatch compile failed" }
+            & nvprune -arch sm_89 -o $pruned $obj
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path $pruned)) { throw "V91 $arm prune failed" }
+            $dll="build/v91/dist/$arm/fp8-payload.dll"
+            & nvcc -shared -cudart static -gencode arch=compute_89,code=sm_89 $shared[0] $pruned $shared[1] $shared[2] $shared[3] -o $dll
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path $dll)) { throw "V91 $arm link failed" }
+            foreach ($x in @("build/v91/dist/$arm/fp8-payload.lib","build/v91/dist/$arm/fp8-payload.exp")) {
+              if (Test-Path -LiteralPath $x -PathType Leaf) { Remove-Item -LiteralPath $x -ErrorAction Stop }
+            }
+            $s = @($shared | ForEach-Object { (Get-FileHash $_ -Algorithm SHA256).Hash.ToLowerInvariant() })
+            if (($s -join ',') -ne ($sharedHash -join ',')) { throw 'V91 changed a shared production object' }
+            @($obj,$pruned,$dll) | ForEach-Object {
+              "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLowerInvariant())  $_"
+            } | Set-Content -Encoding ascii "build/audit/v91-$arm-host-object-sha.txt"
+          }
+      - name: Prove every shipped SM89 image matches original executed bits and resources
+        working-directory: controls
+        run: |
+          @'
+          import hashlib,json,os,pathlib,re,struct,subprocess,tempfile
+          from collections import Counter
+          P=pathlib.Path
+          audit=P("build/audit")
+          dst=P("build/v91/dist")
+          cases={"relinked-V83":P("build/dist/fp8-payload.dll"),
+                 "B-blocking":dst/"B-blocking/fp8-payload.dll"}
+          def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+          def get(cmd,**kw):
+              done=subprocess.run(cmd,check=True,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=180,**kw)
+              return done.stdout
+          def map_image(path):
+              data=path.read_bytes()
+              assert data[:7]==b"\x7fELF\x02\x01\x01",path
+              header=struct.unpack_from("<16sHHIQQQIHHHHHH",data)
+              assert header[2]==190 and header[11]==64 and header[12]>0,path
+              off=header[6]
+              sec=[struct.unpack_from("<IIQQQQIIQQ",data,off+64*i) for i in range(header[12])]
+              strsec=sec[header[13]]
+              names=data[strsec[4]:strsec[4]+strsec[5]]
+              assert names and names[-1]==0,path
+              details=[]
+              section_names=[]
+              for i,(name,kind,flags,_,loc,size,_,_,align,_) in enumerate(sec):
+                  name=names[name:names.index(b"\0",name)].decode("ascii")
+                  section_names.append(name)
+                  relevant=(flags&4 or name==".nv.info" or name.startswith((".nv.info.",".nv.constant",".nv.shared",".nv.global",".nv.local",".nv.rel",".nv.callgraph",".rel",".rela")))
+                  if not relevant:continue
+                  if kind==8: digest="NOBITS"
+                  else:
+                      payload=data[loc:loc+size]
+                      assert len(payload)==size,(path,name)
+                      digest=hashlib.sha256(payload).hexdigest()
+                  details.append((name,kind,flags,size,align,digest))
+              label=path.name.lower()
+              kernel_count=sum(q[0].startswith(".text.") and q[3]>0 and bool(q[2]&4) for q in details)
+              if kernel_count:
+                  assert label in ("scan_driver38.sm_89.cubin","scan_dispatch38.sm_89.cubin",
+                                   "scan_fallback38.sm_89.cubin","scan_native38.sm_89.cubin"),(path,kernel_count)
+                  rows=sorted(details)
+              else:
+                  # Official V83 contains a linker metadata-only SM89 image. No
+                  # new empty image or altered metadata may replace executed code.
+                  assert label.endswith(".1.sm_89.cubin"),(path,"unrecognized metadata image")
+                  assert section_names==["",".shstrtab",".strtab",".symtab",".nv.callgraph",".nv.rel.action"],(path,section_names)
+                  assert header[4]==0 and all(not (x[2]&4) for x in sec),path
+                  assert len(data)==872 and hashlib.sha256(data).hexdigest()=="6191630e73cc5866c8d6b79ed72f6d78fa11cc38bfba953a78b59d6b58ad9e60",(path,"unknown metadata image bytes")
+                  rows=sorted(details)+[("whole_metadata_image",0,0,len(data),0,hashlib.sha256(data).hexdigest())]
+              return hashlib.sha256(json.dumps(rows,separators=(",",":")).encode()).hexdigest(),rows
+          by={}
+          per_arm={}
+          for arm,dll in cases.items():
+              file=dll.resolve()
+              listed=get(["cuobjdump","--list-elf",str(file)])
+              assert set(re.findall(r"sm_[0-9]+",listed))=={"sm_89"},(arm,listed)
+              arch_lines=[x for x in listed.splitlines() if "sm_89" in x]
+              assert arch_lines,(arm,listed)
+              (audit/f"v91-{arm}-list-elf.txt").write_text(listed,encoding="utf-8")
+              with tempfile.TemporaryDirectory() as td:
+                  get(["cuobjdump","--extract-elf","sm_89",str(file)],cwd=td)
+                  files=sorted(p for p in P(td).iterdir() if p.suffix.lower() in (".cubin",".elf"))
+                  assert len(files)==len(arch_lines)==5,(arm,files,arch_lines)
+                  expect={"scan_driver38.sm_89.cubin","scan_dispatch38.sm_89.cubin",
+                          "scan_fallback38.sm_89.cubin","scan_native38.sm_89.cubin"}
+                  present={p.name.lower() for p in files}
+                  assert expect<=present and len(present-expect)==1,(arm,present)
+                  rows=[map_image(p) for p in files]
+              labels=Counter(row[0] for row in rows)
+              by[arm]=labels
+              per_arm[arm]={name:digest for _,sections in rows for name,kind,flags,size,align,digest in sections if name.startswith(".text.") and size and (flags&4)}
+              (audit/f"v91-{arm}-image-sections.json").write_text(json.dumps(rows,indent=2),encoding="utf-8")
+              print(arm,"SM89_DEVICE_SECTION_DIGESTS",dict(labels))
+          base=per_arm["relinked-V83"]; pure=per_arm["B-blocking"]
+          # The pack launch aliases are not mangled CUDA symbol names. Compare the
+          # complete original native/fallback sections instead, exactly as verified on Win1.
+          expected_pure=Counter({
+            "27b2b715aa3adde18cac8313183de70ea3e19c264468893707020ceae84e59e1":1,
+            "e607992dc7ea45ab74f6148e99b61d40402c9084b0902d70b71e5c4a7884167e":1,
+            "8882281460e29ba5bd81cd972ce3787ebfa5d93714a5753bb4f8c8690fe86a94":1,
+            "bfb32017a529af53f45fb773a6360cf7c3cf80afb2476efcdb7c22946d8cc66f":1,
+            "3452bcfe1aadca28df0a59e29925dc79868b9c97a47c4ddb56399898dc9102a6":1})
+          assert by["B-blocking"]==expected_pure,by
+          bins=["ada_scan32_v79","noise38_exact","quant26","quant_samples27","scan_encode15","params28"]
+          for token in bins:
+              old={n:h for n,h in base.items() if token in n}
+              new={n:h for n,h in pure.items() if token in n}
+              assert old and new==old,(token,old,new)
+          correct={n:h for n,h in pure.items() if n.startswith(".text._Z14ada_scan32_v79") and "ELi63EEv" in n}
+          assert len(correct)==1 and next(iter(correct.values()))=="ce460ddab8195f6362866f068b73c79a18d30f4ad4ed9acae8898e331f326bd0",correct
+          print("V82_PURE_KERNEL_BITS PASS exact_v82 exact_pack exact_quant exact_params28")
+          report={"by_arm":by,"section_scope":"executable instructions, CUDA constant/global/shared/local, resource/ABI metadata, and relocations",
+                  "dll_sha256":{name:sha(file) for name,file in cases.items()},"checked":"byte hashes of four actual CUDA code images and one complete, byte-pinned non-executable metadata image"}
+          (audit/"v91-native-identity.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
+          print("V82_PURE_DEVICE_AUDIT PASS bit_identical_required_device_text=1")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Select the unmodified Git checkout and compile its driver
+        working-directory: controls
+        run: |
+          Copy-Item -Recurse build ../frozen/build
+          Set-Location ../frozen
+          git diff --exit-code -- kernels experiments
+          if ($LASTEXITCODE -ne 0) { throw 'Unexpected candidate source drift' }
+          $PSNativeCommandUseErrorActionPreference = $false
+          $opt=@('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1')
+          & nvcc @opt -c kernels/scan_driver38.cu -o build/v91/jfs-driver.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/jfs-driver-ptxas.txt
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path build/v91/jfs-driver.obj)) { throw 'JFS Windows driver did not compile' }
+          $log = Get-Content -Raw build/audit/jfs-driver-ptxas.txt
+          if (([regex]::Matches($log, '0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads')).Count -ne 7 -or !$log.Contains('next_rank')) { throw 'Mandatory seven zero-spill JFS functions missing' }
+      - name: Compile Windows exact RTZ plus unchanged V82 numerical reference
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $argsCommon = @('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1','-DADA_A3_RTZ_LOWACC=1')
+          New-Item -ItemType Directory -Force build/v91/dist/A3-RTZ | Out-Null
+          & nvcc @argsCommon -DADA_A3_REPLAY_ALU=1 -c kernels/scan_fallback38.cu -o build/v91/rtz-fallback.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/rtz-fallback-ptxas.txt
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path build/v91/rtz-fallback.obj)) { throw 'Exact RTZ GPU object failed' }
+          & nvcc @argsCommon -DADA_A3_REPLAY_ALU=1 -gencode arch=compute_120,code=sm_120 -DADA_V91_SCAN_WAIT=1 -c kernels/scan_dispatch38.cu -o build/v91/rtz-dispatch.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/rtz-dispatch-ptxas.txt
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path build/v91/rtz-dispatch.obj)) { throw 'RTZ Windows dispatcher failed' }
+          & nvprune -arch sm_89 -o build/v91/rtz-dispatch-sm89.obj build/v91/rtz-dispatch.obj
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path build/v91/rtz-dispatch-sm89.obj)) { throw 'RTZ SM89 pruning failed' }
+          $out='build/v91/dist/A3-RTZ/fp8-payload.dll'
+          & nvcc -shared -cudart static -gencode arch=compute_89,code=sm_89 build/v91/jfs-driver.obj build/v91/rtz-dispatch-sm89.obj build/v91/rtz-fallback.obj build/native38.obj build/sm89/f780.obj -o $out
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path $out)) { throw 'Failed to link standalone Windows RTZ DLL' }
+          foreach ($x in @('build/v91/dist/A3-RTZ/fp8-payload.lib','build/v91/dist/A3-RTZ/fp8-payload.exp')) {
+            if (Test-Path -LiteralPath $x -PathType Leaf) { Remove-Item -LiteralPath $x -ErrorAction Stop }
+          }
+      - name: Verify the final Windows DLL retains all original SM89 kernels plus one exact RTZ arm
+        run: |
+          @'
+          import hashlib,json,pathlib,re,struct,subprocess,tempfile
+          P=pathlib.Path
+          def sha(x):return hashlib.sha256(x).hexdigest()
+          def run(*cmd, **kwargs):
+              return subprocess.run(cmd,check=True,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=180,**kwargs).stdout
+          def images(path):
+              path=path.resolve()
+              ls=run("cuobjdump","--list-elf",str(path))
+              assert set(re.findall(r"sm_[0-9]+",ls))=={"sm_89"},ls
+              out={}
+              with tempfile.TemporaryDirectory() as temp:
+                  run("cuobjdump","--extract-elf","sm_89",str(path),cwd=temp)
+                  fs=sorted(p for p in P(temp).iterdir() if p.suffix.lower() in (".elf",".cubin"))
+                  assert len(fs) in (4,5),fs
+                  for f in fs:
+                      d=f.read_bytes()
+                      assert d[:7]==b"\x7fELF\x02\x01\x01",f
+                      e=struct.unpack_from("<16sHHIQQQIHHHHHH",d)
+                      assert e[2]==190 and e[7]&255==89 and e[11]==64,(f,e)
+                      sections=[struct.unpack_from("<IIQQQQIIQQ",d,e[6]+64*i) for i in range(e[12])]
+                      n=sections[e[13]];ns=d[n[4]:n[4]+n[5]]
+                      for z in sections:
+                          label=ns[z[0]:].split(b"\0",1)[0].decode("ascii")
+                          if label.startswith(".text.") and z[5] and z[2]&4:
+                              part=d[z[4]:z[4]+z[5]]
+                              assert len(part)==z[5] and len(part)%16==0 and label not in out,label
+                              out[label]=part,z[7]>>24
+              return out
+          def stats_nomove_local(raw):
+              return sum(q&4095 in (0x983,0x387) for q,c in struct.iter_unpack("<QQ",raw))
+          def stats(raw):
+              w=list(struct.iter_unpack("<QQ",raw)); e=[]
+              for j,(v,_) in enumerate(w):
+                  if v&4095==0x947:
+                      k=j+1+struct.unpack("<i",struct.pack("<I",v>>32))[0]//16
+                      if 0<=k<j:e.append((j-k+1,k,j))
+              span,low,high=max(e)
+              group=[sum(q&4095==o and c&0xff00==a for q,c in w)
+                     for o,a in ((0x237,0x5c00),(0x23c,0x1800),(0x83b,0x200))]
+              return {"all_sites":len(w),"k32_sites":span,"branches":sum(q&4095==0x947 for q,c in w[low:high+1]),"local":sum(q&4095 in (0x983,0x387) for q,c in w),"tensor":group}
+          fixed=P("build/v91/dist/B-blocking/fp8-payload.dll")
+          fresh=P("build/v91/dist/A3-RTZ/fp8-payload.dll")
+          base,new=images(fixed),images(fresh)
+          assert base and set(base)<set(new) and all(new[s]==v for s,v in base.items()),"Changed original executable GPU sections"
+          only=set(new)-set(base)
+          packs={
+              ".text._Z8tri_packILi1600ELb1EEvPKhPh":"91179e1139c0d163aea1dcfc781c345643a8b91ef429625b3f20163af95455c9",
+              ".text._Z8tri_packILi10240ELb1EEvPKhPh":"3f909afa80883a086a684e760903e8ed9665c6f7472f86f046c5bf29537ba3de"}
+          next_arms={
+              ".text._ZN9next_rank4packEPKhS1_Ph":("4ac3d8fe81d022fd653c4bfd741209c3e4fcbfb4654f6456b6266103ff3c5e1e",10),
+              ".text._ZN9next_rank7quant32EPKhS1_PKjPh":("130af9f2bb1c01b1ae5b37ad4118caa93b897b9a5d43902fd640ecba2c7ccacd",32)}
+          assert len(only)==5 and set(packs)|set(next_arms)<=only,only
+          for name,(digest,regs) in next_arms.items():
+              blob,nregs=new[name]
+              assert sha(blob)==digest and nregs==regs and stats_nomove_local(blob)==0,name
+          for name, digest in packs.items():
+              blob,nregs=new[name]
+              assert sha(blob)==digest and nregs==33 and stats_nomove_local(blob)==0, name
+          a=(only-set(packs)-set(next_arms)).pop()
+          candidates=[n for n in base if n.startswith(".text._Z14ada_scan32_v79") and "ELi63EEv" in n]
+          assert len(candidates)==1 and a==candidates[0].replace("ELi63EEv","ELi319EEv"),(a,candidates)
+          raw0,reg0=base[candidates[0]];raw1,reg1=new[a]
+          assert sha(raw0)=="ce460ddab8195f6362866f068b73c79a18d30f4ad4ed9acae8898e331f326bd0"
+          assert sha(raw1)=="3c1025499d5ae1fd3f905820050e6126cf8b433bd44c56a8a9f128bc4f368d6d"
+          assert sha(raw1[72*16:781*16])=="00509f064078834fb29ded94a1164a1cdfcad544014125d3b0100d107df7c0be"
+          st0,st1=stats(raw0),stats(raw1)
+          assert reg0==reg1==80 and st0=={"all_sites":3056,"k32_sites":1808,"branches":51,"local":0,"tensor":[20,8,28]} and st1=={"all_sites":1960,"k32_sites":709,"branches":17,"local":0,"tensor":[12,8,5]},(reg0,reg1,st0,st1)
+          log=P("build/audit/rtz-fallback-ptxas.txt").read_text(encoding="utf-8-sig",errors="strict")
+          match=re.search(r"Function properties for .*ELi319EEv[^\r\n]*[\r\n]+\s*0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads[\r\n]+[^\r\n]*Used 80 registers[^\r\n]*24960 bytes smem",log)
+          assert match,"No exact 80-reg/24960-byte/zero-spill Windows ptxas evidence"
+          for name in packs:
+              assert re.search(r"Function properties for "+re.escape(name.removeprefix(".text."))+r"[^\r\n]*[\r\n]+\s*0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads[\r\n]+[^\r\n]*Used 33 registers",log),name
+          identity={"dll_sha256":sha(fresh.read_bytes()),"original_v82_text":sha(raw0),"candidate_text":sha(raw1),"unchanged_device_symbols":len(base),"new_packers":packs,"next_a":next_arms,"baseline":st0,"candidate":st1,"runtime_gpu":"not run by CI"}
+          P("build/audit/rtz-final.json").write_text(json.dumps(identity,indent=2),encoding="utf-8")
+          disasm=run("cuobjdump","--dump-sass","--function",a.removeprefix(".text."),str(fresh))
+          assert "ELi319EEv" in disasm and "IMMA" in disasm
+          P("build/audit/ada763-jfs-arm319.sass").write_text(disasm,encoding="utf-8")
+          print("V82_RTZ_NATIVE PASS",json.dumps(identity,sort_keys=True))
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Load the Windows DLL, verify its published ABI, and seal it
+        run: |
+          $file=(Resolve-Path 'build/v91/dist/A3-RTZ/fp8-payload.dll').Path
+          $bytes=[IO.File]::ReadAllBytes($file)
+          $strings=[Text.Encoding]::ASCII.GetString($bytes)
+          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_C09] seq=','c091_split=1','[ADA_NEXT_ACK1]','[ADA_%s_END1]','CUDA child requires binary pipes','K2 summary format failed','incomplete K2 result frames','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-709-FOLD13 v82_native=3c1025499d5ae1fd3f905820050e6126cf8b433bd44c56a8a9f128bc4f368d6d','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
+            if (!$strings.Contains($tag)) { throw "Missing RTZ route marker $tag" }
+          }
+          foreach ($tag in @('[ADA_V75_ABBA]','[ADA_V82_ABBA]','[ADA_V83_Q_WINDOW]','[ADA_SAMPLE_ABBA_BEGIN]','[ADA_V97_POPC_','split_upload=1')) {
+            if ($strings.Contains($tag)) { throw "Unexpected experiment or timed qualification $tag" }
+          }
+          $pe=[BitConverter]::ToInt32($bytes,0x3c)
+          if ($bytes[0] -ne 0x4d -or $bytes[1] -ne 0x5a -or $pe -lt 64 -or $pe+26 -gt $bytes.Length -or [BitConverter]::ToUInt32($bytes,$pe) -ne 0x4550 -or [BitConverter]::ToUInt16($bytes,$pe+4) -ne 0x8664 -or [BitConverter]::ToUInt16($bytes,$pe+24) -ne 0x20b -or (([BitConverter]::ToUInt16($bytes,$pe+22) -band 0x2000) -eq 0)) { throw 'Invalid Windows x64 RTZ DLL' }
+          @'
+          import ctypes, pathlib
+          p=pathlib.Path("build/v91/dist/A3-RTZ/fp8-payload.dll").resolve()
+          dll=ctypes.CDLL(str(p))
+          abi=dll.pm_payload_abi_version
+          algo=dll.pm_payload_algorithm_version
+          abi.restype=algo.restype=ctypes.c_uint
+          abi.argtypes=algo.argtypes=[]
+          assert abi()==1 and algo()==83 and dll.pm_payload_run
+          print("WINDOWS_LOAD_PASS abi=1 algorithm=83 no_gpu=1")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Windows DLL load or API identity failed' }
+          $hash=(Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          $record=Get-Content -Raw build/audit/rtz-final.json | ConvertFrom-Json
+          if ($hash -ne $record.dll_sha256 -or (@(Get-ChildItem build/v91/dist/A3-RTZ -Force).Name -join ',') -ne 'fp8-payload.dll') { throw 'DLL changed after final inspection or unexpected file in release directory' }
+          Write-Output "R240_QF_DLL_SEAL source=$env:GITHUB_SHA sha256=$hash loader=PASS real_gpu=NOT_RUN"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pearl-Ada-Windows-DLL-${{ github.sha }}
+          path: frozen/build/v91/dist/A3-RTZ/fp8-payload.dll
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pearl-Ada-Windows-Assembly-Audit-${{ github.sha }}
+          path: |
+            frozen/build/audit/rtz-final.json
+            frozen/build/audit/rtz-fallback-ptxas.txt
+            frozen/build/audit/jfs-driver-ptxas.txt
+            frozen/build/audit/cuda-version.txt
+            frozen/build/audit/ada763-jfs-arm319.sass
+          if-no-files-found: error
+          retention-days: 1
