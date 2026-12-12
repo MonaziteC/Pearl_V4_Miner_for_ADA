@@ -104,3 +104,7 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 - [R240-A3-Capacity](algorithm-proposals/V-R240-A3-capacity.md) · A01/E05 CONTROL_ONLY · verification and flow capacity, no implementation or build.
 
 - [R240-A3-CQGuard](algorithm-proposals/V-R240-A3-channel-control.md) · E05 CONTROL_ONLY · migration review of the private one-shot watchdog on compact K2; not a new algorithm.
+
+### R240 NEXT quantization variants
+
+- [R240-A3-Q2x2](algorithm-proposals/V-R240-A3-Q2x2.md) · E05 + A01 COMBINATION · Two-row packed encoding for rank-32 NEXT. Not the earlier single-row PackedQ and not an E/F producer change. Source review only, UNVERIFIED.

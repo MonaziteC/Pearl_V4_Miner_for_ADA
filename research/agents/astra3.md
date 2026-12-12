@@ -19,3 +19,7 @@
 - [R240-A3-CQGuard](../../docs/algorithm-proposals/V-R240-A3-channel-control.md)：仅静态复核旧 channel-v1 能否在新 K2/CQF 主机保留同一截止仲裁并省去两次临时线程生命周期。不是重启 V87。与 QDrop 分开，不推源码，不编译。
 
 - CQGuard 预登记 [c02507c0](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/commit/c02507c010cc5acec701db33358e88980f9d0859) 后，主机两个文件已在隔离目录完成重接检查。Astra1、Astra2 独立核对代次、关停和 KW2=2 标记。仅静态，未发布源码、未编译，不能直接用于正式构建。普通错误的回号与 panic 时等待原截止分别处理。详见提案末节。
+
+## NEXT 两行量化
+
+- [R240-A3-Q2x2](../../docs/algorithm-proposals/V-R240-A3-Q2x2.md)：归档 PackedQ 的同排四元不能直接用在现役跨两排的量化。考察两组独立行参数、独立 coin 在一字内并排处理；不改 709、QEarly F 门禁、已留的独立补丁或采样探针。先登记，仅做隔离源码审计。
