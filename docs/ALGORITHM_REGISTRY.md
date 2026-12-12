@@ -95,3 +95,7 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 ## V68 以后与当前交接
 
 见 [后续研发索引](../research/ALGORITHM_LEDGER.md)、[实验问题](../research/FAILED_DESIGNS.md) 和 [115 个原始提交入口](../research/archive/INDEX.md)。QEarly F 重建只恢复既有实现，分类为 CONTROL_ONLY。原 709 参考保留。新增提案继续按本表模板登记，不能依据新分支名称认定数学创新。
+
+## V83 A4 Fold13 census (CONTROL_ONLY, A09/E03)
+
+On production K2, sample one in 32 validation pairs and use only the existing random official tile. From the pinned official B200 K32 prefixes and certified operand bytes, count the directional d14–16 / A v13 / B v3–7 candidate, with reconstructed original and counterfactual warp replay rounds. Compare shadow final words with the official output before counting; only accumulate after the original paired checks and publication. Same DLL, no arithmetic changes, no new flags, one summary on shutdown. Counts are diagnostic and this binary is not a throughput baseline. The original controls and arithmetic gates remain unchanged.
