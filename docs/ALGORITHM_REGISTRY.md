@@ -123,3 +123,7 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 ### V83-A2-UW17 · fixed B fragment routing
 
 [UW17](algorithm-proposals/V83-a2-uw17.md) · E02/E03 VARIANT / COMBINATION. B V in a single x2 and B W/U in a paired x4, plus paired anchors. Same 709 arithmetic and matrix bytes. Design only, separate from Main3; BLOCK.
+
+### V83-A2-UV4 · direct integer cross terms
+
+[UV4](algorithm-proposals/V83-a2-uv4.md) · A03/A08/A09/E02/E03 VARIANT / COMBINATION on stable 709 only. Suppress both W planes without the 798 packed subtraction. Direct UV+VU in a shared accumulator adds four integer MMA per warp per window. Layout and arithmetic reviewed on paper only. BLOCK; no build or throughput claim.
