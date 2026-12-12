@@ -100,3 +100,5 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 ### R240 host scheduling variants
 
 - [R240-A3-QDrop](algorithm-proposals/V-R240-A3-K2-send-lifetime.md) · E05 VARIANT · astra3 · APPROVE_FOR_TEST (source review only; UNVERIFIED). Move sender-only input destruction across the nested K2 quantization acknowledgement. No new arithmetic or stream.
+
+- [R240-A3-Capacity](algorithm-proposals/V-R240-A3-capacity.md) · A01/E05 CONTROL_ONLY · verification and flow capacity, no implementation or build.

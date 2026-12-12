@@ -9,3 +9,7 @@
 - 先登记 [960ed8f5](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/commit/960ed8f5a10f3330e4959363e418ea7c882c3892)，后在隔离目录完成三项 Rust 输入的补丁。Astra1 与 Astra2 交叉审阅，正向应用与反向检查通过。仅静态候选，未推送源码，未编译，未进行 portable、CI、设备或矿池验证。没有可交付的 EXE，也没有性能结论。
 - 保留基线生成物门禁，原工作流会拒绝候选 run.rs。候选独立审计需求及标识见提案。暂不合并。
 - 后续区分正常交接、GPU 已重叠的区段和结算长尾。不能将 KQ2 内部计时位置改变、STRIP 写入时长或另一候选的重叠窗口直接相加。
+
+## 长期容量边界
+
+- [R240-A3-Capacity](../../docs/algorithm-proposals/V-R240-A3-capacity.md)：现有工作量下的服务能力约束，非吞吐预测。独立 K32 双半宽归约只作数学留档，不改官方路径，不编译。短期回到 6.5 T 的真实串行段。

@@ -1,0 +1,29 @@
+# R240-A3-Capacity · independent verification and flow limits
+
+**astra3 / design review / CONTROL_ONLY.** Reference [709 Fold13](../../research/BASELINE.md), same reference files as [51351312](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/commit/51351312d66476462ee69d59fc9f201794fe5900). No implementation requested here. The objective below is a load budget, **not a performance measurement, forecast or hardware claim**.
+
+## Comparison
+
+E05 (V25–28 B reuse, authenticated preparation, asynchronous verification and serial ownership) + A01 (exact software reference). [V50 and older history](../ALGORITHM_HISTORY_V1_V52.md) already explored queue and stream changes. [V65](V65-receipt-overlap.md) moved receipt work without recovering its nominal overlap as an end-to-end win. [V67](V67-one-use-ahead.md) prepared an unbound A earlier. [V84](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/commit/6898da28fe9b9f8406ca669bfe985c8353585dde) and [V92](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/commit/1b076aecc4e60e94328073b56310dafaa7600d4e) are host references. [QDrop](V-R240-A3-K2-send-lifetime.md) shifts private vector destruction but changes none of these work counts. No new mathematical family or new device path is claimed.
+
+## Necessary conditions at unchanged work per group
+
+One independently verified group covers 1600 × 10240 × 4096 = 67,108,864,000 MACs. At 80 decimal TMAC/s its mean period is 838.8608 µs (1192.0929 groups/s). Long-run service inequalities, excluding startup/end transients:
+
+- Single prepare owner: mean busy time ≤ one period. The two pair-verification lanes must average ≤ 1677.7216 µs occupancy per group **including both samples**, not per sample. A four-lease book permits total mean lease residence ≤ 3355.4432 µs. Apply occupancy to actual reserve→retirement lifetimes; do not add overlapping CPU and GPU durations. Earlier derivation alone cannot enlarge service capacity.
+- The 256 lightweight receipts can cover at most 214.7484 ms of uniform arrivals from an empty queue with no drain and no second hit. They are neither proof receipts nor authorization to count credits early. Preserve the one pending pool request, pacing, all ordinary failure and shutdown outcomes, and FIFO publication.
+- At the present shape the nested Q payload alone is 6,755,072 bytes/group (8.053 GB/s at the target). Two strips add 393,216 bytes/group (0.469 GB/s in the return pipe). Full digest and count D2H is 1,024,004 bytes/group (1.221 GB/s), **not** an additional pipe payload. These are logical bytes, not measured bus traffic. Other transfers, framing and copies remain.
+- Two long replays consume 2 × 16 × 32 × 4096 = 4,194,304 products/group. Independent A rank-32 noise needs another 2 × 16 × 4096 × 32 = 4,194,304. That is 5 G products/s for each class even with hot B. Each cold B sample adds 32 × 4096 × 32 products, not counting proof construction, authentication, quantization, comparison or folding.
+- In the present queue, digest_begin is ordered after total.b; the exact digest/hit-set gate follows digest_end. These are serial. STRIP writes can overlap that interval. Do not subtract a DMA envelope, scheduler gap and a strip-write reduction independently.
+
+## Separate feasibility question, not a production substitution
+
+[derive_v84](../../experiments/v4bridge/ada_v84_verify.rs) uses the pinned B200 implementation for long K outside tests. [V86 AVX2](../../experiments/v4bridge/ada_v86_noise.rs) is for rank 32. [V92 column replay](../../experiments/v4bridge/ada_v92_replay.rs) is test-only. The build name is not evidence of a long-K SIMD dispatch.
+
+One future A01 variant to assess separately would hold an authenticated K32 row in signed mantissas and biased exponent bytes, rather than buffering 32 exponent/product vectors for eight columns. For a finite nonzero E4M3 byte, use exponent code max(raw_exp,1)+16 and the exact signed significand; either zero uses exponent code 0. Byte addition followed by unsigned saturating subtraction of 32 yields the sum of adjusted exponents, or zero when either operand was zero. Nonzero sums are 2..30; subtract 14 only for nonzero products. If all products are zero, preserve the existing nonzero carry, otherwise canonicalize exact zero; the zero code must not anchor over a small carry.
+
+Take **one** common anchor over all nonzero products and nonzero carry. Use the pinned per-term magnitude shift toward zero, then restore sign. Each 16-product partial fits signed i32, even with one incoming carry: 16 × 225 × 2^19 + 4 × (2^24 − 1) = 1,954,545,660 < 2^31. Widen before joining halves; never normalize each half. Keep the existing 26-bit collapse, final two-bit truncation, zeros, full 128 ordered carries, trailing singleton and bitwise fold. No new MMA, mask, device packing or fallback. This rearrangement also costs decode, horizontal reductions and scalar carry dependencies; no saving is established. Do not promote a path solely from a bound.
+
+## Decision and stop conditions
+
+**BLOCK implementation from this note.** A later change requires a separate pre-registered source proposal. Preserve independent authenticated openings of both samples, B memo checks, all-tile admission, per-group digest/hit decisions, P0 and all FIFO/accounting gates. A future shadow could consume independently authenticated CPU inputs only, never device results or a cached expected ticket. Keep the c205 verifier, MODE4, MODE18, V41/42 and F780 controls independent. Require bit equality for every observed K32 prefix and final output, plus an analytical all-input argument; stop on any mismatch. Only a separately requested real same-job comparison with clocks, pack/scan/full, preparation, verification, fallbacks, shares, cancellation and credited wall time could establish a useful gain. No execution, candidate artifact, CI, Windows build or observed improvement here.
