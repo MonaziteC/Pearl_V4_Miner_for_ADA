@@ -407,18 +407,23 @@ __device__ __forceinline__ void a2_tri(bool raw,bool early_hi,uint32_t da,uint32
 #ifdef __CUDA_ARCH__
     // The positive anchor exponent is 128+max(0,beta-19).
     // abs(prev/64) has exponent 121+floor(log2(abs(prev))) for a
-    // nonzero official prefix prev. MAX yields E=128+d; BMSK.WRAP
-    // takes E mod 32=d in [0,22] directly, including the zero-width case.
+    // nonzero official prefix prev. MAX yields E=128+d, d in [0,22].
     // The full HMMA results are nonnegative. PRMT selects byte 3 and
     // byte 7 into the upper byte of each half; their sign extensions
     // supply two zero bytes. Shifting right by 3 cannot leak across
     // halves. Bits 26..30 supply the exact original anchor exponent.
     // Finite positive upper words sort as f16 in the same order as
-    // unsigned codes. The lower e0 only needs 9 low bits: its bit 8
-    // before adding 104 is the cleared sign of the lower half.
-    // All higher bits vanish under <<23 or the BMSK.WRAP width mask.
+    // unsigned codes. The raw path biases both exponents once in
+    // integer space, after MAX. Only the low 9 bits of each e matter.
     uint32_t pair;
     asm("prmt.b32 %0,%1,%2,0x7632;":"=r"(pair):"r"(p0),"r"(p1));
+    // S1-C2: keep only the converted prefix and clip per column across
+    // replay. Compared to (E-152u)<<23, (E+104u)<<23 differs by
+    // 0x80000000 modulo 2^32. Subtraction thus flips only the sign
+    // of the adjusted FP32 operand. Its magnitude is below 2^26,
+    // so signed truncation gives -j, including zero for either input zero.
+    uint32_t clip0,clip1;
+    int32_t pre0,pre1;
     uint32_t e0,e1;
     if(raw){
         uint32_t tops,mx;
@@ -426,10 +431,14 @@ __device__ __forceinline__ void a2_tri(bool raw,bool early_hi,uint32_t da,uint32
         const uint32_t cut=(tops>>3)+0x40004000u;
         asm("{.reg .b32 mag; abs.f16x2 mag,%1; max.f16x2 %0,mag,%2;}"
             :"=r"(mx):"r"(pair),"r"(cut));
+        // XH5: each half 0x4000..0x4b7f becomes 0x7400..0x7f7f.
+        // No carry into its neighbour, no floating-point use afterwards.
+        // Thus e mod 512 = E+104, including the lower half's sign bit.
+        mx+=0x34003400u;
         if(early_hi){
             // ZH, j=0 q=2 only: finish both H4 high words before replay.
-            // SHF.R inserts hi0/hi1 from bit 25/9 respectively. BMSK.WRAP
-            // reads only bits 0..4; (e+104u)<<23 uses only bits 0..8.
+            // SHF.R inserts hi0/hi1 from bit 25/9 respectively. SHF.L.WRAP
+            // reads only bits 0..4; e<<23 uses only bits 0..8.
             // The upper source never participates in a comparison or address.
             asm volatile("shf.r.clamp.b32 %0,%1,%2,7;"
                 : "=r"(e0) : "r"(mx),"r"(uint32_t(hi0)));
@@ -439,21 +448,20 @@ __device__ __forceinline__ void a2_tri(bool raw,bool early_hi,uint32_t da,uint32
             e0=mx>>7;
             e1=mx>>23;
         }
+        // e mod 32 = d+8 in [8,30]. Funnel shift [0:0x00ffffff]
+        // left, taking the upper word: 0x00ffffff >> (24-d) = 2^d-1.
+        asm volatile("shf.l.wrap.b32 %0,0x00ffffff,0,%1;" : "=r"(clip0) : "r"(e0));
+        asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre0) : "f"(__uint_as_float(p0-(e0<<23))));
+        asm volatile("shf.l.wrap.b32 %0,0x00ffffff,0,%1;" : "=r"(clip1) : "r"(e1));
+        asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre1) : "f"(__uint_as_float(p1-(e1<<23))));
     } else {
         e0=__float_as_uint(fmaxf(fabsf(__uint_as_float(p0)),__uint_as_float(x0)))>>23;
         e1=__float_as_uint(fmaxf(fabsf(__uint_as_float(p1)),__uint_as_float(x1)))>>23;
+        asm volatile("bmsk.wrap.b32 %0,0,%1;" : "=r"(clip0) : "r"(e0));
+        asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre0) : "f"(__uint_as_float(p0-((e0+104u)<<23))));
+        asm volatile("bmsk.wrap.b32 %0,0,%1;" : "=r"(clip1) : "r"(e1));
+        asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre1) : "f"(__uint_as_float(p1-((e1+104u)<<23))));
     }
-    // S1-C2: keep only the converted prefix and clip per column across
-    // replay. Compared to (E-152u)<<23, (E+104u)<<23 differs by
-    // 0x80000000 modulo 2^32. Subtraction thus flips only the sign
-    // of the adjusted FP32 operand. Its magnitude is below 2^26,
-    // so signed truncation gives -j, including zero for either input zero.
-    uint32_t clip0,clip1;
-    int32_t pre0,pre1;
-    asm volatile("bmsk.wrap.b32 %0,0,%1;" : "=r"(clip0) : "r"(e0));
-    asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre0) : "f"(__uint_as_float(p0-((e0+104u)<<23))));
-    asm volatile("bmsk.wrap.b32 %0,0,%1;" : "=r"(clip1) : "r"(e1));
-    asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre1) : "f"(__uint_as_float(p1-((e1+104u)<<23))));
     uint32_t m0,m1;
     a2_tri_pending_pair(ap,bp0,bp1,pair,m0,m1);
     // T = Y & ~D'. Non-tiny bits already contain the full product

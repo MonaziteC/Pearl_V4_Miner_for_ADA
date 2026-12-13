@@ -287,7 +287,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Cannot restore tracked QEarly F inputs" }
           git diff --exit-code -- kernels experiments
           if ($LASTEXITCODE -ne 0) { throw 'Unexpected candidate source drift' }
-          $fingerprints=@{'ada_scan32_kernel.inc'='b96ac5fd6317358a39fa32004453ecfd091495d58dee5fa17413fd925934d511';'ada_v79_pairs.cuh'='50e60796781c65ae8e67ddee0992755d764129064503281c6445fc30ec7f91b8';'scan_fallback38.cu'='a121cf649d63b57fdb823a8fb6562abefffd9bd698dc361c09a51891c2bec582';'ada_v38_release.cuh'='d4c5e1d1cda681871b50a1330b52e6e233eb917f6659309affb6b6507ac7f387'}
+          $fingerprints=@{'ada_scan32_kernel.inc'='b96ac5fd6317358a39fa32004453ecfd091495d58dee5fa17413fd925934d511';'ada_v79_pairs.cuh'='5be38b3751382df0bfc74b093a235142a098359e68bde228303adcbf728dd2f3';'scan_fallback38.cu'='a121cf649d63b57fdb823a8fb6562abefffd9bd698dc361c09a51891c2bec582';'ada_v38_release.cuh'='07c57a521b306f294ce46acea7fb2213800a032226f6d8334906e9622da28773'}
           foreach ($f in $fingerprints.Keys) {
             if ((Get-FileHash "kernels/$f" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $fingerprints[$f]) { throw "S1 source fingerprint mismatch $f" }
           }
@@ -450,6 +450,9 @@ jobs:
           hot=[v for i,v in instructions.items() if begin<=i<=end]
           print("NR_HOT_OPS",dict(sorted(Counter(re.sub(r'^@!?P\d+\s+','',line).split()[0] for line in hot if line.split()).items())))
           assert fixed+sum(max(0,e-h) for e,h in zip(entries,h4_entries))<661,"NR did not shrink the fixed hot path versus ZH"
+          nr_entries=[0,1,0,0,0,1,0,0]
+          print("NRXH5_VS_NR",fixed,entries,"NR_reference",648,nr_entries)
+          assert fixed+sum(max(0,e-h) for e,h in zip(entries,nr_entries))<648,"XH5 did not improve on NR alone"
           assert actual_packs=={".text._Z8tri_packILi10240ELb1EEvPKhPh":("fdfff1cb88bd3c1715f78f4e97a6f47d2a7bd7d0126ed65933500851f552a15d",34),".text._Z8tri_packILi1600ELb1EEvPKhPh":("66002afcde69e336bf4bd326ae5a85452c2b82afadc7d1b49ccdbe88bc201747",34)},"B5 touched packers"
           identity["h4_comparison"]={"fixed":fixed,"queue_active":entries,"replay_round":26,"branches":len(outer),"h4_fixed":717,"h4_queue_active":h4_entries}
           P("build/audit/rtz-final.json").write_text(json.dumps(identity,indent=2),encoding="utf-8")
@@ -462,7 +465,7 @@ jobs:
           $file=(Resolve-Path 'build/v91/dist/A3-RTZ/fp8-payload.dll').Path
           $bytes=[IO.File]::ReadAllBytes($file)
           $strings=[Text.Encoding]::ASCII.GetString($bytes)
-          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_C09] seq=','c091_split=1','[ADA_NEXT_ACK1]','[ADA_%s_END1]','CUDA child requires binary pipes','K2 summary format failed','incomplete K2 result frames','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-S1-FOLD13 candidate=S1-H4-B5-ZH-NR base_709=','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
+          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_C09] seq=','c091_split=1','[ADA_NEXT_ACK1]','[ADA_%s_END1]','CUDA child requires binary pipes','K2 summary format failed','incomplete K2 result frames','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-S1-FOLD13 candidate=S1-H4-B5-ZH-NRXH5 base_709=','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
             if (!$strings.Contains($tag)) { throw "Missing RTZ route marker $tag" }
           }
           foreach ($tag in @('[ADA_V75_ABBA]','[ADA_V82_ABBA]','[ADA_V83_Q_WINDOW]','[ADA_SAMPLE_ABBA_BEGIN]','[ADA_V97_POPC_','split_upload=1')) {
