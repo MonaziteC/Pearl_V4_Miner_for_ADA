@@ -59,9 +59,9 @@ jobs:
       - name: Compile the fixed Host with compact logs and default K2
         run: |
           $ErrorActionPreference='Stop'
-          if ((git hash-object -- frozen-host/experiments/v4bridge/ada_online_support.rs) -ne '97e0e0d482036bb03bd43eaa7c5168d5b73abdf4') { throw 'CPU20 source fingerprint mismatch: experiments/v4bridge/ada_online_support.rs' }
+          if ((git hash-object -- frozen-host/experiments/v4bridge/ada_online_support.rs) -ne '5b3bc4906727e4803a36d80aa581635cde02ece5') { throw 'CPU20 source fingerprint mismatch: experiments/v4bridge/ada_online_support.rs' }
           if ((git hash-object -- frozen-host/experiments/v4bridge/ada_online_cli.rs) -ne 'f7a28d9d658c6fc2eac607060e02a501ea773735') { throw 'CPU20 source fingerprint mismatch: experiments/v4bridge/ada_online_cli.rs' }
-          if ((git hash-object -- frozen-host/experiments/v4bridge/ada_v84_verify.rs) -ne '2d6388eab811a2caab3ee5d88c7b50eabb8be095') { throw 'CPU20 source fingerprint mismatch: experiments/v4bridge/ada_v84_verify.rs' }
+          if ((git hash-object -- frozen-host/experiments/v4bridge/ada_v84_verify.rs) -ne 'f81dc7279b7a7ef7dd74100c6132530a8b523e32') { throw 'CPU20 source fingerprint mismatch: experiments/v4bridge/ada_v84_verify.rs' }
           if ((git hash-object -- frozen-host/experiments/v4bridge/ada_pair8.rs) -ne '8a2d70191947f83360249978053e61646a4f0564') { throw 'CPU20 source fingerprint mismatch: experiments/v4bridge/ada_pair8.rs' }
           if ((git hash-object -- frozen-host/experiments/v4bridge/prepare_ada_online.py) -ne '9ead3b5bf6d492a331f248d47a73acba445ec6ef') { throw 'CPU20 source fingerprint mismatch: experiments/v4bridge/prepare_ada_online.py' }
           python frozen-host/experiments/v4bridge/prepare_ada_online.py official-v4
@@ -91,6 +91,7 @@ jobs:
           assert not struct.unpack_from("<H",d,off+22)[0]&0x2000
           assert b"ADA_HOST_FIXED_RANK32" in d and b"[ADA_HOST_ABBA" not in d and b"b_cache_slots=320 b_cache_mode=Expanded" in d
           assert b"[ADA_PAIR8_QUALIFIED]" in d and b"Pair8 B200 prefix mismatch" in d
+          assert b"creating K2 A preparation pool" in d and b"ada-open-zero" in d and b"ada-open-random" in d
           def call(*args):
               return subprocess.run([str(p),*args],capture_output=True,text=True,timeout=10)
           v=call("--version"); h=call("--help"); old=call("--serial")
@@ -100,7 +101,7 @@ jobs:
           assert b"ADA_K2_IO" in d and b"ADA_ACK_REPLY" in d and b"ADA_PAIR_COMPUTE" in d
           assert all(m in d for m in (b"[KG2]",b"[KL2]",b"[KT2]",b"[KC2]"))
           assert old.returncode!=0
-          print("CPU20_PAIR8_RAW4 PE64_CLI_PASS GPU_AND_POOL_NOT_RUN")
+          print("CPU20_APOOL2_O3 PE64_CLI_PASS GPU_AND_POOL_NOT_RUN")
           '@ | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Seal only the newly built V92 EXE

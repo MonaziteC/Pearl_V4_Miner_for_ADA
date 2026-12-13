@@ -46,6 +46,21 @@ const HASH: HashId = HashId::Blake3Chunk1024;
 pub const TILES: usize = (M / H) * (N / W);
 pub const MACS: u64 = (M as u64) * (N as u64) * (K as u64);
 type Tree = Arc<MerkleTree>;
+// Session-owned executors only; no Work, witness or result is cached here.
+// A synchronous install from the ordinary host thread keeps c205's four
+// indexed leaf passes on ONE local worker instead of the global Rayon pool.
+struct OpeningLanes {
+    bind: plonky2_maybe_rayon::rayon::ThreadPool,
+    verify: [plonky2_maybe_rayon::rayon::ThreadPool;2],
+}
+impl OpeningLanes {
+    fn new()->Result<Self>{
+        let one=|name:&'static str|plonky2_maybe_rayon::rayon::ThreadPoolBuilder::new()
+            .num_threads(1).thread_name(move |_|name.to_owned()).build()
+            .context("creating K2 opening lane");
+        Ok(Self{bind:one("ada-open-bind")?,verify:[one("ada-open-zero")?,one("ada-open-random")?]})
+    }
+}
 #[derive(Default)]
 pub struct Resident {
     parent: Option<[u8; 32]>,
@@ -55,6 +70,9 @@ pub struct Resident {
     // None = legacy; Some(false) = K2 requested but not qualified.
     // This certifies a CPU implementation, never a strip or work result.
     pair8: Option<bool>,
+    // Owned by the single bound prepare worker, not by any Work or proof.
+    prepare_pool: Option<plonky2_maybe_rayon::rayon::ThreadPool>,
+    opening_lanes: Option<Arc<OpeningLanes>>,
 }
 #[derive(Clone)]
 pub struct DeviceBIdentity{parent:[u8;32],seed:[u8;32],raw:Arc<Vec<u8>>}
@@ -64,6 +82,17 @@ impl DeviceBIdentity{
     }
 }
 impl Resident {
+    // Synchronous local dispatch. Keep the caller's TLS, proof and RNG outside;
+    // never install a global pool or transfer a lease to the compute workers.
+    fn prepare_a2<T:Send>(&mut self,hot_k2:bool,f:impl FnOnce()->Result<T>+Send)->Result<T>{
+        if !hot_k2{return f();}
+        if self.prepare_pool.is_none(){
+            self.prepare_pool=Some(plonky2_maybe_rayon::rayon::ThreadPoolBuilder::new()
+                .num_threads(2).build().context("creating K2 A preparation pool")?);
+        }
+        let pool=self.prepare_pool.as_ref().context("missing K2 A preparation pool")?;
+        pool.install(f)
+    }
     pub fn request_pair8(&mut self){self.pair8=Some(false);}
     pub fn take_pipeline_b(&mut self)->Option<DeviceBIdentity>{
         Some(DeviceBIdentity{parent:self.parent?,seed:self.device_seed.take()?,raw:self.raw_b.clone()})
@@ -81,6 +110,7 @@ pub struct Work {
     ids: Vec<usize>,
     // Only an explicitly bound K2 plan can carry these bytes through Q/F.
     k2: Option<Box<(u32,[u8;157])>>,
+    opening_lanes: Option<Arc<OpeningLanes>>,
 }
 fn random_plane(rows: usize) -> Result<Vec<u8>> {
     random_plane_while(rows,||true).context("infallible live random A source unexpectedly cancelled")
@@ -150,11 +180,11 @@ fn metadata_norms(norms:impl Iterator<Item=(u16,u16)>)->Result<Vec<[u32;3]>>{
 fn commit_host(
     header:IncompleteBlockHeader,parent:BlockHeader,bits:u32,cache:&mut Resident,
 )->Result<(Work,Vec<u8>,Sides<[u8;32]>)>{
-    commit_host_a(header,parent,bits,cache,None,None)
+    commit_host_a(header,parent,bits,cache,None,None,false)
 }
 fn commit_host_a(
     header:IncompleteBlockHeader,parent:BlockHeader,bits:u32,cache:&mut Resident,raw_a:Option<Vec<u8>>,
-    retained_scale:Option<&mut Option<ScaleA>>,
+    retained_scale:Option<&mut Option<ScaleA>>,hot_k2:bool,
 )->Result<(Work,Vec<u8>,Sides<[u8;32]>)>{
     ensure!(header.prev_block==parent.block_hash(),"parent changed");
     let job=JobParams{ancestor_header:parent,common:CommonParams{k:K as u32,r:32,quant:Quant::Fp8E4M3Prequant,device:Device::B200},
@@ -175,7 +205,7 @@ fn commit_host_a(
     // the canonical keyed tree; its internal proof copy stays owned.
     let av=if retained_scale.is_some() && a.len()==M*K && HASH.chunk_len()==1024 &&
         HASH.padded_len(a.len())==a.len(){
-        Arc::new(MerkleTree::with_chunk_len(&a,ka,HASH.chunk_len())?)
+        Arc::new(cache.prepare_a2(hot_k2,||MerkleTree::with_chunk_len(&a,ka,HASH.chunk_len()))?)
     }else{tree(&a,ka)?};
     // The A value tree above stays per-work. The fixed scale bytes are
     // LE16(0x3f80) repeated M*K/BLOCK_SIZE times. Open each proof anew;
@@ -190,8 +220,13 @@ fn commit_host_a(
             t
         }
     }else{scale_tree(M,ka)?};
-    let mut t=Work{header,job,av,av_scale,bv,bv_scale,bits,key:[0;32],ids:Vec::new(),k2:None};
-    let (_,pp)=t.proof(0)?.parse_proof(&header)?;
+    let opening_lanes=if hot_k2{
+        if cache.opening_lanes.is_none(){cache.opening_lanes=Some(Arc::new(OpeningLanes::new()?));}
+        Some(Arc::clone(cache.opening_lanes.as_ref().context("missing K2 opening lanes")?))
+    }else{None};
+    let mut t=Work{header,job,av,av_scale,bv,bv_scale,bits,key:[0;32],ids:Vec::new(),k2:None,opening_lanes};
+    let open=||t.proof(0)?.parse_proof(&header);
+    let (_,pp)=match &t.opening_lanes{Some(lanes)=>lanes.bind.install(open)?,None=>open()?};
     let seeds=pp.noise_seeds(&header);
     t.key=pp.jackpot_key(&header);
     Ok((t,a,seeds))
@@ -419,7 +454,8 @@ pub fn pipeline_prepare_with_basis(
         Some(a)=>(Some(a.raw),Some(a.meta),a.recycle),
         None=>(None,None,None),
     };
-    let (mut work,a,seeds)=commit_host_a(header,parent,bits,cache,raw,basis.as_deref_mut().map(|b|&mut b.scale))?;
+    let hot_k2=matches!(&target,RequestTarget::K2(_))&&cache.pair8==Some(true)&&basis.is_some();
+    let (mut work,a,seeds)=commit_host_a(header,parent,bits,cache,raw,basis.as_deref_mut().map(|b|&mut b.scale),hot_k2)?;
     let merkle_us=start.elapsed().as_micros();
     let mut sample_seed=[0;8];OsRng.try_fill_bytes(&mut sample_seed).context("OS entropy unavailable")?;
     work.ids=vec![0,1+(u64::from_le_bytes(sample_seed)%(TILES as u64-1)) as usize];
@@ -427,7 +463,7 @@ pub fn pipeline_prepare_with_basis(
     let noise_a=if let Some(slot)=basis{
         let identity=DeviceBIdentity{parent:work.header.prev_block,seed:seeds.b,raw:cache.raw_b.clone()};
         if let Some((_,f))=slot.f.as_ref().filter(|(owner,_)|owner.same(&identity)){
-            let a=sample_noise(0,32,seeds.clone(),&ra,&[]).a;
+            let a=cache.prepare_a2(hot_k2,||Ok(sample_noise(0,32,seeds.clone(),&ra,&[]).a))?;
             ensure!(a.e.len()==M*32 && a.f.is_empty() && f.len()==K*32,"bad A basis shape");
             // Keep the sender's original owned, full E/F contract.
             OperandNoise{e:a.e,f:f.clone()}
