@@ -1,1 +1,1 @@
-A1-S1-CENSUS: Windows EXE-only; default live K2 authenticated 1/32 queue work census; use unchanged 709 Fold13 DLL.
+One authorized Windows miner executable build: combine Pair8 exact K2 CPU verification and Raw4 storage reuse. Preserve default CLI and full gates; no payload build or runtime benchmarking.
