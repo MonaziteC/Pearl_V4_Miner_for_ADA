@@ -1,1 +1,1 @@
-C3P831: compile independent 384-thread 4x3 scan, no D2W, unchanged original arms, packers, ABI, and original correctness gates. Full-digest candidate check on live admission only.
+C3P831 R2: change three-phase page ownership and rematerialize the A descriptor, no D2W. Original resource, replay and geometry gates; print local-instruction sites before rejecting.
