@@ -98,3 +98,4 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 
 - [Pair8](algorithm-proposals/V-R240-A3-Pair8.md): A01 CPU replay variant; isolated proposal, no release or power claim.
 - Raw4 (`2c472822`): E03/E05 storage-only variant, bounded reuse of fully overwritten A buffers after successful K2 upload acknowledgment; baseline NR+TN. No arithmetic, seed, verifier, or power claim.
+- [R240 CleanA](algorithm-proposals/V-R240-A3-CleanA.md): E05 host-only variant; omits duplicate clean A expansion after independent official authentication. Candidate only; no build or power result.
