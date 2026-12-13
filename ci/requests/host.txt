@@ -1,1 +1,1 @@
-CleanA: compile the reviewed Windows host with all source fingerprints corrected. Reuse NQBlock DLL unchanged.
+OS16 single-variable Windows host on the APool2+O3 control. Existing qualified NQBlock DLL remains unchanged.
