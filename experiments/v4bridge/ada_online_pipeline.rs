@@ -480,10 +480,10 @@ fn verify_worker(idx:u32,lane:usize,io_fork:bool,cold_split:bool,framed:bool,k2:
                         trace!("[ADA_V92_VERIFY_CPU] epoch={} seq={} sample={} unit=us user_kernel_pairs=1 proof={:?} a_quant={:?} b_quant={:?} replay={:?} fold={:?}",
                             lease.key.epoch,lease.key.seq,i,s.phase_cpu[0],s.phase_cpu[1],s.phase_cpu[2],s.phase_cpu[3],s.phase_cpu[4]);
                     }
-                    trace!("[ADA_V84_VERIFY] epoch={} seq={} sample={} proof_us={} seed_us={} factors_us={} a_rank32_quant_us={} b_rank32_quant_us={} replay_us={} fold_ticket_us={} compare_us={} basis_hit={} b_hit={} total_us={} rank32_us={} rank32_calls={} rank32_native={} rank32_mode={:?}",
+                    trace!("[ADA_V84_VERIFY] epoch={} seq={} sample={} proof_us={} seed_us={} factors_us={} a_rank32_quant_us={} b_rank32_quant_us={} replay_us={} fold_ticket_us={} compare_us={} basis_hit={} b_hit={} total_us={} rank32_us={} rank32_calls={} rank32_native={} rank32_mode={:?} clean_a={}",
                         lease.key.epoch,lease.key.seq,i,s.proof_us,s.seed_us,s.factors_us,
                         s.a_rank32_quant_us,s.b_rank32_quant_us,s.replay_us,s.fold_ticket_us,
-                        s.compare_us,u8::from(s.basis_hit),u8::from(s.b_hit),s.whole_us,s.rank_us,s.rank_calls,s.rank_fast,work::V86Mode::Fast);
+                        s.compare_us,u8::from(s.basis_hit),u8::from(s.b_hit),s.whole_us,s.rank_us,s.rank_calls,s.rank_fast,work::V86Mode::Fast,u8::from(s.clean_a));
                 }
             }
             lease.times.verify_log_us=log_start.elapsed().as_micros();

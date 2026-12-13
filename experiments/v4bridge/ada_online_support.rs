@@ -70,6 +70,7 @@ pub struct Resident {
     // None = legacy; Some(false) = K2 requested but not qualified.
     // This certifies a CPU implementation, never a strip or work result.
     pair8: Option<bool>,
+    clean_a: bool,
     // Owned by the single bound prepare worker, not by any Work or proof.
     prepare_pool: Option<plonky2_maybe_rayon::rayon::ThreadPool>,
     opening_lanes: Option<Arc<OpeningLanes>>,
@@ -93,7 +94,7 @@ impl Resident {
         let pool=self.prepare_pool.as_ref().context("missing K2 A preparation pool")?;
         pool.install(f)
     }
-    pub fn request_pair8(&mut self){self.pair8=Some(false);}
+    pub fn request_pair8(&mut self){self.pair8=Some(false);self.clean_a=false;}
     pub fn take_pipeline_b(&mut self)->Option<DeviceBIdentity>{
         Some(DeviceBIdentity{parent:self.parent?,seed:self.device_seed.take()?,raw:self.raw_b.clone()})
     }
@@ -110,6 +111,7 @@ pub struct Work {
     ids: Vec<usize>,
     // Only an explicitly bound K2 plan can carry these bytes through Q/F.
     k2: Option<Box<(u32,[u8;157])>>,
+    clean_a: bool,
     opening_lanes: Option<Arc<OpeningLanes>>,
 }
 fn random_plane(rows: usize) -> Result<Vec<u8>> {
@@ -224,7 +226,7 @@ fn commit_host_a(
         if cache.opening_lanes.is_none(){cache.opening_lanes=Some(Arc::new(OpeningLanes::new()?));}
         Some(Arc::clone(cache.opening_lanes.as_ref().context("missing K2 opening lanes")?))
     }else{None};
-    let mut t=Work{header,job,av,av_scale,bv,bv_scale,bits,key:[0;32],ids:Vec::new(),k2:None,opening_lanes};
+    let mut t=Work{header,job,av,av_scale,bv,bv_scale,bits,key:[0;32],ids:Vec::new(),k2:None,opening_lanes,clean_a:hot_k2&&cache.clean_a};
     let open=||t.proof(0)?.parse_proof(&header);
     let (_,pp)=match &t.opening_lanes{Some(lanes)=>lanes.bind.install(open)?,None=>open()?};
     let seeds=pp.noise_seeds(&header);
@@ -238,7 +240,8 @@ pub fn prepare(
 )->Result<Work>{
     let started=std::time::Instant::now();
     let qualify_pair8=admission && cache.pair8.is_some();
-    if qualify_pair8 {cache.pair8=Some(false);}
+    if qualify_pair8 {cache.pair8=Some(false);cache.clean_a=false;}
+    let mut clean_refs=Vec::new();
     let (mut t,a,seeds)=commit_host(header,parent,bits,cache)?;
     let seed_b=seeds.b;
     let reuse=cache.device_seed==Some(seed_b)&&!admission;
@@ -285,6 +288,7 @@ pub fn prepare(
             let (tr,tc)=(id/(N/W),id%(N/W));
             ensure!(a==qa[tr*H*K..(tr+1)*H*K]&&b==qb[tc*W*K..(tc+1)*W*K],"independent official quantized strip mismatch");
             req.extend_from_slice(&dig);
+            if qualify_pair8 && sample_ix<2 {clean_refs.push((id,a));}
         }else {req.extend_from_slice(&[0;32]);}
     }
     fs::write(path.join("params.bin"),params)?;
@@ -295,6 +299,13 @@ pub fn prepare(
         ensure!(t.ids.len()==16,"Pair8 missing admission samples");
         cache.pair8=Some(true);
         log("[ADA_PAIR8_QUALIFIED] c205=1 avx2=1 samples=2 cells=512 prefixes=128 credited=0 PASS");
+        // Optional CleanA qualification is independent of every mandatory gate.
+        let mut passed=0;
+        for (id,want) in clean_refs {
+            if t.qualify_clean_a(id,&want).is_ok(){passed+=1;}
+        }
+        cache.clean_a=passed==2;
+        log(&format!("[ADA_CLEAN_A] samples=2 matched={passed} bytes_per_sample={} enabled={} credited=0",H*K,u8::from(cache.clean_a)));
     }
     log(&format!("[ADA_PREP] merkle_rng_us={merkle_us} meta_us={metadata_us} quant_cuda_wire_us={gpu_quant_us} total_us={} reused_B={}",started.elapsed().as_micros(),u8::from(reuse)));
     Ok(t)
