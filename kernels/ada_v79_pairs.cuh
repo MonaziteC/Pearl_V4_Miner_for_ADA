@@ -329,6 +329,8 @@ __device__ __forceinline__ void a2_tri_pending_pair(
     // For each column h = D'A & D'B; narrow to CxC below 14,
     // then clear below 12. At d>=17 OR must keep h, even when
     // neither N is set. Return M before peeling and restoring T.
+    // B5: use short per-lane PTX edges, as in the 709 classifier.
+    // Both last alternatives read the same h; neither consumes the other.
     asm volatile(
         "{\n\t"
         ".reg .b32 mag, cut, m0, m1;\n\t"
@@ -337,16 +339,24 @@ __device__ __forceinline__ void a2_tri_pending_pair(
         "mov.b32 cut,0x47004700; setp.ge.f16x2 d0|d1,mag,cut;\n\t"
         "and.b32 m0,%4,%7;\n\t"
         "and.b32 m1,%4,%10;\n\t"
-        "@!d0 lop3.b32 m0,%5,%8,m0,0x80;\n\t"
-        "@!d1 lop3.b32 m1,%5,%11,m1,0x80;\n\t"
+        "@d0 bra B5D0;\n\t"
+        "lop3.b32 m0,%5,%8,m0,0x80;\n\t"
+        "B5D0: @d1 bra B5D1;\n\t"
+        "lop3.b32 m1,%5,%11,m1,0x80;\n\t"
+        "B5D1: \n\t"
         "mov.b32 cut,0x46004600; setp.ge.f16x2 c0|c1,mag,cut;\n\t"
         "@!c0 mov.b32 m0,0;\n\t"
         "@!c1 mov.b32 m1,0;\n\t"
         "mov.b32 cut,0x48804880; setp.ge.f16x2 e0|e1,mag,cut;\n\t"
-        "@!e0 lop3.b32 m0,%3,%6,m0,0xe8;\n\t"
-        "@e0 lop3.b32 m0,%3,%6,m0,0xfe;\n\t"
-        "@!e1 lop3.b32 m1,%3,%9,m1,0xe8;\n\t"
-        "@e1 lop3.b32 m1,%3,%9,m1,0xfe;\n\t"
+        "@e0 bra B5H0;\n\t"
+        "lop3.b32 m0,%3,%6,m0,0xe8;\n\t"
+        "bra B5N0;\n\t"
+        "B5H0: lop3.b32 m0,%3,%6,m0,0xfe;\n\t"
+        "B5N0: @e1 bra B5H1;\n\t"
+        "lop3.b32 m1,%3,%9,m1,0xe8;\n\t"
+        "bra B5N1;\n\t"
+        "B5H1: lop3.b32 m1,%3,%9,m1,0xfe;\n\t"
+        "B5N1: \n\t"
         "mov.b32 %0,m0;\n\t"
         "mov.b32 %1,m1;\n\t"
         "}"
