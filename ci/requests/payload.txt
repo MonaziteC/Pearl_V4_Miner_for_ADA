@@ -1,1 +1,1 @@
-C3P831 R3 audit-only retry: same kernel and host bytes, exact ELF instruction comparison and explicit opcode diagnostics. Preserve all original resource and proof gates.
+Build D2N j2 only on the NR+TN 4x2 baseline. Windows payload and SM89 assembly audit; no runtime test.
