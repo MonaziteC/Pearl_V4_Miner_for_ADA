@@ -1,1 +1,1 @@
-S1-FOLD13: Build standalone S1 Windows SM89 DLL and disassembly audit on clean 709, unchanged resource and admission gates.
+S1-C2: build and audit the standalone shortened-live-range S1 Windows DLL under the original zero-spill gate.
