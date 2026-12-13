@@ -1,1 +1,1 @@
-S1-H4: build only C2 plus early projection sums, no I128; original Windows payload and native gate.
+S1-H4-B5: build standalone classifier revision with original gates plus positive fixed-path SASS reduction. Do not ship otherwise.
