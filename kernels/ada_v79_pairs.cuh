@@ -384,19 +384,21 @@ __device__ __forceinline__ uint32_t a2_s1_peel(uint32_t m,uint32_t tiny,
         : "=r"(out),"=r"(neg) : "r"(m),"r"(tiny),"r"(sa),"r"(sb));
     // A negative omitted product is short by its discarded residue.
     // Bias before the original integer replay, not after FP32 conversion.
-    // |low| <= 64*32*120^2 + 32*(60*229376) + (2^22-1) < 2^29.
+    // |low| <= 64*32*127^2 + 32*(60*229376) + (2^22-1) < 2^29 (also D2R).
     if(neg!=0u) low+=int32_t(clip);
     return out;
 }
 #endif
 #ifdef __CUDA_ARCH__
+template<long long HighScale=3932160ll>
 __device__ __forceinline__ uint32_t a2_tri_end(int32_t low,int32_t high,int32_t neg_j,uint32_t clip) {
     // NR: one signed factor doubles as the low-word alignment mask.
     // nrc = -2^(d+8), in [-2^30,-256]. The signed wide product
     // (-j)*(-rc) restores exactly j*rc, not a zero-extended u32.
     int32_t nrc;
     asm volatile("mad.lo.s32 %0,%1,-256,-256;" : "=r"(nrc) : "r"(int32_t(clip)));
-    const long long q=3932160ll*high+256ll*low+(long long)neg_j*nrc;
+    static_assert(HighScale==3932160ll || HighScale==3948544ll);
+    const long long q=HighScale*high+256ll*low+(long long)neg_j*nrc;
     // At this K32 the complete integer Q is a multiple of rc.
     // Here q-Q is 256*r or 256*(clip-r), with 0<=r<=clip, or
     // zero / 256*clip if no term was removed. Thus Q<=q<Q+rc
@@ -410,6 +412,7 @@ __device__ __forceinline__ uint32_t a2_tri_end(int32_t low,int32_t high,int32_t 
 }
 #endif
 #ifdef __CUDACC__
+template<long long HighScale=3932160ll>
 __device__ __forceinline__ void a2_tri(bool raw,bool early_hi,uint32_t da,uint32_t db,uint32_t oa,uint32_t ob,
     const ExpPlanes& ap,const ExpPlanes& bp0,const ExpPlanes& bp1,
     uint32_t x0,uint32_t x1,uint32_t& p0,uint32_t& p1,
@@ -515,8 +518,8 @@ __device__ __forceinline__ void a2_tri(bool raw,bool early_hi,uint32_t da,uint32
           : "r"(da),"r"(db),"r"(clip0),"r"(clip1),"r"(m0|m1),"r"(oa),"r"(ob)
           : "memory");
     }
-    p0=a2_tri_end(lo0,hi0,pre0,clip0);
-    p1=a2_tri_end(lo1,hi1,pre1,clip1);
+    p0=a2_tri_end<HighScale>(lo0,hi0,pre0,clip0);
+    p1=a2_tri_end<HighScale>(lo1,hi1,pre1,clip1);
 #endif
 }
 #endif

@@ -287,7 +287,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Cannot restore tracked QEarly F inputs" }
           git diff --exit-code -- kernels experiments
           if ($LASTEXITCODE -ne 0) { throw 'Unexpected candidate source drift' }
-          $fingerprints=@{'ada_scan32_kernel.inc'='36ff36b899414cb42ba2eb806f3f249b06599c864d9886bad86ce15b9c5b9b15';'ada_v79_pairs.cuh'='af0e47a1ab018e5b92ec2afed1574d518c334aaae0cc2bc4a9407b2503159c89';'scan_fallback38.cu'='a121cf649d63b57fdb823a8fb6562abefffd9bd698dc361c09a51891c2bec582';'ada_v38_release.cuh'='1c1f1f2376ddd30ccd17a40d61e12403472eabd8f32234d14814d7aefbd5f5bd'}
+          $fingerprints=@{'ada_scan32_kernel.inc'='0649dc680854ea3c44943ec1d4614a2d4871aa238d08a33fe6f563d1272c5d83';'ada_v79_pairs.cuh'='09e26a03044ccf9af49bc6896da2bb534fc8f3186a9484ed9fe1e922fd70879b';'scan_fallback38.cu'='a121cf649d63b57fdb823a8fb6562abefffd9bd698dc361c09a51891c2bec582';'ada_v38_release.cuh'='e61dbcfa601613e312dd9da147ce5f917ecc6d98c625f0563887d0b1107a7324'}
           foreach ($f in $fingerprints.Keys) {
             if ((Get-FileHash "kernels/$f" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $fingerprints[$f]) { throw "S1 source fingerprint mismatch $f" }
           }
@@ -401,7 +401,7 @@ jobs:
           assert len(candidates)==1 and a==candidates[0].replace("ELi63EEv","ELi319EEv"),(a,candidates)
           raw0,reg0=base[candidates[0]];raw1,reg1=new[a]
           assert sha(raw0)=="ce460ddab8195f6362866f068b73c79a18d30f4ad4ed9acae8898e331f326bd0"
-          assert sha(raw1) not in {"3c1025499d5ae1fd3f905820050e6126cf8b433bd44c56a8a9f128bc4f368d6d","dddf4d9046a9f315267d3ad76131db15e7ca7f629b89973cfc26b08b339f1a5f"}
+          assert sha(raw1) not in {"3c1025499d5ae1fd3f905820050e6126cf8b433bd44c56a8a9f128bc4f368d6d","dddf4d9046a9f315267d3ad76131db15e7ca7f629b89973cfc26b08b339f1a5f","de617505e9e9046bdea916a5751aee5d9ff8e7fd373dc34bb23974b3388be390"}
           assert independent.get(a)==(raw1,reg1),"S1 main kernel differs from independent SM89 build"
           st0,st1=stats(raw0),stats(raw1)
           if st1['local']:
@@ -451,7 +451,7 @@ jobs:
           print("NR_HOT_OPS",dict(sorted(Counter(re.sub(r'^@!?P\d+\s+','',line).split()[0] for line in hot if line.split()).items())))
           assert fixed+sum(max(0,e-h) for e,h in zip(entries,h4_entries))<661,"NR did not shrink the fixed hot path versus ZH"
           nr_entries=[0,1,0,0,0,1,0,0]
-          print("D2N_VS_NRTN",fixed,entries,"NRTN_reference",633,h4_entries)
+          print("D2R_VS_NRTN",fixed,entries,"NRTN_reference",633,h4_entries)
           print("NRTN_VS_NR",fixed,entries,"NR_reference",648,nr_entries)
           assert fixed+sum(max(0,e-h) for e,h in zip(entries,nr_entries))<=640,"TN did not deliver >=8 conservative hot instructions over NR alone"
           assert actual_packs=={".text._Z8tri_packILi10240ELb1EEvPKhPh":("fdfff1cb88bd3c1715f78f4e97a6f47d2a7bd7d0126ed65933500851f552a15d",34),".text._Z8tri_packILi1600ELb1EEvPKhPh":("66002afcde69e336bf4bd326ae5a85452c2b82afadc7d1b49ccdbe88bc201747",34)},"B5 touched packers"
@@ -466,7 +466,7 @@ jobs:
           $file=(Resolve-Path 'build/v91/dist/A3-RTZ/fp8-payload.dll').Path
           $bytes=[IO.File]::ReadAllBytes($file)
           $strings=[Text.Encoding]::ASCII.GetString($bytes)
-          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_C09] seq=','c091_split=1','[ADA_NEXT_ACK1]','[ADA_%s_END1]','CUDA child requires binary pipes','K2 summary format failed','incomplete K2 result frames','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-S1-FOLD13 candidate=S1-H4-B5-ZH-NRTN-D2N base_709=','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
+          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_C09] seq=','c091_split=1','[ADA_NEXT_ACK1]','[ADA_%s_END1]','CUDA child requires binary pipes','K2 summary format failed','incomplete K2 result frames','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-S1-FOLD13 candidate=S1-H4-B5-ZH-NRTN-D2R base_709=','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
             if (!$strings.Contains($tag)) { throw "Missing RTZ route marker $tag" }
           }
           foreach ($tag in @('[ADA_V75_ABBA]','[ADA_V82_ABBA]','[ADA_V83_Q_WINDOW]','[ADA_SAMPLE_ABBA_BEGIN]','[ADA_V97_POPC_','split_upload=1')) {

@@ -457,28 +457,28 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                 };
                 anchor(V70Plane<0>{});anchor(V70Plane<1>{});
                 if(j==2){
-                    // D2N: this strip alone issues W with a zero accumulator.
-                    // B.W has the opposite sign: mm = -WW, independent of VV.
+                    // D2R only: reuse the vv slots for M = -WW (B.W = v-u).
+                    // W starts at zero. V consumes M as C to form Z = VV+M.
+                    project(V70Plane<2>{},vv);
                     project(V70Plane<1>{},uu);
-                    project(V70Plane<2>{},mm);
-                    project(V70Plane<0>{},vv);
+#pragma unroll
+                    for(int i=0;i<4;++i)mm[i]=vv[i];
+                    project(V70Plane<0>{},mm);
+                    // H = 240*UU+Z; |H| <= 240*453152+460800+516128 < 2^27.
+#pragma unroll
+                    for(int i=0;i<4;++i){
+                        asm volatile("mad.lo.s32 %0,%1,240,%0;" : "+r"(mm[i]) : "r"(uu[i]));
+                    }
                 }else{
                     project(V70Plane<0>{},vv);project(V70Plane<1>{},uu);
                     for (int i=0;i<4;i++)mm[i]=vv[i];
                     project(V70Plane<2>{},mm);
-                }
-                // H4: finish both pairs' high words before the first replay.
-                // No later consumer needs uu or the old mm for this strip.
+                    // H4: finish both pairs' high words before the first replay.
+                    // No later consumer needs uu or the old mm for this strip.
 #pragma unroll
-                for(int i=0;i<4;++i){
-                    asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
-                }
-                if(j==2){
-                    // Restore 241*UU-WW+VV before either replay queue.
-                    // 32*(241*119^2+127^2+120^2) < 2^27. Keep low=64*VV.
-#pragma unroll
-                    for(int i=0;i<4;++i)
-                        asm volatile("add.s32 %0,%0,%1;" : "+r"(mm[i]) : "r"(vv[i]));
+                    for(int i=0;i<4;++i){
+                        asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
+                    }
                 }
                 const auto bp0=a2p(db0+j*128u+delta);
                 const auto bp1=a2p(db0+j*128u+1040u+delta);
@@ -487,9 +487,17 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                     const bool use_xh=(j==3||q==2);
                     uint32_t x0=use_xh?__float_as_uint(anchors[q]):(__float_as_uint(anchors[q])>>3)|(1u<<30);
                     uint32_t x1=use_xh?__float_as_uint(anchors[q+1]):(__float_as_uint(anchors[q+1])>>3)|(1u<<30);
-                    a2_tri(use_xh,j==0&&q==2,da0,db0,q*64u,j*128u,
-                           a2p(da0+q*64u+delta),bp0,bp1,x0,x1,
-                           prev[j][q],prev[j][q+1],64*vv[q],mm[q],64*vv[q+1],mm[q+1]);
+                    if(j==2){
+                        // 241*H-M = 240*(241*UU+Z)+VV. Keep replay in units
+                        // of 256; replace only high's scale and low's seed.
+                        a2_tri<3948544ll>(use_xh,false,da0,db0,q*64u,j*128u,
+                               a2p(da0+q*64u+delta),bp0,bp1,x0,x1,
+                               prev[j][q],prev[j][q+1],-64*vv[q],mm[q],-64*vv[q+1],mm[q+1]);
+                    }else{
+                        a2_tri(use_xh,j==0&&q==2,da0,db0,q*64u,j*128u,
+                               a2p(da0+q*64u+delta),bp0,bp1,x0,x1,
+                               prev[j][q],prev[j][q+1],64*vv[q],mm[q],64*vv[q+1],mm[q+1]);
+                    }
                 }
             }
         }else
