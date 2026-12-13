@@ -1,1 +1,1 @@
-OS16 reviewed EXE release; verify explicit native version identity, keep original NQBlock DLL and all protocol checks.
+One Windows EXE build for statically cross-reviewed FlatA and E32Lut v2 on the verified APool2/O3 original host. Default CLI; no GPU, pool, portable runtime test or DLL rebuild.
