@@ -70,7 +70,6 @@ pub struct Resident {
     // None = legacy; Some(false) = K2 requested but not qualified.
     // This certifies a CPU implementation, never a strip or work result.
     pair8: Option<bool>,
-    clean_a: bool,
     // Owned by the single bound prepare worker, not by any Work or proof.
     prepare_pool: Option<plonky2_maybe_rayon::rayon::ThreadPool>,
     opening_lanes: Option<Arc<OpeningLanes>>,
@@ -94,7 +93,7 @@ impl Resident {
         let pool=self.prepare_pool.as_ref().context("missing K2 A preparation pool")?;
         pool.install(f)
     }
-    pub fn request_pair8(&mut self){self.pair8=Some(false);self.clean_a=false;}
+    pub fn request_pair8(&mut self){self.pair8=Some(false);}
     pub fn take_pipeline_b(&mut self)->Option<DeviceBIdentity>{
         Some(DeviceBIdentity{parent:self.parent?,seed:self.device_seed.take()?,raw:self.raw_b.clone()})
     }
@@ -111,7 +110,6 @@ pub struct Work {
     ids: Vec<usize>,
     // Only an explicitly bound K2 plan can carry these bytes through Q/F.
     k2: Option<Box<(u32,[u8;157])>>,
-    clean_a: bool,
     opening_lanes: Option<Arc<OpeningLanes>>,
 }
 fn random_plane(rows: usize) -> Result<Vec<u8>> {
@@ -226,7 +224,7 @@ fn commit_host_a(
         if cache.opening_lanes.is_none(){cache.opening_lanes=Some(Arc::new(OpeningLanes::new()?));}
         Some(Arc::clone(cache.opening_lanes.as_ref().context("missing K2 opening lanes")?))
     }else{None};
-    let mut t=Work{header,job,av,av_scale,bv,bv_scale,bits,key:[0;32],ids:Vec::new(),k2:None,opening_lanes,clean_a:hot_k2&&cache.clean_a};
+    let mut t=Work{header,job,av,av_scale,bv,bv_scale,bits,key:[0;32],ids:Vec::new(),k2:None,opening_lanes};
     let open=||t.proof(0)?.parse_proof(&header);
     let (_,pp)=match &t.opening_lanes{Some(lanes)=>lanes.bind.install(open)?,None=>open()?};
     let seeds=pp.noise_seeds(&header);
@@ -240,8 +238,7 @@ pub fn prepare(
 )->Result<Work>{
     let started=std::time::Instant::now();
     let qualify_pair8=admission && cache.pair8.is_some();
-    if qualify_pair8 {cache.pair8=Some(false);cache.clean_a=false;}
-    let mut clean_refs=Vec::new();
+    if qualify_pair8 {cache.pair8=Some(false);}
     let (mut t,a,seeds)=commit_host(header,parent,bits,cache)?;
     let seed_b=seeds.b;
     let reuse=cache.device_seed==Some(seed_b)&&!admission;
@@ -288,7 +285,6 @@ pub fn prepare(
             let (tr,tc)=(id/(N/W),id%(N/W));
             ensure!(a==qa[tr*H*K..(tr+1)*H*K]&&b==qb[tc*W*K..(tc+1)*W*K],"independent official quantized strip mismatch");
             req.extend_from_slice(&dig);
-            if qualify_pair8 && sample_ix<2 {clean_refs.push((id,a));}
         }else {req.extend_from_slice(&[0;32]);}
     }
     fs::write(path.join("params.bin"),params)?;
@@ -299,13 +295,6 @@ pub fn prepare(
         ensure!(t.ids.len()==16,"Pair8 missing admission samples");
         cache.pair8=Some(true);
         log("[ADA_PAIR8_QUALIFIED] c205=1 avx2=1 samples=2 cells=512 prefixes=128 credited=0 PASS");
-        // Optional CleanA qualification is independent of every mandatory gate.
-        let mut passed=0;
-        for (id,want) in clean_refs {
-            if t.qualify_clean_a(id,&want).is_ok(){passed+=1;}
-        }
-        cache.clean_a=passed==2;
-        log(&format!("[ADA_CLEAN_A] samples=2 matched={passed} bytes_per_sample={} enabled={} credited=0",H*K,u8::from(cache.clean_a)));
     }
     log(&format!("[ADA_PREP] merkle_rng_us={merkle_us} meta_us={metadata_us} quant_cuda_wire_us={gpu_quant_us} total_us={} reused_B={}",started.elapsed().as_micros(),u8::from(reuse)));
     Ok(t)
@@ -328,7 +317,7 @@ std::thread_local! {
 }
 // Intentionally no header/parent/target, transcript key, nonce, lease or files.
 pub struct UnboundA { raw:Vec<u8>, meta:Vec<[u32;3]>, recycle:Option<RawReturn>,
-    pub rng_us:u128, pub meta_us:u128, pub fused:bool }
+    pub rng_us:u128, pub meta_us:u128, pub fused:bool, pub os16_ns:Option<(u128,u128)> }
 pub fn prepare_unbound_a(keep:impl Fn()->bool)->Result<Option<UnboundA>>{
     let begin=Instant::now();
     let Some(raw)=random_plane_while(M,&keep) else{return Ok(None);};
@@ -338,7 +327,7 @@ pub fn prepare_unbound_a(keep:impl Fn()->bool)->Result<Option<UnboundA>>{
     let meta=metadata(&raw,M)?;
     let meta_us=begin.elapsed().as_micros();
     if !keep(){return Ok(None);}
-    Ok(Some(UnboundA{raw,meta,recycle:None,rng_us,meta_us,fused:false}))
+    Ok(Some(UnboundA{raw,meta,recycle:None,rng_us,meta_us,fused:false,os16_ns:None}))
 }
 // J-only unbound A. The two integer reductions piggyback on the triangular
 // conversion; no second traversal of the plane, extra draw, or new worker.
@@ -399,6 +388,12 @@ fn unit_a_norms(stats:Vec<(u32,u8)>)->Result<Vec<(u16,u16)>>{
     }).collect()
 }
 pub fn prepare_unbound_a_j1(keep:impl Fn()->bool)->Result<Option<UnboundA>>{
+    prepare_unbound_a_fused::<false>(keep,None)
+}
+pub fn prepare_unbound_a_os16(keep:impl Fn()->bool,phase:Option<usize>)->Result<Option<UnboundA>>{
+    prepare_unbound_a_fused::<true>(keep,phase)
+}
+fn prepare_unbound_a_fused<const OS16:bool>(keep:impl Fn()->bool,phase:Option<usize>)->Result<Option<UnboundA>>{
     #[cfg(target_arch="x86_64")]
     if v86_has_avx2(){
         const _:()=assert!(M==1600 && M%2==0 && 4*K==16384);
@@ -411,19 +406,34 @@ pub fn prepare_unbound_a_j1(keep:impl Fn()->bool)->Result<Option<UnboundA>>{
                 .unwrap_or_else(||vec![0u8;M*K]);
             (v,tx.clone())
         });
-        let mut rng=rand::rng();
+        let mut rng=(!OS16).then(rand::rng);
         let mut entropy=[0u8;16384];
         let mut stats=Vec::with_capacity(M);
-        // Keep random_plane_while's thread-local stream, one cancellation
-        // check and one 16384-byte fill per 8192 output bytes (two rows).
-        for dst in raw.chunks_mut(entropy.len()/2){
+        let mut os16_ns=phase.map(|_|(0u128,0u128));
+        let mut next=phase.unwrap_or(usize::MAX);
+        // K2 changes only the source of private A bytes, not their mapping.
+        // Probe 8 of 800 row pairs on sparse planes; no clocks on other pairs.
+        for (i,dst) in raw.chunks_mut(entropy.len()/2).enumerate(){
             if !keep(){return Ok(None);}
-            rng.fill_bytes(&mut entropy[..dst.len()*2]);
+            let probe=OS16&&i==next;
+            let begin_fill=probe.then(Instant::now);
+            if let Some(rng)=rng.as_mut(){
+                rng.fill_bytes(&mut entropy[..dst.len()*2]);
+            }else{
+                OsRng.try_fill_bytes(&mut entropy[..dst.len()*2]).context("K2 ahead OS entropy unavailable")?;
+            }
+            let begin_tri=probe.then(Instant::now);
             for (row,pairs) in dst.chunks_exact_mut(K).zip(entropy.chunks_exact(2*K)){
                 let row=<&mut [u8;K]>::try_from(row).expect("whole A row");
                 let pairs=<&[u8;2*K]>::try_from(pairs).expect("whole entropy row");
                 // AVX2 was checked above; immutable entropy and output do not alias.
                 stats.push(unsafe{triangular_row(row,pairs)});
+            }
+            if let (Some(a),Some(b),Some((fill,tri)))=(begin_fill,begin_tri,os16_ns.as_mut()){
+                let end=Instant::now();
+                *fill+=b.duration_since(a).as_nanos();
+                *tri+=end.duration_since(b).as_nanos();
+                next+=100;
             }
         }
         if !keep(){return Ok(None);}
@@ -433,7 +443,7 @@ pub fn prepare_unbound_a_j1(keep:impl Fn()->bool)->Result<Option<UnboundA>>{
         let meta=metadata_norms(unit_a_norms(stats)?.into_iter())?;
         let meta_us=begin.elapsed().as_micros();
         if !keep(){return Ok(None);}
-        return Ok(Some(UnboundA{raw,meta,recycle:Some(recycle),rng_us,meta_us,fused:true}));
+        return Ok(Some(UnboundA{raw,meta,recycle:Some(recycle),rng_us,meta_us,fused:true,os16_ns}));
     }
     // Does not relax session admission; directly use the canonical scalar
     // conversion and exact_norms if this helper is used without AVX2.

@@ -17,3 +17,4 @@
 - [Pair8](../docs/algorithm-proposals/V-R240-A3-Pair8.md): A01, c205 independent AVX2 K4096 sample replay proposal. Static review only.
 - Raw4: E03/E05 storage-only variant. Distinct from JFS no-pad and V49 GPU cache; every A byte is generated fresh, with no allocation-backed content reused. Await measured host CPU and package power.
 - [CleanA](../docs/algorithm-proposals/V-R240-A3-CleanA.md): E05 equivalent host candidate; qualified hot K2 only, both official sample verifiers unchanged. Preregistered, no build or production reading yet.
+- [OS16](../docs/algorithm-proposals/V-R240-A1-OS16.md): experimental Windows K2 A generation only; no proof, GPU, or pool-path change.

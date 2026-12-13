@@ -63,6 +63,7 @@ impl Span{
     unbound:Span,verify_lane:usize,
     reserve_us:u128,gpu_dispatch_us:u128,verify_dispatch_us:u128,
     ahead_hit:bool,ahead_rng:u128,ahead_meta:u128,ahead_fused:bool,
+    os16_ns:Option<(u128,u128)>,
     b_class:[work::V85Class;2],cache_entries:usize,cache_bytes:usize,
     prep_cpu:CpuUs,ahead_cpu:CpuUs,gpu_quant_cpu:CpuUs,gpu_scan_cpu:CpuUs,verify_cpu:CpuUs,
     sample_cpu:[CpuUs;2],engine_quant_cpu:CpuUs,engine_scan_cpu:CpuUs,
@@ -112,13 +113,19 @@ struct Ahead {
     reply:Receiver<Result<Option<Spare>>>,
     pending:bool,
 }
-fn ahead_worker(rx:Receiver<(Key,Stamp)>,tx:SyncSender<Result<Option<Spare>>>,live:&Live,origin:Instant,framed:bool){
+fn ahead_worker(rx:Receiver<(Key,Stamp)>,tx:SyncSender<Result<Option<Spare>>>,live:&Live,origin:Instant,framed:bool,k2:bool){
+    let os16=k2&&cfg!(all(windows,target_arch="x86_64"))&&work::v86_has_avx2();
     while let Ok((k,stamp))=rx.recv(){
         if live.quit.load(Ordering::Acquire){break;}
         let cpu=ThreadCpu::start(t87::sampled(k.seq.wrapping_add(1)));
         let mut span=Span::begin(origin.elapsed().as_micros());
         let keep=||live.candidate_current(k,stamp);
-        let input=if framed{work::prepare_unbound_a_j1(keep)}else{work::prepare_unbound_a(keep)};
+        let input=if os16{
+            // Same sparse phase as K2 settlement. A discarded spare produces no line.
+            let seq=k.seq.wrapping_add(1);
+            let phase=(seq&63==3).then(||(((seq>>6)*37)%100) as usize);
+            work::prepare_unbound_a_os16(keep,phase)
+        }else if framed{work::prepare_unbound_a_j1(keep)}else{work::prepare_unbound_a(keep)};
         let r=input.map(|a|{
             span.end(origin);
             a.map(|a|(k.epoch,k.bits,stamp.generation,(a,cpu.stop().map(|p|p.us()),span)))
@@ -177,6 +184,7 @@ fn prepare_worker(mut cache:work::Resident,rx:Receiver<Lease>,tx:SyncSender<Even
             let input=input.map(|(a,cpu,span)|{
                 lease.times.unbound=span;
                 lease.times.ahead_fused=a.fused;
+                lease.times.os16_ns=a.os16_ns;
                 lease.times.ahead_rng=a.rng_us;lease.times.ahead_meta=a.meta_us;lease.times.ahead_cpu=cpu;a
             });
             let prep_cpu=ThreadCpu::start(t87::sampled(k.seq));
@@ -480,10 +488,10 @@ fn verify_worker(idx:u32,lane:usize,io_fork:bool,cold_split:bool,framed:bool,k2:
                         trace!("[ADA_V92_VERIFY_CPU] epoch={} seq={} sample={} unit=us user_kernel_pairs=1 proof={:?} a_quant={:?} b_quant={:?} replay={:?} fold={:?}",
                             lease.key.epoch,lease.key.seq,i,s.phase_cpu[0],s.phase_cpu[1],s.phase_cpu[2],s.phase_cpu[3],s.phase_cpu[4]);
                     }
-                    trace!("[ADA_V84_VERIFY] epoch={} seq={} sample={} proof_us={} seed_us={} factors_us={} a_rank32_quant_us={} b_rank32_quant_us={} replay_us={} fold_ticket_us={} compare_us={} basis_hit={} b_hit={} total_us={} rank32_us={} rank32_calls={} rank32_native={} rank32_mode={:?} clean_a={}",
+                    trace!("[ADA_V84_VERIFY] epoch={} seq={} sample={} proof_us={} seed_us={} factors_us={} a_rank32_quant_us={} b_rank32_quant_us={} replay_us={} fold_ticket_us={} compare_us={} basis_hit={} b_hit={} total_us={} rank32_us={} rank32_calls={} rank32_native={} rank32_mode={:?}",
                         lease.key.epoch,lease.key.seq,i,s.proof_us,s.seed_us,s.factors_us,
                         s.a_rank32_quant_us,s.b_rank32_quant_us,s.replay_us,s.fold_ticket_us,
-                        s.compare_us,u8::from(s.basis_hit),u8::from(s.b_hit),s.whole_us,s.rank_us,s.rank_calls,s.rank_fast,work::V86Mode::Fast,u8::from(s.clean_a));
+                        s.compare_us,u8::from(s.basis_hit),u8::from(s.b_hit),s.whole_us,s.rank_us,s.rank_calls,s.rank_fast,work::V86Mode::Fast);
                 }
             }
             lease.times.verify_log_us=log_start.elapsed().as_micros();
@@ -709,7 +717,7 @@ pub(super) fn run(s:&Settings,wire:&mut Wire,stats:&mut Stats,start:Instant,gpu:
         let ahead=if staged{
             let (request,requests)=mpsc::sync_channel(1);
             let (replies,reply)=mpsc::sync_channel(1);
-            scope.spawn(move||ahead_worker(requests,replies,gate,start,framed));
+            scope.spawn(move||ahead_worker(requests,replies,gate,start,framed,k2));
             Some(Ahead{request,reply,pending:false})
         }else{None};
         scope.spawn(move||prepare_worker(cache,pr,tx,gate,start,ahead,framed));
@@ -856,6 +864,10 @@ pub(super) fn run(s:&Settings,wire:&mut Wire,stats:&mut Stats,start:Instant,gpu:
                             trace!("[ADA_V87_CPU_STAGE] epoch={} seq={} watchdog={} rank_mode={:?} unit=us user_kernel_pairs=1 prep={:?} prep_ahead={:?} host_quant={:?} host_scan={:?} engine_quant_span={:?} engine_scan_span={:?} verify_owner={:?} verify_worker0={:?} verify_worker1={:?}",
                                 k.epoch,k.seq,0u8,work::V86Mode::Fast,
                                 t.prep_cpu,t.ahead_cpu,t.gpu_quant_cpu,t.gpu_scan_cpu,t.engine_quant_cpu,t.engine_scan_cpu,t.verify_cpu,t.sample_cpu[0],t.sample_cpu[1]);
+                            if let Some((fill,tri))=t.os16_ns{
+                                trace!("[ADA_K2_OS16] epoch={} seq={} plane_fused_us={} meta_finish_us={} measured_pairs=8 fill_wall_ns={fill} tri_stats_wall_ns={tri}",
+                                    k.epoch,k.seq,t.ahead_rng,t.ahead_meta);
+                            }
                         }
                         // Periodic noninvasive process totals in settled, post-
                         // warm steady windows, not qualification or ABBA.

@@ -16,7 +16,6 @@ type Seed=[u8;32];
 #[derive(Default,Debug,Copy,Clone)]
 pub struct SampleTimes {
     pub proof_us:u128,
-    pub clean_a:bool,
     pub seed_us:u128,
     pub factors_us:u128,
     pub a_rank32_quant_us:u128,
@@ -139,39 +138,6 @@ fn shape(pp:&PublicParams)->Result<()>{
         "V84 sample incompatible with memo contract");
     Ok(())
 }
-// c205b5e5: parse_proof -> verify_openings -> reject_nonfinite_prequant
-// has already opened and checked every BF16 code of this exact operand.
-// This private constructor cannot accept a GPU strip or a bare PrequantOperand.
-mod opened_a {
-    use super::*;
-    pub(super) struct OpenedA(PrequantOperand);
-    impl OpenedA {
-        pub(super) fn parse(work:&Work,id:usize)->Result<(Self,PrequantOperand,PublicParams)>{
-            let (private,pp)=work.proof(id)?.parse_proof(&work.header)?;
-            shape(&pp)?;
-            Ok((Self(private.operands.a),private.operands.b,pp))
-        }
-        pub(super) fn into_original(self)->PrequantOperand{self.0}
-
-        // A non-match is not a qualification. Errors in the original formulas
-        // are never silently retried on live work. No quantization runs in O3.
-        pub(super) fn built(&self,noise:&OperandNoise,quant:&Fp8E4M3Quant)->Result<Option<Vec<u8>>>{
-            let a=&self.0;
-            if a.values.row_bytes()!=K || a.scales.row_bytes()!=2*(K/BLOCK_SIZE)
-                || a.num_rows().ok()!=Some(H) {return Ok(None);}
-            let scales:Vec<u16>=a.scales.as_bytes().as_chunks::<2>().0.iter()
-                .map(|c|u16::from_le_bytes(*c)).collect();
-            if scales.len()!=H*(K/BLOCK_SIZE) || scales.iter().any(|&s|s!=0x3f80){return Ok(None);}
-            let ints:Vec<i8>=a.values.as_bytes().iter().map(|&b|b as i8).collect();
-            if ints.len()!=H*K{return Ok(None);}
-            // verify.rs:44-55: clean is not an input to either call below.
-            let norms=exact_norms(&ints,&scales,H,K,BLOCK_SIZE)?;
-            ensure!(norms.len()==H,"norms must be num_rows");
-            Ok(Some(quant.noisy_quantize(&ints,&scales,noise,&norms)?.noised_part))
-        }
-    }
-}
-use opened_a::OpenedA;
 #[derive(Default,Clone,Copy,Debug)]
 pub struct V88PairPhases{
     pub read_us:u128,pub worker_begin:[u128;2],pub worker_end:[u128;2],
@@ -229,17 +195,6 @@ fn claim_a(slot:&AHandle,measure:bool,on_owner:bool)->Result<()>{
 
 pub type V89SampleBuffers=v89_io::SampleBuffers<{2*STRIP}>;
 impl Work{
-    pub(super) fn qualify_clean_a(&self,id:usize,want:&[u8])->Result<()>{
-        let (opened,_,pp)=OpenedA::parse(self,id)?;
-        ensure!(pp.jackpot_key(&self.header)==self.key,"CleanA qualification key");
-        let noise=sample_noise(K,32,pp.noise_seeds(&self.header),&pp.a_rows_indices(),&[]).a;
-        let (got,r)=v86_rank32::scoped(V86Mode::Fast,||
-            opened.built(&noise,&Fp8E4M3Quant::new(Device::B200)))?;
-        let got=got.context("CleanA eligibility")?;
-        ensure!(r.calls==1 && r.fast==1 && !r.rejected && want.len()==H*K
-            && got.as_slice()==want,"CleanA independent A mismatch");
-        Ok(())
-    }
     pub fn check_pipeline_pair_v84(&self,path:&Path,memo:&SampleMemo)->Result<[SampleTimes;2]>{
         self.check_pipeline_pair_v86(path,memo,V86Mode::Off)
     }
@@ -373,7 +328,8 @@ impl Work{
             let phase=v87_cpu::Sample::start(measure);
             // Preserve the complete independent ancestry, shape and four Merkle
             // opening checks even on a warm B strip; only reuse deterministic math.
-            let (opened,raw_b,pp)=OpenedA::parse(self,id)?;
+            let (privp,pp)=self.proof(id)?.parse_proof(&self.header)?;
+            shape(&pp)?;
             p.proof_us=start.elapsed().as_micros();
             p.phase_cpu[0]=phase.stop().map(|p|p.us());
 
@@ -388,9 +344,9 @@ impl Work{
 
             let factors_start=Instant::now();
             let early=pooled.then(||sample_noise(0,32,seeds.clone(),&as_,&[]));
-            Ok((opened,raw_b,seeds,as_,bs,first,early,factors_start))
+            Ok((privp,seeds,as_,bs,first,early,factors_start))
         };
-        let (opened,raw_b,seeds,as_,bs,first,early,start)=match lane{
+        let (privp,seeds,as_,bs,first,early,start)=match lane{
             Some(pool)=>pool.install(authenticate)?,
             None=>authenticate()?,
         };
@@ -416,21 +372,15 @@ impl Work{
         let a=if let Some(tx)=helper.filter(|_|remembered.is_none()){
             let (reply,rx)=mpsc::sync_channel(1);
             let slot=Arc::new(Mutex::new(Some(AJob{
-                operand:opened.into_original(),noise:OperandNoise{e:n.a.e,f:basis.a.clone()},reply
+                operand:privp.operands.a,noise:OperandNoise{e:n.a.e,f:basis.a.clone()},reply
             })));
             tx.try_send(slot.clone()).map_err(|_|anyhow::anyhow!("A handoff offer lost"))?;
             AState::Split(slot,rx)
         }else{
             let start=Instant::now();
             let phase=v87_cpu::Sample::start(measure);
-            let noise=OperandNoise{e:n.a.e,f:basis.a.clone()};
-            let trial=if self.clean_a && pooled && self.k2.is_some() && remembered.is_some(){
-                opened.built(&noise,&quant)?
-            }else{None};
-            let a=match trial{
-                Some(bytes)=>{p.clean_a=true;bytes},
-                None=>super::super::open_and_noisy_quantize(&opened.into_original(),K,&noise,&quant)?.built.noised_part,
-            };
+            let a=super::super::open_and_noisy_quantize(&privp.operands.a,K,
+                &OperandNoise{e:n.a.e,f:basis.a.clone()},&quant)?.built.noised_part;
             p.a_rank32_quant_us=start.elapsed().as_micros();
             p.phase_cpu[1]=phase.stop().map(|p|p.us());
             AState::Local(a)
@@ -442,15 +392,15 @@ impl Work{
         let (b,insert)=if let Some(ref saved)=remembered {
             // Also compare the complete independently authenticated raw+scale
             // bytes, not just hashes and not the original GPU-prepared plane.
-            ensure!(saved.first==first && saved.raw==raw_b.values.as_bytes()
-                && saved.scales==raw_b.scales.as_bytes(),"V84 memo authenticated B mismatch");
+            ensure!(saved.first==first && saved.raw==privp.operands.b.values.as_bytes()
+                && saved.scales==privp.operands.b.scales.as_bytes(),"V84 memo authenticated B mismatch");
             p.b_hit=true;
             (&saved.fp8,None)
         }else{
             fresh=Arc::new(BStrip{first,
-                raw:raw_b.values.as_bytes().to_vec(),
-                scales:raw_b.scales.as_bytes().to_vec(),
-                fp8:super::super::open_and_noisy_quantize(&raw_b,K,
+                raw:privp.operands.b.values.as_bytes().to_vec(),
+                scales:privp.operands.b.scales.as_bytes().to_vec(),
+                fp8:super::super::open_and_noisy_quantize(&privp.operands.b,K,
                     &OperandNoise{e:n.b.e,f:basis.b.clone()},&quant)?.built.noised_part});
             (&fresh.fp8,Some(fresh.clone()))
         };
