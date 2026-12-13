@@ -6,7 +6,7 @@ on:
     branches: [dev, main]
   push:
     branches: [dev, main, astra1, astra2, astra3, astra4, astra5]
-    paths: ['kernels/**', 'experiments/**', 'ci/**', '!ci/requests/payload.txt', 'scripts/**', '.github/workflows/**', 'research/baseline.json']
+    paths: ['kernels/**', 'experiments/**', 'ci/**', 'scripts/**', '.github/workflows/**', 'research/baseline.json']
 permissions:
   contents: read
 jobs:
