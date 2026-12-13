@@ -1,1 +1,1 @@
-Build D2N j2 only on the NR+TN 4x2 baseline. Windows payload and SM89 assembly audit; no runtime test.
+Build the approved D2R j2-only on the NR+TN 4x2 baseline. Windows payload and SM89 assembly audit; no runtime test.
