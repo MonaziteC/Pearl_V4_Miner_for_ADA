@@ -214,8 +214,12 @@ __device__ __forceinline__ void a2_c3p_pair(bool raw,bool early_hi,uint32_t da,u
 #endif
 
 namespace c3p831 {
-constexpr unsigned AQ=0, X0=6144, X1=10368, P0=14592, P1=19776, Bytes=24960;
-static_assert(X0==3*2048 && X1-X0==4224 && P0-X1==4224 &&
+// R2: Zi = Di together with the shared middle [4224,6144).
+// D0 and D1 are disjoint 4224-byte B slots. F always holds strip 0.
+constexpr unsigned Z0=0, Z1=4224, D0=0, D1=6144, F=10368;
+constexpr unsigned P0=14592, P1=19776, Bytes=24960;
+static_assert(D0==Z0 && Z1==D0+4224 && D1==Z0+6144 &&
+              F==Z1+6144 && F==D1+4224 && P0-F==4224 &&
               P1-P0==5184 && Bytes-P1==5184);
 struct Panel { unsigned row,col; };
 __device__ __forceinline__ Panel panel(unsigned id) {
@@ -239,16 +243,6 @@ __device__ __forceinline__ unsigned pack_word(unsigned v){
     unsigned w;
     asm volatile("mov.u32 %0,%1;" : "=r"(w) : "r"(v));
     return w;
-}
-__device__ __forceinline__ unsigned a_copy(unsigned tx,unsigned tile){
-    // W order: 32 pairs of even rows' halves, then the odd rows.
-    const unsigned r=(tx&62)+((tx>>6)&1),h=tx&1,p=tx>>7;
-    const unsigned src=p==2?16*tx:64*tr(r)+32*p+16*h;
-    const unsigned dst=2048*p+proj<64>(r,h);
-    // The original T/M image is exactly 6144 bytes past this source;
-    // the unused final 64 threads have no mask or tag to copy.
-    const unsigned at=tx>=320?511u:p==2?260u+tx-256u:(tag_a(r)>>4)+2*p+h;
-    return pack_word((tile<<27)|((src>>4)<<18)|((dst>>4)<<9)|at);
 }
 __device__ __forceinline__ unsigned b_copy(unsigned tx,unsigned col){
     if(tx>=264u)return 0x80000000u;
@@ -280,7 +274,9 @@ __device__ __forceinline__ unsigned b_copy(unsigned tx,unsigned col){
 __device__ __forceinline__ unsigned matrix_word(unsigned warp,unsigned vl){
     const unsigned ra=16*(warp/3)+(vl&15),rb=8*(warp%3)+(vl&7);
     const unsigned ha=vl>>4,hb=(vl>>3)&1;
-    const unsigned qa=proj<64>(ra,ha),qb=proj<24>(rb,hb);
+    const unsigned q=proj<64>(ra,ha),qb=proj<24>(rb,hb);
+    // V has an extra row bit at bit 11, U flips bit 5, W discards bit 11.
+    const unsigned qa=q+((q&32u)<<6);
     const unsigned ta=tag_a(ra)+16*ha,tb=tag_b(rb)+16*hb;
     return pack_word(((qa>>4)<<22)|((qb>>4)<<16)|((ta>>4)<<7)|(tb>>4));
 }
@@ -289,13 +285,18 @@ __device__ __forceinline__ unsigned replay_word(unsigned warp,unsigned vl){
     return pack_word(((tag_a(ra)>>4)<<21)|((tag_b(rb)>>4)<<14)|
                      ((mask_b(rb)>>4)<<7)|(mask_b(rb+1)>>4));
 }
-__device__ __forceinline__ void copy_aq(unsigned bank,const uint8_t* a,unsigned desc,unsigned s){
-    const unsigned src=(desc>>27)*1441792u+((desc>>14)&0x1ff0u);
-    v75_copy(bank+((desc>>5)&0x1ff0u),a+(src+11264u*s));
-}
-__device__ __forceinline__ void copy_at(unsigned bank,const uint8_t* a,unsigned desc,unsigned s){
-    const unsigned src=(desc>>27)*1441792u+((desc>>14)&0x1ff0u);
-    if((desc&511u)!=511u)v75_copy(bank+16*(desc&511u),a+(src+11264u*s+6144u));
+__device__ __forceinline__ void copy_a(unsigned z,unsigned p,const uint8_t* a,unsigned s){
+    // Read the two launch indices at the only A producer boundary.
+    // No per-lane A descriptor or decoded A address has to cross j0..2.
+    unsigned tx,cta;
+    asm volatile("mov.u32 %0, %%tid.x;mov.u32 %1, %%ctaid.x;"
+        :"=r"(tx),"=r"(cta)::"memory");
+    const unsigned t=tx>>6;
+    const unsigned src=(panel(cta).row*128u+s)*11264u+16u*tx;
+    // V/U: tx=4*tr+2*plane+half, t=row%4. W: tx=256+2*wr+half.
+    // Tags: tx=4*tr+quarter. M: tx=256+row, t=4.
+    v75_copy(z+16u*(tx^(t&3u)),a+src);
+    if(tx<320u)v75_copy(p+16u*(tx+t),a+(src+6144u));
 }
 template<unsigned J>
 __device__ __forceinline__ void copy_b(unsigned bank,const uint8_t* b,unsigned desc,unsigned s){
@@ -335,50 +336,54 @@ __global__ __launch_bounds__(384,2) void ada_scan32_c3p(
     const auto tile=panel(blockIdx.x);
     const auto* a=reinterpret_cast<const uint8_t*>(am);
     const auto* b=reinterpret_cast<const uint8_t*>(bm);
-    const unsigned ca=a_copy(tx,tile.row),cb=b_copy(tx,tile.col);
+    const unsigned cb=b_copy(tx,tile.col);
     const unsigned mat=matrix_word(warp,lane),rp=replay_word(warp,lane);
     uint32_t prev[4][4]={};
 
     // Prime exactly one A and B strip 0. Every commit and publication
     // is CTA-uniform, including the all-predicated-off copy groups.
-    copy_aq(bank+AQ,a,ca,0);
-    copy_at(bank+P0,a,ca,0);
-    copy_b<0>(bank+X0,b,cb,0);
+    copy_a(bank+Z0,bank+P0,a,0);
+    copy_b<0>(bank+F,b,cb,0);
     commit();
 #pragma unroll 1
     for(unsigned s=0;s<128u;++s){
-        const unsigned x=bank+((s&1)?X1:X0),nx=bank+((s&1)?X0:X1);
         const unsigned p=bank+((s&1)?P1:P0),np=bank+((s&1)?P0:P1);
-        // S0: x=B0, p=AT+M. The preceding j3 has released nx and np.
+        const unsigned nd=bank+((s&1)?D0:D1);
+        // S0: Zi contains A.Q; F contains B0. j3 released D!i and P!i.
         publish();
-        copy_b<1>(nx,b,cb,s);
+        copy_b<1>(nd,b,cb,s);
         copy_b<2>(np,b,cb,s);
         commit();
         AFrag aq[5];
 #pragma unroll
         for(int j=0;j<4;++j){
             if(j==1){
-                // S1: j0 has captured all five A fragments and released x.
+                // S1: j0 has captured the five A fragments and released Di/F.
                 publish();
-                copy_b<3>(x,b,cb,s);
-                if(s<127u)copy_aq(bank+AQ,a,ca,s+1);
+                copy_b<3>(bank+((s&1)?D1:D0),b,cb,s);
+                if(s<127u)copy_b<0>(bank+F,b,cb,s+1);
                 commit();
             }
             if(j==3){
                 // S2: B1 and B2 are dead, including both replay queues.
                 publish();
                 if(s<127u){
-                    copy_at(np,a,ca,s+1);
-                    copy_b<0>(nx,b,cb,s+1);
+                    // Z!i reclaims D!i plus the idle middle. Di still holds B3.
+                    copy_a(bank+((s&1)?Z0:Z1),np,a,s+1);
                     commit();
                 }
             }
-            const unsigned y=j==1?nx:j==2?np:x;
+            const unsigned y=j==0?bank+F:j==1?nd:j==2?np:bank+((s&1)?D1:D0);
             float anchors[4]={};
             int vv[4]={},uu[4]={},mm[4]={};
             auto project=[&](auto plane,int (&d)[4]){
                 constexpr unsigned z=decltype(plane)::value;
-                if(j==0)aq[z]=v70_a_matrix<2048*z>(bank+((mat>>18)&0x7f0u));
+                if(j==0){
+                    const unsigned v=(mat>>18)&0xff0u;
+                    const unsigned base=bank+((s&1)?Z1:Z0);
+                    const unsigned rel=z==2?(v&2047u):v^(32u*z);
+                    aq[z]=v70_a_matrix<z==2?4096:0>(base+rel);
+                }
                 const BFrag f=v73_bsingle(y+1920+768*z+((mat>>12)&0x3f0u));
                 adj_mma8(aq[z],f,d);
             };

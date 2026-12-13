@@ -287,7 +287,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Cannot restore tracked QEarly F inputs" }
           git diff --exit-code -- kernels experiments
           if ($LASTEXITCODE -ne 0) { throw 'Unexpected candidate source drift' }
-          $fingerprints=@{'ada_scan32_kernel.inc'='b96ac5fd6317358a39fa32004453ecfd091495d58dee5fa17413fd925934d511';'ada_v79_pairs.cuh'='af0e47a1ab018e5b92ec2afed1574d518c334aaae0cc2bc4a9407b2503159c89';'scan_fallback38.cu'='f3cf16633299b97ecc64e8483daf69276cf43800af062e31895eb97cbbeb5de9';'ada_v38_release.cuh'='d1617c7ce6964dedfba6554d6d294fbc94ea68289caa69250d2a16f373841565'}
+          $fingerprints=@{'ada_scan32_kernel.inc'='b96ac5fd6317358a39fa32004453ecfd091495d58dee5fa17413fd925934d511';'ada_v79_pairs.cuh'='af0e47a1ab018e5b92ec2afed1574d518c334aaae0cc2bc4a9407b2503159c89';'scan_fallback38.cu'='4233a8d814380146b09dc8f28fb4e1916364dc2338839cecde305054a79f1a5a';'ada_v38_release.cuh'='66256864151e573747cb417134548b5156add712943487a19599bd9594c0bebf'}
           foreach ($f in $fingerprints.Keys) {
             if ((Get-FileHash "kernels/$f" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $fingerprints[$f]) { throw "S1 source fingerprint mismatch $f" }
           }
@@ -462,6 +462,10 @@ jobs:
           geo,ngeo=new[g]
           geodis=run("cuobjdump","--dump-sass","--function",g.removeprefix(".text."),str(fresh))
           print("C3P831_KERNEL",g,"registers",ngeo,"local-opcodes",stats_nomove_local(geo))
+          geo_ins=geodis.splitlines()
+          geo_local=[i for i,line in enumerate(geo_ins) if re.search(r'\b(?:LDL|STL)\b',line)]
+          for i in sorted({j for hit in geo_local[:8] for j in range(max(0,hit-6),min(len(geo_ins),hit+7))}):
+              if re.search(r'/\*[0-9A-Fa-f]+\*/',geo_ins[i]): print("C3P831_R2_LOCAL",geo_ins[i].split(';',1)[0])
           for ptx in ("rtz-fallback-ptxas.txt","main3-control-ptxas.txt"):
               data=P("build/audit",ptx).read_text(encoding="utf-8-sig",errors="strict")
               props=re.search(r"Function properties for "+re.escape(g.removeprefix(".text."))+r"[^\r\n]*[\r\n]+\s*(\d+) bytes stack frame, (\d+) bytes spill stores, (\d+) bytes spill loads[\r\n]+[^\r\n]*Used (\d+) registers[^\r\n]*(\d{5}) bytes smem",data)
@@ -481,7 +485,7 @@ jobs:
           $file=(Resolve-Path 'build/v91/dist/A3-RTZ/fp8-payload.dll').Path
           $bytes=[IO.File]::ReadAllBytes($file)
           $strings=[Text.Encoding]::ASCII.GetString($bytes)
-          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_C09] seq=','c091_split=1','[ADA_NEXT_ACK1]','[ADA_%s_END1]','CUDA child requires binary pipes','K2 summary format failed','incomplete K2 result frames','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-S1-FOLD13 candidate=S1-H4-B5-ZH-NRTN base_709=','A3_RTZ_V82_REFERENCE','[ADA_C3P831_ADMISSION]','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
+          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_C09] seq=','c091_split=1','[ADA_NEXT_ACK1]','[ADA_%s_END1]','CUDA child requires binary pipes','K2 summary format failed','incomplete K2 result frames','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-S1-FOLD13 candidate=S1-H4-B5-ZH-NRTN base_709=','A3_RTZ_V82_REFERENCE','[ADA_C3P831_ADMISSION] revision=R2','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
             if (!$strings.Contains($tag)) { throw "Missing RTZ route marker $tag" }
           }
           foreach ($tag in @('[ADA_V75_ABBA]','[ADA_V82_ABBA]','[ADA_V83_Q_WINDOW]','[ADA_SAMPLE_ABBA_BEGIN]','[ADA_V97_POPC_','split_upload=1')) {
