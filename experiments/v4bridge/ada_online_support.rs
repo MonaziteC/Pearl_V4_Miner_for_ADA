@@ -31,8 +31,6 @@ pub const K: usize = 4096;
 #[path = "ada_v84_verify.rs"]
 mod v84_verify;
 pub use v84_verify::{SampleMemo,SampleTimes,V88PairPhases,V89SampleBuffers};
-#[doc(hidden)]
-pub fn fold13_census_summary()->String{v84_verify::fold13_census_summary()}
 #[path="ada_v89_sample_io.rs"]
 mod v89_io;
 #[path = "ada_v85_cache.rs"]

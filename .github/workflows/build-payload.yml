@@ -287,9 +287,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Cannot restore tracked QEarly F inputs" }
           git diff --exit-code -- kernels experiments
           if ($LASTEXITCODE -ne 0) { throw 'Unexpected candidate source drift' }
-          $fingerprints=@{'ada_scan32_kernel.inc'='ae9e6d66bbc63ded7d57a84fbb386b2f79e2c0373fb60f3b96711110470d0501';'ada_v79_pairs.cuh'='79e61a9ffd151821ff396b0f7283f81a74b58ee9c71b5f7c5723cfd9aa9fac68';'scan_fallback38.cu'='6317abd8abc646188c7454cb0f8a1ee211b1fd9443e1e725d1101b209c3d0952';'ada_v38_release.cuh'='7b88a7f3c08035a76060749610075f94a2b027fbf7c4c13bfc52b3698eedf793'}
+          $fingerprints=@{'ada_scan32_kernel.inc'='1a5bb412e2b49f774216b1e1cb4ff18f44480d68c2203afd0cf41ebbbf92692f';'ada_v79_pairs.cuh'='6a555dfd64fb3e87728a8a451aac48fbcce3635b203ea2a3f4f015da90a89202';'scan_fallback38.cu'='a121cf649d63b57fdb823a8fb6562abefffd9bd698dc361c09a51891c2bec582';'ada_v38_release.cuh'='7d0b954ad72b9d6495980a03381f0735de59f064e226fb80e1a08c4dd6a89cae'}
           foreach ($f in $fingerprints.Keys) {
-            if ((Get-FileHash "kernels/$f" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $fingerprints[$f]) { throw "Main3 source fingerprint mismatch $f" }
+            if ((Get-FileHash "kernels/$f" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $fingerprints[$f]) { throw "S1 source fingerprint mismatch $f" }
           }
           $PSNativeCommandUseErrorActionPreference = $false
           $opt=@('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1')
@@ -402,7 +402,7 @@ jobs:
           raw0,reg0=base[candidates[0]];raw1,reg1=new[a]
           assert sha(raw0)=="ce460ddab8195f6362866f068b73c79a18d30f4ad4ed9acae8898e331f326bd0"
           assert sha(raw1)!="3c1025499d5ae1fd3f905820050e6126cf8b433bd44c56a8a9f128bc4f368d6d"
-          assert independent.get(a)==(raw1,reg1),"Combined main kernel differs from independent SM89 build"
+          assert independent.get(a)==(raw1,reg1),"S1 main kernel differs from independent SM89 build"
           st0,st1=stats(raw0),stats(raw1)
           assert reg0==80 and 0<reg1<=80 and st0=={"all_sites":3056,"k32_sites":1808,"branches":51,"local":0,"tensor":[20,8,28]} and st1["local"]==0 and st1["tensor"]==[12,8,5],(reg0,reg1,st0,st1)
           log=P("build/audit/rtz-fallback-ptxas.txt").read_text(encoding="utf-8-sig",errors="strict")
@@ -423,7 +423,7 @@ jobs:
           $file=(Resolve-Path 'build/v91/dist/A3-RTZ/fp8-payload.dll').Path
           $bytes=[IO.File]::ReadAllBytes($file)
           $strings=[Text.Encoding]::ASCII.GetString($bytes)
-          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_C09] seq=','c091_split=1','[ADA_NEXT_ACK1]','[ADA_%s_END1]','CUDA child requires binary pipes','K2 summary format failed','incomplete K2 result frames','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-MAIN3-R2 candidate=PendingP2-W32MR-FoldZ base_709=3c1025499d5ae1fd3f905820050e6126cf8b433bd44c56a8a9f128bc4f368d6d','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
+          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_C09] seq=','c091_split=1','[ADA_NEXT_ACK1]','[ADA_%s_END1]','CUDA child requires binary pipes','K2 summary format failed','incomplete K2 result frames','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-S1-FOLD13','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
             if (!$strings.Contains($tag)) { throw "Missing RTZ route marker $tag" }
           }
           foreach ($tag in @('[ADA_V75_ABBA]','[ADA_V82_ABBA]','[ADA_V83_Q_WINDOW]','[ADA_SAMPLE_ABBA_BEGIN]','[ADA_V97_POPC_','split_upload=1')) {

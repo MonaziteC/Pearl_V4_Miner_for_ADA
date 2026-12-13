@@ -1,8 +1,6 @@
 #[cfg(test)]
 #[path="ada_v92_replay.rs"]
 mod v92_replay;
-
-pub(super) fn fold13_census_summary()->String{fold13_census::census_summary()}
 // Private pipeline verifier prototype: two official openings and all comparisons per group.
 // Never shares GPU results, Work A, hit policy, or wire state between samples or groups.
 use super::*;
@@ -13,199 +11,6 @@ use crate::v4::api::{prequant::PrequantOperand,utils::v86_rank32::{self,RankStat
 use super::v85_cache::{self,Store};
 #[cfg(test)]
 const B_SLOTS:usize=v85_cache::SMALL;
-mod fold13_census {
-    /* S1 CONTROL_ONLY: sample a real authenticated random K2 tile, with the
-     * fixed Fold13 DLL left byte-for-byte untouched. These are reconstructed
-     * queue iterations, not elapsed cycles and not measured savings. */
-    use super::{B200,H,W,K};
-    use std::sync::{Mutex,atomic::{AtomicU64,Ordering}};
-
-    const TILE_M:usize=H;
-    const TILE_N:usize=W;
-    const TILE_K:usize=K;
-    const _:()=assert!(TILE_M==16&&TILE_N==32&&TILE_K==4096);
-    const WINDOWS:usize=TILE_K/32;
-    const STRIDE:u64=32;
-    static PAIRS:AtomicU64=AtomicU64::new(0);
-    static TOTALS:Mutex<Totals>=Mutex::new(Totals{matched:0,rejected:0,counts:Counts::ZERO});
-
-    pub(super) fn choose_census()->bool{
-        // Fixed cadence across concurrent owners, independent of the tile ID
-        // and contents, after the K2 sample envelope is validated. First selected.
-        PAIRS.fetch_add(1,Ordering::Relaxed)%STRIDE==0
-    }
-
-    #[derive(Clone,Copy,Default)]
-    struct Bands{tiny:u32,low:u32,cross:u32,below14:u32}
-
-    fn bands(raw:&[u8])->Option<Vec<Bands>>{
-        let mut out=Vec::with_capacity(raw.len()/32);
-        for chunk in raw.chunks_exact(32){
-            let mut acc=Bands::default();
-            for (k,&x) in chunk.iter().enumerate(){
-                if x&127==127{return None;} // only the finite E4M3 domain
-                let exp=u32::from((x>>3)&15);
-                let m=u32::from(x&7)+if exp==0{0}else{8};
-                if m==0{continue;} // both zero signs map to empty planes
-                let v=m.trailing_zeros()+exp.max(1)-1;
-                let bit=1u32<<k;
-                if v<3{acc.tiny|=bit;}
-                if v<8{acc.low|=bit;}
-                if matches!(v,3|4|8|9){acc.cross|=bit;}
-                if v<14{acc.below14|=bit;}
-            }
-            out.push(acc);
-        }
-        Some(out)
-    }
-
-    // Positive absolute *official* prefix word, not the DLL's prefix /64.
-    // HMMA supplies at most d=9; therefore these exact exponent cuts determine
-    // every replay threshold, regardless of the current K32's raw anchor.
-    #[inline]
-    fn masks(a:Bands,b:Bands,prev:f32)->Option<[u32;2]>{
-        if !prev.is_finite(){return None;}
-        let p=prev.to_bits()&0x7fff_ffff;
-        let c12=p>=0x4900_0000; // abs(prev)>=2^19
-        let d14=p>=0x4a00_0000; // abs(prev)>=2^21
-        let e17=p>=0x4b80_0000; // abs(prev)>=2^24
-
-        // Reconstruct 709 and S1 independently at the same official prefix.
-        let mut j=a.tiny|b.tiny;
-        if c12 {j|=a.cross&b.cross;}
-        if d14 {j|=a.below14&b.below14;}
-        let before=if e17 {a.low|b.low|j} else {(a.low&b.low)|((a.low|b.low)&j)};
-
-        let (na,nb)=(a.low&!a.tiny,b.low&!b.tiny);
-        let (da,db)=(a.below14&!a.tiny,b.below14&!b.tiny);
-        let (ya,yb)=(a.tiny|a.cross,b.tiny|b.cross);
-        let tiny=(ya&!da)|(yb&!db);
-        let mut h=da&db;
-        if !d14 {h&=ya&yb;}
-        if !c12 {h=0;}
-        let m=if e17 {na|nb|h} else {(na&nb)|((na|nb)&h)};
-        if tiny!=(a.tiny|b.tiny) || (m|tiny)!=before || (!e17 && (m&tiny)!=0){
-            return None;
-        }
-        // High-band M may itself select a tiny bit. Restore every tiny bit.
-        // The sign changes the eventual bias, never the replay mask.
-        let after=(m&m.wrapping_sub(1))|tiny;
-        Some([before,after])
-    }
-
-    // 709's entry costs by (j, q=0 or 2), NOT GPU cycle estimates.
-    const ENTRY:[u64;8]=[2,5,3,5,2,5,4,4];
-    #[derive(Clone,Copy)]
-    pub(super) struct Counts{
-        rounds:[u64;2], active:[u64;2], entry:[u64;2], reduced:u64,
-    }
-    impl Counts {
-        const ZERO:Self=Self{rounds:[0;2],active:[0;2],entry:[0;2],reduced:0};
-        fn add(&mut self,o:Self){
-            for k in 0..2{
-                self.rounds[k]+=o.rounds[k];
-                self.active[k]+=o.active[k];
-                self.entry[k]+=o.entry[k];
-            }
-            self.reduced+=o.reduced;
-        }
-    }
-
-    struct Census{
-        a:Vec<Bands>,b:Vec<Bands>,counts:Counts,
-        // [K32][8-column strip j][row half 0 or 1][before/after].
-        queues:Vec<[u8;2]>,
-    }
-    impl Census{
-        fn new(a:&[u8],b:&[u8])->Option<Self>{
-            if a.len()!=TILE_M*TILE_K||b.len()!=TILE_N*TILE_K{return None;}
-            Some(Self{a:bands(a)?,b:bands(b)?,counts:Counts::ZERO,queues:vec![[0;2];WINDOWS*8]})
-        }
-        fn observe(&mut self,i:usize,j:usize,g:usize,carry:&[f32;8])->Option<()>{
-            let a=self.a[i*WINDOWS+g];
-            let mut pairs=[[0u8;2];4]; // the two adjacent columns in one lane
-            for (c,&prev) in carry.iter().enumerate(){
-                let b=self.b[(j*8+c)*WINDOWS+g];
-                let [before,after]=masks(a,b,prev)?;
-                pairs[c/2][0]+=before.count_ones() as u8;
-                pairs[c/2][1]+=after.count_ones() as u8;
-            }
-            let peak=&mut self.queues[g*8+j*2+i/8];
-            for p in pairs{
-                peak[0]=peak[0].max(p[0]);peak[1]=peak[1].max(p[1]);
-            }
-            Some(())
-        }
-        fn finish(mut self)->Counts{
-            for (i,peaks) in self.queues.into_iter().enumerate(){
-                for k in 0..2{
-                    self.counts.rounds[k]+=u64::from(peaks[k]);
-                    if peaks[k]!=0{
-                        self.counts.active[k]+=1;
-                        self.counts.entry[k]+=ENTRY[i%8];
-                    }
-                }
-                if peaks[1]<peaks[0]{self.counts.reduced+=1;}
-            }
-            self.counts
-        }
-    }
-
-    #[derive(Clone,Copy)]
-    pub(super) enum CensusResult{Matched(Counts),Rejected}
-    pub(super) fn census(a:&[u8],b:&[u8],canonical:&[f32])->CensusResult{
-        let Some(mut probe)=Census::new(a,b)else{return CensusResult::Rejected;};
-        // The pinned official routine calls the same B200 width-26 kernel
-        // as matmul_fp8, only preserving every FP32 K32 prefix. This is an
-        // independent side pass; nothing here supplies a proof or a ticket.
-        let Ok(partials)=(B200{}).matmul_fp8_partials(a,b,TILE_M,TILE_N,TILE_K)
-            else{return CensusResult::Rejected;};
-        if partials.len()!=TILE_M*TILE_N || canonical.len()!=partials.len() ||
-            !partials.iter().zip(canonical).all(|(p,&want)|{
-                if p.len()!=WINDOWS{return false;}
-                let last=p[WINDOWS-1];
-                // Official final singleton normalizes either sign of zero.
-                let last=if last==0.0 {0.0}else{last};
-                last.to_bits()==want.to_bits()
-            }){
-            return CensusResult::Rejected;
-        }
-        for i in 0..TILE_M{
-            for j in 0..TILE_N/8{
-                for g in 0..WINDOWS{
-                    let carry=std::array::from_fn(|c|if g==0{0.0}else{
-                        partials[i*TILE_N+j*8+c][g-1]
-                    });
-                    if probe.observe(i,j,g,&carry).is_none(){return CensusResult::Rejected;}
-                }
-            }
-        }
-        CensusResult::Matched(probe.finish())
-    }
-
-    struct Totals{matched:u64,rejected:u64,counts:Counts}
-    pub(super) fn commit_census(o:CensusResult){
-        let mut t=TOTALS.lock().unwrap_or_else(|e|e.into_inner());
-        match o{
-            CensusResult::Matched(c)=>{t.matched+=1;t.counts.add(c);}
-            CensusResult::Rejected=>t.rejected+=1,
-        }
-    }
-
-    pub(crate) fn census_summary()->String{
-        let t=TOTALS.lock().unwrap_or_else(|e|e.into_inner());
-        let windows=t.matched*WINDOWS as u64;
-        let c=t.counts;
-        format!(concat!(
-            "[ADA_A1_S1_CENSUS] scope=official_random_tile_live_K2 sampling=1/32_pair_entry ",
-            "pair_entries={} tiles={} shadow_rejected={} tile_k32={} warp_queues={} ",
-            "rounds_709={} rounds_s1={} active_709={} active_s1={} ",
-            "entry_709={} entry_s1={} reduced_queues={} applied=0 timing=none"),
-            PAIRS.load(Ordering::Relaxed),t.matched,t.rejected,windows,windows*8,
-            c.rounds[0],c.rounds[1],c.active[0],c.active[1],c.entry[0],c.entry[1],c.reduced)
-    }
-}
-
 type Seed=[u8;32];
 
 #[derive(Default,Debug,Copy,Clone)]
@@ -344,7 +149,6 @@ const STRIP:usize=(H+W)*K;
 // The numerical branch never publishes the B candidate it computes.
 struct ExpectedSample {
     id:usize,seed_b:Seed,a:Vec<u8>,b:Arc<BStrip>,ticket:[u8;32],timing:SampleTimes,
-    census:Option<fold13_census::CensusResult>,
 }
 impl ExpectedSample {
     fn compare(&self,record:&[u8],strips:&[u8])->Result<()>{
@@ -437,16 +241,13 @@ impl Work{
         if let PairInput::Direct(records,strips)=&source{
             ensure!(records.len()==72&&strips.len()==2*STRIP,"invalid parent sample widths");
         }
-        // J1 also uses Direct; only a bound K2 Work has an immutable K2 request.
-        let census=!cfg!(test)&&self.k2.is_some()&&matches!(&source,PairInput::Direct(..))
-            &&fold13_census::choose_census();
         let base=Instant::now();
         let ts=||base.elapsed().as_micros();
         let check=|i:usize,helper:Option<mpsc::SyncSender<AHandle>>|->Result<_>{
             let enter=ts();
             let cpu=v87_cpu::Sample::start(measure);
             let (mut x,rank)=crate::v4::api::utils::v86_rank32::scoped(V86Mode::Fast,||
-                self.derive_v84(self.ids[i],memo,measure,helper,census&&i==1))?;
+                self.derive_v84(self.ids[i],memo,measure,helper))?;
             let s=&mut x.timing;
             // A split emits distinct per-thread Fast receipts. Require
             // exactly one native call in each; never infer a missing call.
@@ -498,9 +299,7 @@ impl Work{
             samples[i].whole_us+=samples[i].compare_us;
         }
         gate(&samples)?;
-        let census=b.census;
         a.publish(memo)?;b.publish(memo)?;
-        if let Some(c)=census{fold13_census::commit_census(c);}
         p.compare_pair_us=ts()-compare;
         Ok((samples,[ca,cb],p))
     }
@@ -508,7 +307,7 @@ impl Work{
         let whole=Instant::now();
         ensure!(record.len()==36 && strips.len()==(H+W)*K
             && record[..4]==(id as u32).to_le_bytes(),"GPU sample id changed");
-        let x=self.derive_v84(id,memo,measure,None,false)?;
+        let x=self.derive_v84(id,memo,measure,None)?;
         let mut p=x.timing;
         let start=Instant::now();
         x.compare(record,strips)?;
@@ -517,8 +316,7 @@ impl Work{
         p.whole_us=whole.elapsed().as_micros();
         Ok(p)
     }
-    fn derive_v84(&self,id:usize,memo:&SampleMemo,measure:bool,helper:Option<mpsc::SyncSender<AHandle>>,
-        census:bool)->Result<ExpectedSample>{
+    fn derive_v84(&self,id:usize,memo:&SampleMemo,measure:bool,helper:Option<mpsc::SyncSender<AHandle>>)->Result<ExpectedSample>{
         let whole=Instant::now();
         let mut p=SampleTimes::default();
         let start=Instant::now();
@@ -634,11 +432,10 @@ impl Work{
         let dig=compute_jackpot_ticket(&seeds.a,&msg).jackpot;
         p.fold_ticket_us=start.elapsed().as_micros();
         p.phase_cpu[4]=phase.stop().map(|p|p.us());
-        let census=census.then(||fold13_census::census(&a,b,&v));
         let b=remembered.or(insert).context("missing derived B")?;
         ensure!(b.first==first,"inconsistent derived B column");
         p.whole_us=whole.elapsed().as_micros();
-        Ok(ExpectedSample{id,seed_b:seeds.b,a,b,ticket:dig,timing:p,census})
+        Ok(ExpectedSample{id,seed_b:seeds.b,a,b,ticket:dig,timing:p})
     }
 }
 

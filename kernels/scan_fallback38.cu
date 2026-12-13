@@ -52,16 +52,18 @@ template<int rows,bool Band> __global__ void __maxnreg__(36) tri_pack(const uint
 #pragma unroll
         for(int p=0;p<3;++p) vals[p]|=uint32_t(uint8_t(d[p]))<<(8*i);
     }
-    // W32M: V, U, W, tags K0 and tags K1 are five 2048-byte planes
-    // in the same even/odd row order. Each 8-lane group spans one
-    // aligned 32-byte sector per plane; the mask order is unchanged.
+    // Block-resident format, 11264 bytes per side per K32. The first
+    // 4096 bytes are 64 complete V/U records, then 2048 bytes of W,
+    // 4096 bytes of original BF16/replay tags and 1024 bytes of masks.
+    // V/U and tags use the same four 16-row slabs; W uses two 32-row
+    // slabs so every producer still stores an entire 32-byte sector.
+    const unsigned start=4*part;
+    const unsigned tr=(local>>2)|((local&3u)<<4);
     const unsigned wr=(local>>1)|((local&1u)<<5);
-    const unsigned start=32u*wr+4u*part;
-    *reinterpret_cast<uint32_t*>(line+start)=vals[0];
-    *reinterpret_cast<uint32_t*>(line+2048u+start)=vals[1];
-    *reinterpret_cast<uint32_t*>(line+4096u+start)=vals[2];
-    const unsigned tag_offset=32u*wr+2048u*(part>>2)+8u*(part&3u);
-    *reinterpret_cast<uint64_t*>(line+tags+tag_offset)=t;
+    *reinterpret_cast<uint32_t*>(line+64*tr+start)=vals[0];
+    *reinterpret_cast<uint32_t*>(line+64*tr+32+start)=vals[1];
+    *reinterpret_cast<uint32_t*>(line+4096+32*wr+start)=vals[2];
+    *reinterpret_cast<uint64_t*>(line+tags+64*tr+2*start)=t;
     const uint32_t v=v74::packed_valuation(word);
     uint32_t planes[4];
 #pragma unroll
@@ -72,15 +74,22 @@ template<int rows,bool Band> __global__ void __maxnreg__(36) tri_pack(const uint
         bits|=__shfl_xor_sync(0xffffffffu,bits,1,8);
         planes[p]=bits;
     }
+    // S1 sign plane: same 8-lane K32 order as the valuation planes.
+    // All lanes participate, including before the part==0 writer.
+    uint32_t signs=v74::local_plane(word,7u,part);
+    signs|=__shfl_xor_sync(0xffffffffu,signs,4,8);
+    signs|=__shfl_xor_sync(0xffffffffu,signs,2,8);
+    signs|=__shfl_xor_sync(0xffffffffu,signs,1,8);
     if(!part){
         if constexpr(Band){
             const uint32_t a=planes[0],b=planes[1],c=planes[2],d=planes[3];
-            const uint32_t nz=a|b|c|d;
-            // v74 stores min(ctz(X)+1,15) with 0 for zero.
-            planes[0]=nz&~(c|d);
-            planes[1]=nz&(~d|~(a|b|c)); // 1..8
-            planes[2]=(c^d)&((c|a)^b); // 4..5 or 9..10
-            planes[3]=nz&~(d&c&b&a); // 1..14
+            // v74 stores min(ctz(X)+1,15) with 0 for either zero.
+            const uint32_t tiny=(a|b)&~(c|d); // codes 1..3
+            const uint32_t cross=(c^d)&((c|a)^b); // 4,5,9,10
+            planes[0]=(c&~d)|(d&~(a|b|c)); // N: 4..8
+            planes[1]=(c|d)&~(a&b&c&d);    // D': 4..14
+            planes[2]=tiny|cross;           // Y
+            planes[3]=signs;                // S, irrelevant at either zero
         }
 #pragma unroll
         for(unsigned p=0;p<4;++p)*reinterpret_cast<uint32_t*>(line+vmeta+16*local+4*p)=planes[p];

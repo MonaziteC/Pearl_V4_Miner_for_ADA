@@ -325,46 +325,48 @@ __device__ __forceinline__ void a2_tri_pending_pair(
     // Their absolute codes are zero or 0x3380..0x4b7f, finite normals
     // interpreted as f16. No FP32->FP16 conversion, no prefix rounding.
     //
-    // T = nonzero v<3, L = v<8, C = v in {3,4,8,9}, D = v<14.
-    // Seed T_A|T_B into the third majority input: each T implies its L.
-    // Selecting C_A&C_B before D_A&D_B is harmless since C is inside D.
-    // For d>=17 use OR, which also retains every T. The two resulting
-    // masks are identical to the unmerged scalar classifier at every bit.
+    // S1 planes: N (v=3..7), D' (3..13), Y (T or C), sign.
+    // For each column h = D'A & D'B; narrow to CxC below 14,
+    // then clear below 12. At d>=17 OR must keep h, even when
+    // neither N is set. Return M before peeling and restoring T.
     asm(
         "{\n\t"
         ".reg .b32 mag, cut, m0, m1;\n\t"
         ".reg .pred c0,c1,d0,d1,e0,e1;\n\t"
         "abs.f16x2 mag,%2;\n\t"
+        "mov.b32 cut,0x47004700; setp.ge.f16x2 d0|d1,mag,cut;\n\t"
+        "and.b32 m0,%4,%7;\n\t"
+        "and.b32 m1,%4,%10;\n\t"
+        "@!d0 lop3.b32 m0,%5,%8,m0,0x80;\n\t"
+        "@!d1 lop3.b32 m1,%5,%11,m1,0x80;\n\t"
         "mov.b32 cut,0x46004600; setp.ge.f16x2 c0|c1,mag,cut;\n\t"
-        "or.b32 m0,%3,%7;\n\t"
-        "or.b32 m1,%3,%11;\n\t"
-        "@!c0 bra N0C;\n\t"
-        "lop3.b32 m0,%5,%9,m0,0xea;\n\t"
-        "N0C: @!c1 bra N1C;\n\t"
-        "lop3.b32 m1,%5,%13,m1,0xea;\n\t"
-        "N1C: mov.b32 cut,0x47004700; setp.ge.f16x2 d0|d1,mag,cut;\n\t"
-        "@!d0 bra N0D;\n\t"
-        "lop3.b32 m0,%6,%10,m0,0xea;\n\t"
-        "N0D: @!d1 bra N1D;\n\t"
-        "lop3.b32 m1,%6,%14,m1,0xea;\n\t"
-        "N1D: mov.b32 cut,0x48804880; setp.ge.f16x2 e0|e1,mag,cut;\n\t"
-        "@e0 bra H0;\n\t"
-        "lop3.b32 m0,%4,%8,m0,0xe8;\n\t"
-        "bra N0;\n\t"
-        "H0: lop3.b32 m0,%4,%8,m0,0xfe;\n\t"
-        "N0: @e1 bra H1;\n\t"
-        "lop3.b32 m1,%4,%12,m1,0xe8;\n\t"
-        "bra N1;\n\t"
-        "H1: lop3.b32 m1,%4,%12,m1,0xfe;\n\t"
-        "N1: \n\t"
+        "@!c0 mov.b32 m0,0;\n\t"
+        "@!c1 mov.b32 m1,0;\n\t"
+        "mov.b32 cut,0x48804880; setp.ge.f16x2 e0|e1,mag,cut;\n\t"
+        "@!e0 lop3.b32 m0,%3,%6,m0,0xe8;\n\t"
+        "@e0 lop3.b32 m0,%3,%6,m0,0xfe;\n\t"
+        "@!e1 lop3.b32 m1,%3,%9,m1,0xe8;\n\t"
+        "@e1 lop3.b32 m1,%3,%9,m1,0xfe;\n\t"
         "mov.b32 %0,m0;\n\t"
         "mov.b32 %1,m1;\n\t"
         "}"
         : "=r"(mask0),"=r"(mask1)
         : "r"(pair),
-          "r"(a.b[0]),"r"(a.b[1]),"r"(a.b[2]),"r"(a.b[3]),
-          "r"(b0.b[0]),"r"(b0.b[1]),"r"(b0.b[2]),"r"(b0.b[3]),
-          "r"(b1.b[0]),"r"(b1.b[1]),"r"(b1.b[2]),"r"(b1.b[3]));
+          "r"(a.b[0]),"r"(a.b[1]),"r"(a.b[2]),
+          "r"(b0.b[0]),"r"(b0.b[1]),"r"(b0.b[2]),
+          "r"(b1.b[0]),"r"(b1.b[1]),"r"(b1.b[2]));
+}
+
+__device__ __forceinline__ uint32_t a2_s1_peel(uint32_t m,uint32_t tiny,
+    uint32_t sa,uint32_t sb,uint32_t clip,int32_t& low) {
+    // Unsigned wrap also covers M=0 and bit 31. All tiny bits are
+    // restored, even if the picked bit was a tiny x N at d>=17.
+    const uint32_t t=m-1u,w=m&~t;
+    // A negative omitted product is short by its discarded residue.
+    // Bias before the original integer replay, not after FP32 conversion.
+    // |low| <= 64*32*120^2 + 32*(60*229376) + (2^22-1) < 2^29.
+    if(((sa^sb)&w)!=0u) low+=int32_t(clip);
+    return (m&t)|tiny;
 }
 #endif
 #ifdef __CUDA_ARCH__
@@ -378,12 +380,14 @@ __device__ __forceinline__ uint32_t a2_tri_end(int32_t low,int32_t high,int h,ui
     const int32_t j=tail?pre:__float2int_rz(__uint_as_float(prev-(uint32_t(h)<<23)));
     const int32_t mul=int32_t(rc);
     const long long q=3932160ll*high+256ll*low+(long long)j*mul;
-    // |q| <= 256 * 4096 * 229376^2 < 2^56. The low eight bits
-    // are zero. u=floor(q/2^32) and unsigned v=q mod 2^32 both
-    // fit exactly in FP32. One FFMA.RZ computes q/2^32 directly,
-    // giving the next official FP32 prefix divided by 64.
+    // At this K32 the complete integer Q is a multiple of rc.
+    // Here q-Q is 256*r or 256*(clip-r), with 0<=r<=clip, or
+    // zero / 256*clip if no term was removed. Thus Q<=q<Q+rc
+    // and |q| <= 256*4096*229376^2 + 2^30 < 2^56. rc divides
+    // 2^32, so even for negative Q the high word cannot change.
+    // Restore Q before both exact I2Fs and the original FFMA.RZ.
     const int32_t u=int32_t(q>>32);
-    const uint32_t v=uint32_t(q);
+    const uint32_t v=uint32_t(q)&(0u-rc);
     return __float_as_uint(__fmaf_rz(__uint2float_rn(v),0x1p-32f,__int2float_rn(u)));
 
 }
@@ -435,35 +439,36 @@ __device__ __forceinline__ void a2_tri(bool raw,bool tail,uint32_t da,uint32_t d
         asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre0) : "f"(__uint_as_float(p0-(uint32_t(h0)<<23))));
         asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre1) : "f"(__uint_as_float(p1-(uint32_t(h1)<<23))));
     }
+    // T = Y & ~D'. Non-tiny bits already contain the full product
+    // in the three projections. Peel one per column where possible;
+    // the original replay still handles all remaining bits, including T.
+    const uint32_t ta=ap.b[2]&~ap.b[1];
+    const uint32_t clip0=(rc0>>8)-1u,clip1=(rc1>>8)-1u;
+    m0=a2_s1_peel(m0,ta|(bp0.b[2]&~bp0.b[1]),ap.b[3],bp0.b[3],clip0,lo0);
+    m1=a2_s1_peel(m1,ta|(bp1.b[2]&~bp1.b[1]),ap.b[3],bp1.b[3],clip1,lo1);
     // Each tag uses 512 + 1024*s plus a payload <=252. Two payloads
     // add without a carry. For zero tags m' is zero; the PTX shift is
     // defined even when the unsigned exponent subtraction wraps.
     // Tiny operands have zero projection, so add the exact clipped product;
     // all other operands only need the (negative) discarded residue.
-    // P2 keeps 709's mutable masks, larger-column choice and BMSK clear.
-    // A duplicate is present iff both masks have a bit above clear.
-    // The other column will then have the same unique highest bit next.
-    // Reuse that A tag only; all ones is outside zero-extended u16.
-    uint32_t cache=0xffffffffu;
+    // The most significant bit of m0|m1 occurs in max(m0,m1).
+    // Each column still clears its own top set bit in descending order.
     while(m0|m1){
         asm volatile(
           "{\n\t"
-          ".reg .pred choose,ready,debt,neg,tiny;\n\t"
-          ".reg .u32 clip,idx,aptr,bptr,at,bt,sh,z,clear,aa,bb,p;\n\t"
+          ".reg .pred choose,neg,tiny;\n\t"
+          ".reg .u32 clip,idx,aptr,bptr,at,bt,sh,z,clear,tmp,aa,bb,p,q,sgn,rr;\n\t"
           "setp.gt.u32 choose,%1,%0;\n\t"
-          "selp.b32 clip,%8,%7,choose;\n\t"
-          "bfind.u32 idx,%9;\n\t"
+          "selp.b32 clip,%7,%6,choose;\n\t"
+          "bfind.u32 idx,%8;\n\t"
           "bmsk.clamp.b32 clear,0,idx;\n\t"
-          "mad.lo.u32 aptr,idx,2,%5;\n\t"
-          "mad.lo.u32 bptr,idx,2,%6;\n\t"
+          "mad.lo.u32 aptr,idx,2,%4;\n\t"
+          "mad.lo.u32 bptr,idx,2,%5;\n\t"
           "@choose add.u32 bptr,bptr,1040;\n\t"
-          "mov.b32 at,%4; setp.eq.u32 ready,at,0xffffffff;\n\t"
-          "add.u32 aptr,aptr,%10; @ready ld.shared.u16 at,[aptr];\n\t"
-          "add.u32 bptr,bptr,%11; ld.shared.u16 bt,[bptr];\n\t"
-          "setp.eq.s32 debt,0,0; lop3.and.b32 _|debt,%0,%1,clear,0x40,debt;\n\t"
+          "add.u32 aptr,aptr,%9;ld.shared.u16 at,[aptr];\n\t"
+          "add.u32 bptr,bptr,%10;ld.shared.u16 bt,[bptr];\n\t"
           "@choose and.b32 %1,%1,clear;\n\t"
           "@!choose and.b32 %0,%0,clear;\n\t"
-          "selp.b32 %4,at,0xffffffff,debt;\n\t"
 
           "add.u32 sh,at,bt;\n\t"
           "add.u32 sh,sh,-1024;\n\t"
@@ -480,8 +485,8 @@ __device__ __forceinline__ void a2_tri(bool raw,bool tail,uint32_t da,uint32_t d
           "@choose add.u32 %3,%3,z;\n\t"
           "@!choose add.u32 %2,%2,z;\n\t"
           "}"
-          : "+r"(m0),"+r"(m1),"+r"(lo0),"+r"(lo1),"+r"(cache)
-          : "r"(da),"r"(db),"r"((rc0>>8)-1u),"r"((rc1>>8)-1u),"r"(m0|m1),"r"(oa),"r"(ob)
+          : "+r"(m0),"+r"(m1),"+r"(lo0),"+r"(lo1)
+          : "r"(da),"r"(db),"r"(clip0),"r"(clip1),"r"(m0|m1),"r"(oa),"r"(ob)
           : "memory");
     }
     p0=a2_tri_end(lo0,hi0,h0,p0,rc0,pre0,tail);
