@@ -59,9 +59,9 @@ jobs:
       - name: Compile the fixed Host with compact logs and default K2
         run: |
           $ErrorActionPreference='Stop'
-          if ((git hash-object -- frozen-host/experiments/v4bridge/ada_online_support.rs) -ne '5b3bc4906727e4803a36d80aa581635cde02ece5') { throw 'CPU20 source fingerprint mismatch: experiments/v4bridge/ada_online_support.rs' }
+          if ((git hash-object -- frozen-host/experiments/v4bridge/ada_online_support.rs) -ne '0f5d5ed47333f2254c4b5fda97b00a6f22baea14') { throw 'CPU20 source fingerprint mismatch: experiments/v4bridge/ada_online_support.rs' }
           if ((git hash-object -- frozen-host/experiments/v4bridge/ada_online_cli.rs) -ne 'f7a28d9d658c6fc2eac607060e02a501ea773735') { throw 'CPU20 source fingerprint mismatch: experiments/v4bridge/ada_online_cli.rs' }
-          if ((git hash-object -- frozen-host/experiments/v4bridge/ada_v84_verify.rs) -ne 'f81dc7279b7a7ef7dd74100c6132530a8b523e32') { throw 'CPU20 source fingerprint mismatch: experiments/v4bridge/ada_v84_verify.rs' }
+          if ((git hash-object -- frozen-host/experiments/v4bridge/ada_v84_verify.rs) -ne 'f96c1ed1f3dc00b9560a0ba4caaf2161bebbb773') { throw 'CPU20 source fingerprint mismatch: experiments/v4bridge/ada_v84_verify.rs' }
           if ((git hash-object -- frozen-host/experiments/v4bridge/ada_pair8.rs) -ne '8a2d70191947f83360249978053e61646a4f0564') { throw 'CPU20 source fingerprint mismatch: experiments/v4bridge/ada_pair8.rs' }
           if ((git hash-object -- frozen-host/experiments/v4bridge/prepare_ada_online.py) -ne '9ead3b5bf6d492a331f248d47a73acba445ec6ef') { throw 'CPU20 source fingerprint mismatch: experiments/v4bridge/prepare_ada_online.py' }
           python frozen-host/experiments/v4bridge/prepare_ada_online.py official-v4
