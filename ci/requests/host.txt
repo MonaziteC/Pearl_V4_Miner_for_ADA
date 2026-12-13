@@ -1,1 +1,1 @@
-One authorized Windows miner executable build: combine Pair8 exact K2 CPU verification and Raw4 storage reuse. Preserve default CLI and full gates; no payload build or runtime benchmarking.
+Authorized host-only Windows EXE build: APool2 bounds hot A preparation and O3 isolates the existing three independent openings. Preserve Pair8/Raw4 and the default protocol; no runtime test or payload build.
