@@ -1,1 +1,1 @@
-QEarly F paired reconstruction 01
+EcoSplit/Q64 approved Windows pair: compile host and payload from this exact tree, preserve all source/ABI/SM89 hash checks. No offline mining.
