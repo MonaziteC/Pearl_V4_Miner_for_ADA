@@ -446,20 +446,7 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                 auto project = [&](auto plane, int (&d)[4]){
                     constexpr int p=decltype(plane)::value;
                     if(j==0) aq[p]=v70_a_matrix<p==2?0:32*p>(p==2?aw:av);
-                    unsigned baddr=(p==2?bw:bv+32*p)+128*j;
-                    if constexpr(p==2){
-                        if(j==1){
-                            // J1.W only: S1's restored prefix/64 is zero or
-                            // has magnitude >= 2^-24. The unsigned OR is 0
-                            // or >=32, so either clamped endpoint gives qb.
-                            uint32_t gated;
-                            asm volatile("{ .reg .u32 s; or.b32 s,%2,%3; "
-                                         "shf.r.clamp.b32 %0,%1,%1,s; }"
-                                : "=r"(gated) : "r"(qb),"r"(prev[0][0]),"r"(prev[0][1]));
-                            baddr=v75_shared(enc)+12608u+gated;
-                        }
-                    }
-                    const BFrag f=v73_bsingle(baddr);
+                    const BFrag f=v73_bsingle((p==2?bw:bv+32*p)+128*j);
                     adj_mma8(aq[p],f,d);
                 };
                 auto anchor = [&](auto level){
@@ -485,7 +472,7 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                     const bool use_xh=(j==3||q==2);
                     uint32_t x0=use_xh?__float_as_uint(anchors[q]):(__float_as_uint(anchors[q])>>3)|(1u<<30);
                     uint32_t x1=use_xh?__float_as_uint(anchors[q+1]):(__float_as_uint(anchors[q+1])>>3)|(1u<<30);
-                    a2_tri(use_xh,j==3&&q==2,da0,db0,q*64u,j*128u,
+                    a2_tri(use_xh,j==0&&q==2,da0,db0,q*64u,j*128u,
                            a2p(da0+q*64u+delta),bp0,bp1,x0,x1,
                            prev[j][q],prev[j][q+1],64*vv[q],mm[q],64*vv[q+1],mm[q+1]);
                 }

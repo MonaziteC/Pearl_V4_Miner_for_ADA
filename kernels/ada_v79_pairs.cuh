@@ -400,7 +400,7 @@ __device__ __forceinline__ uint32_t a2_tri_end(int32_t low,int32_t high,int32_t 
 }
 #endif
 #ifdef __CUDACC__
-__device__ __forceinline__ void a2_tri(bool raw,bool /*tail*/,uint32_t da,uint32_t db,uint32_t oa,uint32_t ob,
+__device__ __forceinline__ void a2_tri(bool raw,bool early_hi,uint32_t da,uint32_t db,uint32_t oa,uint32_t ob,
     const ExpPlanes& ap,const ExpPlanes& bp0,const ExpPlanes& bp1,
     uint32_t x0,uint32_t x1,uint32_t& p0,uint32_t& p1,
     int32_t lo0,int32_t hi0,int32_t lo1,int32_t hi1) {
@@ -426,8 +426,19 @@ __device__ __forceinline__ void a2_tri(bool raw,bool /*tail*/,uint32_t da,uint32
         const uint32_t cut=(tops>>3)+0x40004000u;
         asm("{.reg .b32 mag; abs.f16x2 mag,%1; max.f16x2 %0,mag,%2;}"
             :"=r"(mx):"r"(pair),"r"(cut));
-        e0=mx>>7;
-        e1=mx>>23;
+        if(early_hi){
+            // ZH, j=0 q=2 only: finish both H4 high words before replay.
+            // SHF.R inserts hi0/hi1 from bit 25/9 respectively. BMSK.WRAP
+            // reads only bits 0..4; (e-152u)<<23 uses only bits 0..8.
+            // The upper source never participates in a comparison or address.
+            asm volatile("shf.r.clamp.b32 %0,%1,%2,7;"
+                : "=r"(e0) : "r"(mx),"r"(uint32_t(hi0)));
+            asm volatile("shf.r.clamp.b32 %0,%1,%2,23;"
+                : "=r"(e1) : "r"(mx),"r"(uint32_t(hi1)));
+        } else {
+            e0=mx>>7;
+            e1=mx>>23;
+        }
     } else {
         e0=__float_as_uint(fmaxf(fabsf(__uint_as_float(p0)),__uint_as_float(x0)))>>23;
         e1=__float_as_uint(fmaxf(fabsf(__uint_as_float(p1)),__uint_as_float(x1)))>>23;
