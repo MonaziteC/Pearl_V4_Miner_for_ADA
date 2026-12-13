@@ -1,1 +1,1 @@
-S1-H4-B5-ZH-NR: isolate NR on the original ZH anchor; no XH8 or TN. Keep exact resource, replay, and fixed-path gates.
+S1-H4-B5-ZH-NRXH5: NR plus XH on original five packed pairs, keep the original three scalar pairs, no TN. Require improvement over NR alone.
