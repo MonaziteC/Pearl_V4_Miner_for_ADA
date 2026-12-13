@@ -1,1 +1,1 @@
-Build the approved D2R j2-only on the NR+TN 4x2 baseline. Windows payload and SM89 assembly audit; no runtime test.
+Build the approved D2RM j2 folded bias on the NR+TN 4x2 baseline. Windows SM89 audit; no runtime test.
