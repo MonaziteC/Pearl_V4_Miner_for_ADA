@@ -1,1 +1,1 @@
-Build the approved J12VU4 fused projection loads on J3K4. Windows SM89 audit; no runtime test.
+Build NQBlock DLL-only on NR+TN. Block on existing hot-path transfer gates; preserve exact GPU kernel machine code. No EXE or runtime test.
