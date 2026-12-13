@@ -1,1 +1,1 @@
-S1-H4-B5: build standalone classifier revision with original gates plus positive fixed-path SASS reduction. Do not ship otherwise.
+S1-H4-B5-B1: build audited reuse of one B base; original zeros plus fixed work <= B5.
