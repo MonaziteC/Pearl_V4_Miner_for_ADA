@@ -1,1 +1,1 @@
-S1-H4-B5-ZH-NRXH5: NR plus XH on original five packed pairs, keep the original three scalar pairs, no TN. Require improvement over NR alone.
+S1-H4-B5-ZH-NRTN: compile reviewed NR + TN only, no XH. Preserve the original ZH anchor, replay and resource gates; require at least eight fixed-plus-entry slots vs NR.
