@@ -469,10 +469,10 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                 const auto bp1=a2p(db0+j*128u+1040u+delta);
 #pragma unroll
                 for(int q=0;q<4;q+=2){
-                    const bool use_xh=(j==3||q==2);
-                    uint32_t x0=use_xh?__float_as_uint(anchors[q]):(__float_as_uint(anchors[q])>>3)|(1u<<30);
-                    uint32_t x1=use_xh?__float_as_uint(anchors[q+1]):(__float_as_uint(anchors[q+1])>>3)|(1u<<30);
-                    a2_tri(use_xh,j==0&&q==2,da0,db0,q*64u,j*128u,
+                    // XH8: all eight pairs use the same packed anchor path.
+                    uint32_t x0=__float_as_uint(anchors[q]);
+                    uint32_t x1=__float_as_uint(anchors[q+1]);
+                    a2_tri(true,j==0&&q==2,da0,db0,q*64u,j*128u,
                            a2p(da0+q*64u+delta),bp0,bp1,x0,x1,
                            prev[j][q],prev[j][q+1],64*vv[q],mm[q],64*vv[q+1],mm[q+1]);
                 }
