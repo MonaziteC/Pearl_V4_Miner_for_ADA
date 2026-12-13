@@ -355,6 +355,7 @@ __global__ __launch_bounds__(384,2) void ada_scan32_c3p(
         copy_b<2>(np,b,cb,s);
         commit();
         AFrag aq[5];
+        unsigned a_tag=0;
 #pragma unroll
         for(int j=0;j<4;++j){
             if(j==1){
@@ -379,10 +380,15 @@ __global__ __launch_bounds__(384,2) void ada_scan32_c3p(
             auto project=[&](auto plane,int (&d)[4]){
                 constexpr unsigned z=decltype(plane)::value;
                 if(j==0){
-                    const unsigned v=(mat>>18)&0xff0u;
-                    const unsigned base=bank+((s&1)?Z1:Z0);
-                    const unsigned rel=z==2?(v&2047u):v^(32u*z);
-                    aq[z]=v70_a_matrix<z==2?4096:0>(base+rel);
+                    // R3: Zi and bank are 64B aligned. V duplicates bit 5
+                    // in bit 11; remove it from this window's V address.
+                    const unsigned va=bank+((s&1)?Z1:Z0)+((mat>>18)&0xff0u);
+                    if constexpr(z==2){
+                        unsigned wa;
+                        asm volatile("{ .reg .b32 d; and.b32 d,%1,32; mad.lo.s32 %0,d,-64,%1; }"
+                            : "=r"(wa) : "r"(va));
+                        aq[z]=v70_a_matrix<4096>(wa);
+                    }else aq[z]=v70_a_matrix<0>(va^(32u*z));
                 }
                 const BFrag f=v73_bsingle(y+1920+768*z+((mat>>12)&0x3f0u));
                 adj_mma8(aq[z],f,d);
@@ -403,14 +409,20 @@ __global__ __launch_bounds__(384,2) void ada_scan32_c3p(
                 asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
             const auto bp0=c3p831::mask(y+((rp>>3)&0x7f0u));
             const auto bp1=c3p831::mask(y+16*(rp&127u));
-            const unsigned ra=(rp>>17)&0x1ff0u,rb=(rp>>10)&0x7f0u;
+            const unsigned mp=p+((rp>>17)&0x3f0u),rb=(rp>>10)&0x7f0u;
+            if(j==0){
+                // Pi is 64B aligned. Recreate the tag's 1024*(row&3)
+                // from the current mask-row address once per K32.
+                asm volatile("{ .reg .b32 d; and.b32 d,%1,48; mad.lo.s32 %0,d,64,%1; }"
+                    : "=r"(a_tag) : "r"(mp));
+            }
 #pragma unroll
             for(int q=0;q<4;q+=2){
                 const bool use_xh=(j==3||q==2);
                 uint32_t x0=use_xh?__float_as_uint(anchors[q]):(__float_as_uint(anchors[q])>>3)|(1u<<30);
                 uint32_t x1=use_xh?__float_as_uint(anchors[q+1]):(__float_as_uint(anchors[q+1])>>3)|(1u<<30);
-                a2_c3p_pair(use_xh,j==0&&q==2,p+ra,y+rb,q*64u,0u,
-                    c3p831::mask(p+4160+(ra&1023u)+q*64u),bp0,bp1,x0,x1,
+                a2_c3p_pair(use_xh,j==0&&q==2,a_tag,y+rb,q*64u,0u,
+                    c3p831::mask(mp+4160+q*64u),bp0,bp1,x0,x1,
                     prev[j][q],prev[j][q+1],64*vv[q],mm[q],64*vv[q+1],mm[q+1]);
             }
         }

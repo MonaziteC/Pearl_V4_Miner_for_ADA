@@ -307,7 +307,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
     ck(cudaMemsetAsync(z.hits.p,0xff,size_t(tiles)*4));
     if(run(fn831,nullptr)!=expected)
         throw std::runtime_error("C3P831 mismatch with digest output disabled");
-    std::printf("[ADA_C3P831_ADMISSION] revision=R2 threads=384 grid=2675 all_tiles=32000 reference_319=1 reference_63=1 untimed=1 credit=0 PASS\n");
+    std::printf("[ADA_C3P831_ADMISSION] revision=R3 threads=384 grid=2675 all_tiles=32000 reference_319=1 reference_63=1 untimed=1 credit=0 PASS\n");
 #endif
     std::ofstream out(results+"/gpu-"+std::to_string(dev)+".bin",std::ios::binary);
     auto put=[&](uint32_t x){char q[4];for(int j=0;j<4;++j)q[j]=char(x>>(8*j));out.write(q,4);};
