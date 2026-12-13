@@ -469,7 +469,16 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                 }else{
                     anchor(V70Plane<0>{});anchor(V70Plane<1>{});
                 }
-                project(V70Plane<0>{},vv);project(V70Plane<1>{},uu);
+                if(j==1||j==2){
+                    BFrag bV,bU;
+                    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
+                        : "=r"(bV.v[0]),"=r"(bV.v[1]),"=r"(bU.v[0]),"=r"(bU.v[1])
+                        : "r"(bv+128u*j) : "memory");
+                    adj_mma8(aq[0],bV,vv);
+                    adj_mma8(aq[1],bU,uu);
+                }else{
+                    project(V70Plane<0>{},vv);project(V70Plane<1>{},uu);
+                }
                 for (int i=0;i<4;i++)mm[i]=vv[i];
                 project(V70Plane<2>{},mm);
                 // H4: finish both pairs' high words before the first replay.

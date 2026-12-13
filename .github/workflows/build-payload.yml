@@ -287,7 +287,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Cannot restore tracked QEarly F inputs" }
           git diff --exit-code -- kernels experiments
           if ($LASTEXITCODE -ne 0) { throw 'Unexpected candidate source drift' }
-          $fingerprints=@{'ada_scan32_kernel.inc'='52209f395002c5f9e47bdcd29b335cec05a8d7fd879be64d2a18c61e14e44867';'ada_v79_pairs.cuh'='af0e47a1ab018e5b92ec2afed1574d518c334aaae0cc2bc4a9407b2503159c89';'scan_fallback38.cu'='a121cf649d63b57fdb823a8fb6562abefffd9bd698dc361c09a51891c2bec582';'ada_v38_release.cuh'='379534ca21980b34f2a9698bffffd2b99f39886bcc86e643daf96c7ee0f67a7a'}
+          $fingerprints=@{'ada_scan32_kernel.inc'='abde3191e02215b7ddc8e0c28ad30d081a6a1a4b70ffba61a9ec6841f1e4065a';'ada_v79_pairs.cuh'='af0e47a1ab018e5b92ec2afed1574d518c334aaae0cc2bc4a9407b2503159c89';'scan_fallback38.cu'='a121cf649d63b57fdb823a8fb6562abefffd9bd698dc361c09a51891c2bec582';'ada_v38_release.cuh'='46c60b7ce6c2cbc87ce240c18d0fe3689dec05a441080d9c06aaa12e21fd069a'}
           foreach ($f in $fingerprints.Keys) {
             if ((Get-FileHash "kernels/$f" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $fingerprints[$f]) { throw "S1 source fingerprint mismatch $f" }
           }
@@ -413,7 +413,7 @@ jobs:
                       if re.search(r'\b(?:BRA(?:\.U)?|BAR|LDGSTS)\b',l): print('H4_FLOW',l.split(';',1)[0])
                   for k in sorted({k for i in sites[:20] for k in range(max(0,i-24),min(len(lab),i+25))}): print(lab[k])
               except Exception as err: print('S1_ZH_SPILL_DIAGNOSTIC_UNAVAILABLE',str(err)[:200])
-          assert reg0==80 and 0<reg1<=80 and st0=={"all_sites":3056,"k32_sites":1808,"branches":51,"local":0,"tensor":[20,8,28]} and st1["local"]==0 and st1["tensor"]==[12,8,6],(reg0,reg1,st0,st1)
+          assert reg0==80 and 0<reg1<=80 and st0=={"all_sites":3056,"k32_sites":1808,"branches":51,"local":0,"tensor":[20,8,28]} and st1["local"]==0 and st1["tensor"]==[12,8,8],(reg0,reg1,st0,st1)
           log=P("build/audit/rtz-fallback-ptxas.txt").read_text(encoding="utf-8-sig",errors="strict")
           match=re.search(r"Function properties for .*ELi319EEv[^\r\n]*[\r\n]+\s*0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads[\r\n]+[^\r\n]*Used "+str(reg1)+r" registers[^\r\n]*24960 bytes smem",log)
           assert match,"No exact 80-reg/24960-byte/zero-spill Windows ptxas evidence"
@@ -457,15 +457,15 @@ jobs:
               lo0,hi0=ordered[2*strip];lo1,hi1=ordered[2*strip+1]
               a=ordered[2*strip-1][1]+16;b=hi1+16
               pcs=[pc for pc in range(a,b,16) if not (lo0<=pc<=hi0 or lo1<=pc<=hi1)]
-              print("J3K4_ALIGNED",strip,hex(a),hex(b),len(pcs),sum(ctl[pc] for pc in pcs),head(lo0,hi0),head(lo1,hi1))
-              if strip==3:
+              print("J12VU4_ALIGNED",strip,hex(a),hex(b),len(pcs),sum(ctl[pc] for pc in pcs),head(lo0,hi0),head(lo1,hi1))
+              if strip in (1,2,3):
                   for pc in pcs:
                       op=instructions.get(pc,"")
                       if re.search(r'\b(?:IMMA|HMMA|IMAD|LDSM|NOP)\b',op):
-                          print("J3K4_J3",hex(pc),ctl[pc],op)
-          assert sum("LDSM.16.M88.2 " in v for v in hot)==18 and sum("LDSM.16.M88.4 " in v for v in hot)==6,"J3K4 load shape differs"
+                          print("J12VU4_STRIP",strip,hex(pc),ctl[pc],op)
+          assert sum("LDSM.16.M88.2 " in v for v in hot)==14 and sum("LDSM.16.M88.4 " in v for v in hot)==8,"J12VU4 load shape differs"
           nr_entries=[0,1,0,0,0,1,0,0]
-          print("J3K4_VS_NRTN",fixed,entries,"NRTN_reference",633,h4_entries)
+          print("J12VU4_VS_NRTN",fixed,entries,"NRTN_reference",633,h4_entries)
           print("NRTN_VS_NR",fixed,entries,"NR_reference",648,nr_entries)
           assert fixed+sum(max(0,e-h) for e,h in zip(entries,nr_entries))<=640,"TN did not deliver >=8 conservative hot instructions over NR alone"
           assert actual_packs=={".text._Z8tri_packILi10240ELb1EEvPKhPh":("fdfff1cb88bd3c1715f78f4e97a6f47d2a7bd7d0126ed65933500851f552a15d",34),".text._Z8tri_packILi1600ELb1EEvPKhPh":("66002afcde69e336bf4bd326ae5a85452c2b82afadc7d1b49ccdbe88bc201747",34)},"B5 touched packers"
@@ -480,7 +480,7 @@ jobs:
           $file=(Resolve-Path 'build/v91/dist/A3-RTZ/fp8-payload.dll').Path
           $bytes=[IO.File]::ReadAllBytes($file)
           $strings=[Text.Encoding]::ASCII.GetString($bytes)
-          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_C09] seq=','c091_split=1','[ADA_NEXT_ACK1]','[ADA_%s_END1]','CUDA child requires binary pipes','K2 summary format failed','incomplete K2 result frames','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-S1-FOLD13 candidate=S1-H4-B5-ZH-NRTN-J3K4 base_709=','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
+          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_C09] seq=','c091_split=1','[ADA_NEXT_ACK1]','[ADA_%s_END1]','CUDA child requires binary pipes','K2 summary format failed','incomplete K2 result frames','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-S1-FOLD13 candidate=S1-H4-B5-ZH-NRTN-J12VU4 base_709=','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
             if (!$strings.Contains($tag)) { throw "Missing RTZ route marker $tag" }
           }
           foreach ($tag in @('[ADA_V75_ABBA]','[ADA_V82_ABBA]','[ADA_V83_Q_WINDOW]','[ADA_SAMPLE_ABBA_BEGIN]','[ADA_V97_POPC_','split_upload=1')) {
