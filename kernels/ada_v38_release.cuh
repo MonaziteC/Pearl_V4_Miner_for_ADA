@@ -168,6 +168,19 @@ static void pure_v82_resource(const void* fn,bool scan,size_t expected_smem=3276
     }
 }
 
+#if defined(ADA_A2_C3P831)
+static constexpr unsigned c3p831_grid = 25u*107u, c3p831_threads = 384u;
+static void pure831_resource(const void* fn){
+    cudaFuncAttributes a{};
+    ck(cudaFuncGetAttributes(&a,fn));
+    int occupancy=0;
+    ck(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occupancy,fn,c3p831_threads,0));
+    if(a.binaryVersion!=89 || a.maxThreadsPerBlock<c3p831_threads ||
+       a.numRegs>80 || a.localSizeBytes || a.sharedSizeBytes!=24960u || occupancy<2)
+        throw std::runtime_error("C3P831 SM89 resource gate failed");
+}
+#endif
+
 int production_scan21(const std::string& dir,bool cpu,const std::string& results,int dev,const std::string& mode,const ResidentJob27* job){
     if(cpu||mode!="ADA_ONLINE18_ADMIT"||dev<0||!job||!job->a||!job->b)
         throw std::runtime_error("V82 pure admission requires an online resident job");
@@ -205,6 +218,11 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
     if(prop.major!=8||prop.minor!=9)throw std::runtime_error("V82 pure requires Ada SM89");
     const void* fn=scan_ref32(ADA_V79_FN);
     pure_v82_resource(fn,true,24960u);
+#if defined(ADA_A2_C3P831)
+    const void* fn831=scan_ref32("A2_C3P_831");
+    if(fn831==fn)throw std::runtime_error("C3P831 alias collision with arm319");
+    pure831_resource(fn831);
+#endif
     pure_v82_resource(scan_ref32("tri_z0_pack_a"),false,0,true);
     pure_v82_resource(scan_ref32("tri_z0_pack_b"),false,0,true);
     // Exact original V82 is reachable only as an uncredited, untimed oracle.
@@ -212,6 +230,9 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
     const void* ref=scan_ref32("A3_RTZ_V82_REFERENCE");
     if(!ref||ref==fn)throw std::runtime_error("Ada RTZ independent V82 reference missing");
     pure_v82_resource(ref,true);
+#if defined(ADA_A2_C3P831)
+    if(fn831==ref)throw std::runtime_error("C3P831 alias collision with arm63");
+#endif
     pure_v82_resource(scan_ref32("v75_native_pack_a"),false);
     pure_v82_resource(scan_ref32("v74_valuation_pack"),false);
 
@@ -229,9 +250,16 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
     const auto* lut=z.r15_lut();
     auto run=[&](const void* kernel,uint32_t* digest){
         ck(cudaMemsetAsync(z.count.p,0,4));
+#if defined(ADA_A2_C3P831)
+        const bool c3p=(kernel==fn831);
+        scan_launch32(kernel,c3p?c3p831_grid:unsigned((m/64)*(n/64)),c3p?c3p831_threads:256u,job->a->p,job->b->p,
+            reinterpret_cast<const uint8_t*>(xp.a.p),reinterpret_cast<const uint8_t*>(xp.b.p),
+            (c3p||kernel==fn)?arg_a:ar,(c3p||kernel==fn)?arg_b:z.bm.p,lut,m,n,k,z.dk.p,z.dt.p,z.count.p,z.hits.p,digest,nullptr,nullptr);
+#else
         scan_launch32(kernel,(m/64)*(n/64),256,job->a->p,job->b->p,
             reinterpret_cast<const uint8_t*>(xp.a.p),reinterpret_cast<const uint8_t*>(xp.b.p),
             kernel==fn?arg_a:ar,kernel==fn?arg_b:z.bm.p,lut,m,n,k,z.dk.p,z.dt.p,z.count.p,z.hits.p,digest,nullptr,nullptr);
+#endif
         ck(cudaGetLastError());ck(cudaDeviceSynchronize());
         uint32_t count=0;ck(cudaMemcpy(&count,z.count.p,4,cudaMemcpyDeviceToHost));
         if(count>uint32_t(tiles))throw std::runtime_error("V82 pure admission hit overflow");
@@ -267,6 +295,20 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
         throw std::runtime_error("Ada RTZ admission differs from independent original V82 full digest/hit set");
     if(run(fn,nullptr)!=expected)
         throw std::runtime_error("V82 pure admission digest/plain hit set mismatch");
+#if defined(ADA_A2_C3P831)
+    std::vector<uint32_t> candidate_digest(dig);
+    for(auto& word:candidate_digest)word=~word;
+    ck(cudaMemcpy(z.dig.p,candidate_digest.data(),candidate_digest.size()*4,cudaMemcpyHostToDevice));
+    ck(cudaMemsetAsync(z.hits.p,0xff,size_t(tiles)*4));
+    const auto candidate_hits=run(fn831,z.dig.p);
+    ck(cudaMemcpy(candidate_digest.data(),z.dig.p,candidate_digest.size()*4,cudaMemcpyDeviceToHost));
+    if(candidate_digest!=dig||candidate_hits!=expected)
+        throw std::runtime_error("C3P831 differs from arm319/arm63 exact digest or hit set");
+    ck(cudaMemsetAsync(z.hits.p,0xff,size_t(tiles)*4));
+    if(run(fn831,nullptr)!=expected)
+        throw std::runtime_error("C3P831 mismatch with digest output disabled");
+    std::printf("[ADA_C3P831_ADMISSION] threads=384 grid=2675 all_tiles=32000 reference_319=1 reference_63=1 untimed=1 credit=0 PASS\n");
+#endif
     std::ofstream out(results+"/gpu-"+std::to_string(dev)+".bin",std::ios::binary);
     auto put=[&](uint32_t x){char q[4];for(int j=0;j<4;++j)q[j]=char(x>>(8*j));out.write(q,4);};
     for(uint32_t h:hits){
@@ -510,7 +552,11 @@ int queue_batch28(const Batch28& batch,const std::map<unsigned,ResidentJob27>& j
         // split event publishes params/count/A pack and any B rebuild;
         // no other scan can start before this one's receipt and P0.
         if(scan_stream)ck(cudaStreamWaitEvent(scan_stream,slot.split.a,0));
+#if defined(ADA_A2_C3P831)
+        scan_launch32_on(scan_ref32("A2_C3P_831"),c3p831_grid,c3p831_threads,scan_stream,ap,bp,
+#else
         scan_launch32_on(scan_ref32(ADA_V79_FN),(m/64)*(n/64),256,scan_stream,ap,bp,
+#endif
             reinterpret_cast<const uint8_t*>(xp.a.p),reinterpret_cast<const uint8_t*>(xp.b.p),
             arg_a,arg_b,live_lut,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr,nullptr);
         ck(cudaGetLastError());

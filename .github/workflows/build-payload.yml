@@ -287,7 +287,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Cannot restore tracked QEarly F inputs" }
           git diff --exit-code -- kernels experiments
           if ($LASTEXITCODE -ne 0) { throw 'Unexpected candidate source drift' }
-          $fingerprints=@{'ada_scan32_kernel.inc'='b96ac5fd6317358a39fa32004453ecfd091495d58dee5fa17413fd925934d511';'ada_v79_pairs.cuh'='af0e47a1ab018e5b92ec2afed1574d518c334aaae0cc2bc4a9407b2503159c89';'scan_fallback38.cu'='a121cf649d63b57fdb823a8fb6562abefffd9bd698dc361c09a51891c2bec582';'ada_v38_release.cuh'='2b36e43217eb4d4ce34bf0c91b231a9abc17938f8004f690a40558a26b2a0e79'}
+          $fingerprints=@{'ada_scan32_kernel.inc'='b96ac5fd6317358a39fa32004453ecfd091495d58dee5fa17413fd925934d511';'ada_v79_pairs.cuh'='af0e47a1ab018e5b92ec2afed1574d518c334aaae0cc2bc4a9407b2503159c89';'scan_fallback38.cu'='f3cf16633299b97ecc64e8483daf69276cf43800af062e31895eb97cbbeb5de9';'ada_v38_release.cuh'='d1617c7ce6964dedfba6554d6d294fbc94ea68289caa69250d2a16f373841565'}
           foreach ($f in $fingerprints.Keys) {
             if ((Get-FileHash "kernels/$f" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $fingerprints[$f]) { throw "S1 source fingerprint mismatch $f" }
           }
@@ -300,7 +300,7 @@ jobs:
       - name: Compile Windows exact RTZ plus unchanged V82 numerical reference
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
-          $argsCommon = @('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1','-DADA_A3_RTZ_LOWACC=1')
+          $argsCommon = @('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1','-DADA_A3_RTZ_LOWACC=1','-DADA_A2_C3P831=1')
           New-Item -ItemType Directory -Force build/v91/dist/A3-RTZ | Out-Null
           & nvcc @argsCommon -DADA_A3_REPLAY_ALU=1 -c kernels/scan_fallback38.cu -o build/v91/rtz-fallback.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/rtz-fallback-ptxas.txt
           if ($LASTEXITCODE -ne 0 -or !(Test-Path build/v91/rtz-fallback.obj)) { throw 'Exact RTZ GPU object failed' }
@@ -385,7 +385,7 @@ jobs:
           next_arms={
               ".text._ZN9next_rank4packEPKhS1_Ph":("4ac3d8fe81d022fd653c4bfd741209c3e4fcbfb4654f6456b6266103ff3c5e1e",10),
               ".text._ZN9next_rank7quant32EPKhS1_PKjPh":("130af9f2bb1c01b1ae5b37ad4118caa93b897b9a5d43902fd640ecba2c7ccacd",32)}
-          assert len(only)==5 and set(packs)|set(next_arms)<=only,only
+          assert len(base)==26 and len(only)==6 and set(packs)|set(next_arms)<=only,only
           for name,(digest,regs) in next_arms.items():
               blob,nregs=new[name]
               assert sha(blob)==digest and nregs==regs and stats_nomove_local(blob)==0,name
@@ -396,12 +396,14 @@ jobs:
               assert independent.get(name)==(blob,nregs),name
               assert sha(blob)!=digest and 0<nregs<=36 and stats_nomove_local(blob)==0,(name,nregs)
               actual_packs[name]=(sha(blob),nregs)
-          a=(only-set(packs)-set(next_arms)).pop()
           candidates=[n for n in base if n.startswith(".text._Z14ada_scan32_v79") and "ELi63EEv" in n]
-          assert len(candidates)==1 and a==candidates[0].replace("ELi63EEv","ELi319EEv"),(a,candidates)
+          assert len(candidates)==1,candidates
+          a=candidates[0].replace("ELi63EEv","ELi319EEv")
+          g=".text._Z14ada_scan32_c3pILi831EEv"+a.split("ELi319EEv",1)[1]
+          assert only==set(packs)|set(next_arms)|{a,g},only
           raw0,reg0=base[candidates[0]];raw1,reg1=new[a]
           assert sha(raw0)=="ce460ddab8195f6362866f068b73c79a18d30f4ad4ed9acae8898e331f326bd0"
-          assert sha(raw1)!="3c1025499d5ae1fd3f905820050e6126cf8b433bd44c56a8a9f128bc4f368d6d"
+          assert sha(raw1)=="dddf4d9046a9f315267d3ad76131db15e7ca7f629b89973cfc26b08b339f1a5f","Unmodified NR+TN arm319 must be byte-exact"
           assert independent.get(a)==(raw1,reg1),"S1 main kernel differs from independent SM89 build"
           st0,st1=stats(raw0),stats(raw1)
           if st1['local']:
@@ -457,6 +459,20 @@ jobs:
           identity["h4_comparison"]={"fixed":fixed,"queue_active":entries,"replay_round":26,"branches":len(outer),"h4_fixed":717,"h4_queue_active":h4_entries}
           P("build/audit/rtz-final.json").write_text(json.dumps(identity,indent=2),encoding="utf-8")
           P("build/audit/ada763-jfs-arm319.sass").write_text(disasm,encoding="utf-8")
+          geo,ngeo=new[g]
+          geodis=run("cuobjdump","--dump-sass","--function",g.removeprefix(".text."),str(fresh))
+          print("C3P831_KERNEL",g,"registers",ngeo,"local-opcodes",stats_nomove_local(geo))
+          for ptx in ("rtz-fallback-ptxas.txt","main3-control-ptxas.txt"):
+              data=P("build/audit",ptx).read_text(encoding="utf-8-sig",errors="strict")
+              props=re.search(r"Function properties for "+re.escape(g.removeprefix(".text."))+r"[^\r\n]*[\r\n]+\s*(\d+) bytes stack frame, (\d+) bytes spill stores, (\d+) bytes spill loads[\r\n]+[^\r\n]*Used (\d+) registers[^\r\n]*(\d{5}) bytes smem",data)
+              print("C3P831_PTXAS",ptx,props.groups() if props else "missing")
+              assert props and tuple(map(int,props.groups()))==(0,0,0,ngeo,24960), "C3P831 failed the exact Windows resource gate"
+          assert independent.get(g)==(geo,ngeo) and 0<ngeo<=80 and stats_nomove_local(geo)==0
+          assert not re.search(r"\b(?:LDL|STL)\b",geodis)
+          assert all(op in geodis for op in ("ELi831EEv","IMMA","HMMA","LDGSTS","BAR.SYNC","DEPBAR"))
+          P("build/audit/ada-c3p831.sass").write_text(geodis,encoding="utf-8")
+          identity["c3p831"]={"text_sha256":sha(geo),"registers":ngeo,"shared_bytes":24960,"threads":384,"cta_count":2675,"occupancy_required_live":2,"admission_tested_live":False}
+          P("build/audit/rtz-final.json").write_text(json.dumps(identity,indent=2),encoding="utf-8")
           print("V82_RTZ_NATIVE PASS",json.dumps(identity,sort_keys=True))
           '@ | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -465,7 +481,7 @@ jobs:
           $file=(Resolve-Path 'build/v91/dist/A3-RTZ/fp8-payload.dll').Path
           $bytes=[IO.File]::ReadAllBytes($file)
           $strings=[Text.Encoding]::ASCII.GetString($bytes)
-          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_C09] seq=','c091_split=1','[ADA_NEXT_ACK1]','[ADA_%s_END1]','CUDA child requires binary pipes','K2 summary format failed','incomplete K2 result frames','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-S1-FOLD13 candidate=S1-H4-B5-ZH-NRTN base_709=','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
+          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_C09] seq=','c091_split=1','[ADA_NEXT_ACK1]','[ADA_%s_END1]','CUDA child requires binary pipes','K2 summary format failed','incomplete K2 result frames','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-S1-FOLD13 candidate=S1-H4-B5-ZH-NRTN base_709=','A3_RTZ_V82_REFERENCE','[ADA_C3P831_ADMISSION]','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
             if (!$strings.Contains($tag)) { throw "Missing RTZ route marker $tag" }
           }
           foreach ($tag in @('[ADA_V75_ABBA]','[ADA_V82_ABBA]','[ADA_V83_Q_WINDOW]','[ADA_SAMPLE_ABBA_BEGIN]','[ADA_V97_POPC_','split_upload=1')) {
@@ -512,6 +528,7 @@ jobs:
             frozen/build/audit/jfs-driver-ptxas.txt
             frozen/build/audit/cuda-version.txt
             frozen/build/audit/ada763-jfs-arm319.sass
+            frozen/build/audit/ada-c3p831.sass
             frozen/build/audit/main3-control-ptxas.txt
           if-no-files-found: error
           retention-days: 1
