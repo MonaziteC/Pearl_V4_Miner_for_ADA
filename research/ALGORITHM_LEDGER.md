@@ -18,3 +18,4 @@
 - Raw4: E03/E05 storage-only variant. Distinct from JFS no-pad and V49 GPU cache; every A byte is generated fresh, with no allocation-backed content reused. Await measured host CPU and package power.
 - [CleanA](../docs/algorithm-proposals/V-R240-A3-CleanA.md): E05 equivalent host candidate; qualified hot K2 only, both official sample verifiers unchanged. Preregistered, no build or production reading yet.
 - [OS16](../docs/algorithm-proposals/V-R240-A1-OS16.md): experimental Windows K2 A generation only; no proof, GPU, or pool-path change.
+- [EcoSplit + QTrace](../docs/algorithm-proposals/V-R240-EcoSplit-QTrace.md): E03/E05 thread-scheduling variant and passive Q diagnostic, pending source review; no claimed power or throughput result.
