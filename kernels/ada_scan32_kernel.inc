@@ -157,7 +157,9 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
           const unsigned tile=side?tc.col:tc.row;
             const unsigned vl=threadIdx.x&31;
             const unsigned qa=16u*((threadIdx.x>>6)*16+v70::a_row(vl))+1024u*(vl&3u)+16u*v70::a_half(vl);
-            const unsigned qb=16u*(wc*32+(vl&7u))+1024u*(vl&3u)+16u*((vl>>3)&1u);
+            // J3K4: x2 uses only lanes 0..15 for row addresses. For x4,
+            // lanes 16..31 supply the same rows at K+16 (+32 bytes).
+            const unsigned qb=16u*(wc*32+(vl&7u))+1024u*(vl&3u)+16u*((vl>>3)&3u);
 
           const unsigned line=kline+((kline&1024u)>>6),xy=line+side*4160u;
           const unsigned ww=xy+1024u*(tx&2u);
@@ -455,30 +457,26 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                     const BFrag f=v73_bsingle(tag_b+128*j+32*k);
                     v73_hmma(aq[k+3],f,anchors);
                 };
-                anchor(V70Plane<0>{});anchor(V70Plane<1>{});
-                if(j==2){
-                    // D2R only: reuse the vv slots for M = -WW (B.W = v-u).
-                    // W starts at zero. V consumes M as C to form Z = VV+M.
-                    project(V70Plane<2>{},vv);
-                    project(V70Plane<1>{},uu);
-#pragma unroll
-                    for(int i=0;i<4;++i)mm[i]=vv[i];
-                    project(V70Plane<0>{},mm);
-                    // H = 240*UU+Z; |H| <= 240*453152+460800+516128 < 2^27.
-#pragma unroll
-                    for(int i=0;i<4;++i){
-                        asm volatile("mad.lo.s32 %0,%1,240,%0;" : "+r"(mm[i]) : "r"(uu[i]));
-                    }
+                if(j==3){
+                    // Fetch both B K16 halves together; the two HMMA steps
+                    // still use the same A fragments and the same K order.
+                    BFrag b0,b1;
+                    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
+                        : "=r"(b0.v[0]),"=r"(b0.v[1]),"=r"(b1.v[0]),"=r"(b1.v[1])
+                        : "r"(tag_b+384u) : "memory");
+                    v73_hmma(aq[3],b0,anchors);
+                    v73_hmma(aq[4],b1,anchors);
                 }else{
-                    project(V70Plane<0>{},vv);project(V70Plane<1>{},uu);
-                    for (int i=0;i<4;i++)mm[i]=vv[i];
-                    project(V70Plane<2>{},mm);
-                    // H4: finish both pairs' high words before the first replay.
-                    // No later consumer needs uu or the old mm for this strip.
+                    anchor(V70Plane<0>{});anchor(V70Plane<1>{});
+                }
+                project(V70Plane<0>{},vv);project(V70Plane<1>{},uu);
+                for (int i=0;i<4;i++)mm[i]=vv[i];
+                project(V70Plane<2>{},mm);
+                // H4: finish both pairs' high words before the first replay.
+                // No later consumer needs uu or the old mm for this strip.
 #pragma unroll
-                    for(int i=0;i<4;++i){
-                        asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
-                    }
+                for(int i=0;i<4;++i){
+                    asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
                 }
                 const auto bp0=a2p(db0+j*128u+delta);
                 const auto bp1=a2p(db0+j*128u+1040u+delta);
@@ -487,17 +485,9 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                     const bool use_xh=(j==3||q==2);
                     uint32_t x0=use_xh?__float_as_uint(anchors[q]):(__float_as_uint(anchors[q])>>3)|(1u<<30);
                     uint32_t x1=use_xh?__float_as_uint(anchors[q+1]):(__float_as_uint(anchors[q+1])>>3)|(1u<<30);
-                    if(j==2){
-                        // 241*H-M = 240*(241*UU+Z)+VV. Keep replay in units
-                        // of 256. Pass raw M; the peel forms -64*M+bias.
-                        a2_tri<3948544ll>(use_xh,false,da0,db0,q*64u,j*128u,
-                               a2p(da0+q*64u+delta),bp0,bp1,x0,x1,
-                               prev[j][q],prev[j][q+1],vv[q],mm[q],vv[q+1],mm[q+1]);
-                    }else{
-                        a2_tri(use_xh,j==0&&q==2,da0,db0,q*64u,j*128u,
-                               a2p(da0+q*64u+delta),bp0,bp1,x0,x1,
-                               prev[j][q],prev[j][q+1],64*vv[q],mm[q],64*vv[q+1],mm[q+1]);
-                    }
+                    a2_tri(use_xh,j==0&&q==2,da0,db0,q*64u,j*128u,
+                           a2p(da0+q*64u+delta),bp0,bp1,x0,x1,
+                           prev[j][q],prev[j][q+1],64*vv[q],mm[q],64*vv[q+1],mm[q+1]);
                 }
             }
         }else
