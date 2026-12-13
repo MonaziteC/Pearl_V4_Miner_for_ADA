@@ -408,7 +408,9 @@ impl Work{
         #[cfg(all(test,target_os="linux",target_arch="x86_64"))]
         let cpu=v92_clock(3);
         #[cfg(not(test))]
-        let v=B200{}.matmul_fp8(&a,b,None,H,W,K)?;
+        let v=if self.k2.is_some() {
+            super::pair8::replay(&a,b)?
+        }else{B200{}.matmul_fp8(&a,b,None,H,W,K)?};
         #[cfg(test)]
         let v=match memo.v92_candidate.then(||v92_replay::production(&a,b)).flatten() {
             Some(v)=>v,

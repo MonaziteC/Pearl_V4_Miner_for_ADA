@@ -28,6 +28,8 @@ use crate::v4::api::{
 pub const M: usize = 1600;
 pub const N: usize = 10240;
 pub const K: usize = 4096;
+#[path = "ada_pair8.rs"]
+mod pair8;
 #[path = "ada_v84_verify.rs"]
 mod v84_verify;
 pub use v84_verify::{SampleMemo,SampleTimes,V88PairPhases,V89SampleBuffers};
@@ -50,6 +52,9 @@ pub struct Resident {
     raw_b: Arc<Vec<u8>>,
     trees: Option<(Tree, Tree)>,
     device_seed: Option<[u8; 32]>,
+    // None = legacy; Some(false) = K2 requested but not qualified.
+    // This certifies a CPU implementation, never a strip or work result.
+    pair8: Option<bool>,
 }
 #[derive(Clone)]
 pub struct DeviceBIdentity{parent:[u8;32],seed:[u8;32],raw:Arc<Vec<u8>>}
@@ -59,6 +64,7 @@ impl DeviceBIdentity{
     }
 }
 impl Resident {
+    pub fn request_pair8(&mut self){self.pair8=Some(false);}
     pub fn take_pipeline_b(&mut self)->Option<DeviceBIdentity>{
         Some(DeviceBIdentity{parent:self.parent?,seed:self.device_seed.take()?,raw:self.raw_b.clone()})
     }
@@ -196,6 +202,8 @@ pub fn prepare(
     mut log:impl FnMut(&str),
 )->Result<Work>{
     let started=std::time::Instant::now();
+    let qualify_pair8=admission && cache.pair8.is_some();
+    if qualify_pair8 {cache.pair8=Some(false);}
     let (mut t,a,seeds)=commit_host(header,parent,bits,cache)?;
     let seed_b=seeds.b;
     let reuse=cache.device_seed==Some(seed_b)&&!admission;
@@ -234,7 +242,7 @@ pub fn prepare(
                 // admission samples run a bitwise Rank32 comparison. The
                 // hook returns canonical values; neither GPU work nor data
                 // selected by the protocol changes.
-                let (sample,r)=crate::v4::api::utils::v86_rank32::scoped(V86Mode::Qualify,||t.sample(id))?;
+                let (sample,r)=crate::v4::api::utils::v86_rank32::scoped(V86Mode::Qualify,||t.sample_core(id,qualify_pair8))?;
                 ensure!(!r.rejected&&r.calls==2&&r.fast==0&&r.qualified_a==1&&r.qualified_b==1,
                     "fixed V92: official AVX2 admission comparison failed on sample {}; no credit",sample_ix);
                 sample
@@ -248,6 +256,11 @@ pub fn prepare(
     fs::write(path.join("samples.bin"),req)?;
     cache.device_seed=Some(seed_b);
     if admission{log("[ADA_HOST_FIXED_RANK32] official_samples=2 exact_A=2 exact_B=2 timing_abba=0 credited=0 PASS");}
+    if qualify_pair8 {
+        ensure!(t.ids.len()==16,"Pair8 missing admission samples");
+        cache.pair8=Some(true);
+        log("[ADA_PAIR8_QUALIFIED] c205=1 avx2=1 samples=2 cells=512 prefixes=128 credited=0 PASS");
+    }
     log(&format!("[ADA_PREP] merkle_rng_us={merkle_us} meta_us={metadata_us} quant_cuda_wire_us={gpu_quant_us} total_us={} reused_B={}",started.elapsed().as_micros(),u8::from(reuse)));
     Ok(t)
 }
@@ -256,10 +269,20 @@ pub fn prepare(
 pub struct PipelinePlan{
     work:Work,a:Vec<u8>,b:Arc<Vec<u8>>,seeds:Sides<[u8;32]>,
     noise_a:OperandNoise,meta_a:Vec<[u32;3]>,
+    recycle:Option<RawReturn>,
     merkle_us:u128,meta_us:u128,cpu_us:u128,
 }
+// A single ahead producer owns the receiver for its thread lifetime.
+// At most four returned allocations, no worker, blocking operation or
+// fallback to old data. Neither a request nor a Work travels this way.
+type RawReturn=std::sync::mpsc::SyncSender<Vec<u8>>;
+std::thread_local! {
+    static RAW_A_SPARES:(RawReturn,std::sync::mpsc::Receiver<Vec<u8>>)=
+        std::sync::mpsc::sync_channel(4);
+}
 // Intentionally no header/parent/target, transcript key, nonce, lease or files.
-pub struct UnboundA { raw:Vec<u8>, meta:Vec<[u32;3]>, pub rng_us:u128, pub meta_us:u128, pub fused:bool }
+pub struct UnboundA { raw:Vec<u8>, meta:Vec<[u32;3]>, recycle:Option<RawReturn>,
+    pub rng_us:u128, pub meta_us:u128, pub fused:bool }
 pub fn prepare_unbound_a(keep:impl Fn()->bool)->Result<Option<UnboundA>>{
     let begin=Instant::now();
     let Some(raw)=random_plane_while(M,&keep) else{return Ok(None);};
@@ -269,7 +292,7 @@ pub fn prepare_unbound_a(keep:impl Fn()->bool)->Result<Option<UnboundA>>{
     let meta=metadata(&raw,M)?;
     let meta_us=begin.elapsed().as_micros();
     if !keep(){return Ok(None);}
-    Ok(Some(UnboundA{raw,meta,rng_us,meta_us,fused:false}))
+    Ok(Some(UnboundA{raw,meta,recycle:None,rng_us,meta_us,fused:false}))
 }
 // J-only unbound A. The two integer reductions piggyback on the triangular
 // conversion; no second traversal of the plane, extra draw, or new worker.
@@ -335,7 +358,13 @@ pub fn prepare_unbound_a_j1(keep:impl Fn()->bool)->Result<Option<UnboundA>>{
         const _:()=assert!(M==1600 && M%2==0 && 4*K==16384);
         let begin=Instant::now();
         if !keep(){return Ok(None);}
-        let mut raw=vec![0u8;M*K];
+        // Treat every byte as stale until ALL rows have been freshly
+        // generated. Every early exit drops this Vec instead of returning it.
+        let (mut raw,recycle)=RAW_A_SPARES.with(|(tx,rx)|{
+            let v=rx.try_recv().ok().filter(|v|v.len()==M*K)
+                .unwrap_or_else(||vec![0u8;M*K]);
+            (v,tx.clone())
+        });
         let mut rng=rand::rng();
         let mut entropy=[0u8;16384];
         let mut stats=Vec::with_capacity(M);
@@ -358,7 +387,7 @@ pub fn prepare_unbound_a_j1(keep:impl Fn()->bool)->Result<Option<UnboundA>>{
         let meta=metadata_norms(unit_a_norms(stats)?.into_iter())?;
         let meta_us=begin.elapsed().as_micros();
         if !keep(){return Ok(None);}
-        return Ok(Some(UnboundA{raw,meta,rng_us,meta_us,fused:true}));
+        return Ok(Some(UnboundA{raw,meta,recycle:Some(recycle),rng_us,meta_us,fused:true}));
     }
     // Does not relax session admission; directly use the canonical scalar
     // conversion and exact_norms if this helper is used without AVX2.
@@ -386,7 +415,10 @@ pub fn pipeline_prepare_with_basis(
     mut basis:Option<&mut PipelineBasis>,
 )->Result<PipelinePlan>{
     let start=Instant::now();
-    let (raw,retained_meta)=match ahead {Some(a)=>(Some(a.raw),Some(a.meta)),None=>(None,None)};
+    let (raw,retained_meta,recycle)=match ahead {
+        Some(a)=>(Some(a.raw),Some(a.meta),a.recycle),
+        None=>(None,None,None),
+    };
     let (mut work,a,seeds)=commit_host_a(header,parent,bits,cache,raw,basis.as_deref_mut().map(|b|&mut b.scale))?;
     let merkle_us=start.elapsed().as_micros();
     let mut sample_seed=[0;8];OsRng.try_fill_bytes(&mut sample_seed).context("OS entropy unavailable")?;
@@ -423,6 +455,7 @@ pub fn pipeline_prepare_with_basis(
             fs::write(path.join("samples.bin"),req)?;
         }
         RequestTarget::K2(seq)=>{
+            ensure!(cache.pair8==Some(true),"K2 requires prior Pair8 admission");
             ensure!(seq!=0 && params.len()==84 && req.len()==72 && work.ids.len()==2 &&
                 work.ids[0]==0 && (1..TILES).contains(&work.ids[1]),"invalid K2 request");
             let mut bytes=[0;157];
@@ -432,7 +465,7 @@ pub fn pipeline_prepare_with_basis(
             work.k2=Some(Box::new((seq,bytes)));
         }
     }
-    Ok(PipelinePlan{work,a,b:cache.raw_b.clone(),seeds,noise_a,meta_a,merkle_us,meta_us,cpu_us:start.elapsed().as_micros()})
+    Ok(PipelinePlan{work,a,b:cache.raw_b.clone(),seeds,noise_a,meta_a,recycle,merkle_us,meta_us,cpu_us:start.elapsed().as_micros()})
 }
 impl PipelinePlan{
     // A nested transfer can neither cold-start nor replace the B owner.
@@ -462,6 +495,12 @@ impl PipelinePlan{
             quant_us+=t.elapsed().as_micros();
         }
         log(&format!("[ADA_PREP] merkle_rng_us={} meta_us={meta_us} quant_cuda_wire_us={quant_us} total_us={} reused_B={}",self.merkle_us,self.cpu_us+started.elapsed().as_micros(),u8::from(reuse)));
+        // Only a successful resident-B K2 Q (including 0xa7) can release
+        // this allocation. The canonical c205 Merkle tree owns its own copy.
+        // Full or disconnected: drop normally, never delay the GPU owner.
+        if reuse && self.work.k2.is_some(){
+            if let Some(tx)=self.recycle{let _=tx.try_send(self.a);}
+        }
         Ok((self.work,identity))
     }
 }
@@ -480,9 +519,14 @@ impl Work{
             moe_witness:None})
     }
     fn sample(&self,id:usize)->Result<(Vec<u8>,Vec<u8>,[u8;32])>{
+        self.sample_core(id,false)
+    }
+    fn sample_core(&self,id:usize,qualify:bool)->Result<(Vec<u8>,Vec<u8>,[u8;32])>{
         let (pp,a,b)=prepare_policy_inputs(&self.header,&self.proof(id)?)?;
         ensure!(pp.jackpot_key(&self.header)==self.key,"independent jackpot key mismatch");
-        let v=B200{}.matmul_fp8(&a.built.noised_part,&b.built.noised_part,None,H,W,K)?;
+        let v=if qualify {
+            pair8::qualify(&a.built.noised_part,&b.built.noised_part)?
+        }else{B200{}.matmul_fp8(&a.built.noised_part,&b.built.noised_part,None,H,W,K)?};
         let msg=xor_fold_extract(&v,&lane_assignment(H,W));
         let dig=compute_jackpot_ticket(&pp.noise_seeds(&self.header).a,&msg).jackpot;
         Ok((a.built.noised_part,b.built.noised_part,dig))

@@ -13,3 +13,6 @@
 | R240 | 1010 → 763 → C08 → JFS → K2 Fold13 → 709 → QEarly F | 另有 838、798 UV、BPFX1、755 等实验，不能假定全已合并 |
 
 各组源码与证据关联见 [基线](BASELINE.md)。独立智能体的本地未提交研究必须由对应负责人补录，未找到来源的实验不要登记为已完成。
+
+- [Pair8](../docs/algorithm-proposals/V-R240-A3-Pair8.md): A01, c205 independent AVX2 K4096 sample replay proposal. Static review only.
+- Raw4: E03/E05 storage-only variant. Distinct from JFS no-pad and V49 GPU cache; every A byte is generated fresh, with no allocation-backed content reused. Await measured host CPU and package power.

@@ -95,3 +95,6 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 ## V68 以后与当前交接
 
 见 [后续研发索引](../research/ALGORITHM_LEDGER.md)、[实验问题](../research/FAILED_DESIGNS.md) 和 [115 个原始提交入口](../research/archive/INDEX.md)。QEarly F 重建只恢复既有实现，分类为 CONTROL_ONLY。原 709 参考保留。新增提案继续按本表模板登记，不能依据新分支名称认定数学创新。
+
+- [Pair8](algorithm-proposals/V-R240-A3-Pair8.md): A01 CPU replay variant; isolated proposal, no release or power claim.
+- Raw4 (`2c472822`): E03/E05 storage-only variant, bounded reuse of fully overwritten A buffers after successful K2 upload acknowledgment; baseline NR+TN. No arithmetic, seed, verifier, or power claim.
