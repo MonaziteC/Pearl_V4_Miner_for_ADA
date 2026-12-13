@@ -171,8 +171,13 @@ __global__ void quant_samples27(const uint8_t* q,uint8_t* samples,size_t cells){
 // shared owner; all default-stream users have synchronized before Q returns.
 struct EarlyAProducer {
     static constexpr size_t cells=1600u*4096u;
+    // Tail slots are disjoint from the upload stream's raw and row ranges.
+    static constexpr size_t e_offset=cells+1600u*12u;
+    static constexpr size_t check_offset=e_offset+next_rank::ea_len;
+    static_assert(e_offset%64==0 && check_offset%64==0);
     uint8_t* host=nullptr;
-    cudaStream_t upload{}; cudaEvent_t uploaded{};
+    cudaStream_t upload{}; cudaEvent_t uploaded{},sampled{};
+    bool default_pending=false;
     std::shared_ptr<Buffer<uint8_t>> reserve,alternate;
     cudaStream_t scan{};
     void ensure_pair(){
@@ -183,18 +188,22 @@ struct EarlyAProducer {
         ck(cudaStreamCreateWithFlags(&upload,cudaStreamNonBlocking));
         try {
             ck(cudaEventCreateWithFlags(&uploaded,cudaEventDisableTiming));
-            ck(cudaHostAlloc(reinterpret_cast<void**>(&host), cells+1600u*12u,cudaHostAllocDefault));
+            ck(cudaEventCreateWithFlags(&sampled,cudaEventBlockingSync|cudaEventDisableTiming));
+            ck(cudaHostAlloc(reinterpret_cast<void**>(&host),check_offset+64u,cudaHostAllocDefault));
             reserve=std::make_shared<Buffer<uint8_t>>(cells);
         } catch(...) {
             if(host)cudaFreeHost(host);
+            if(sampled)cudaEventDestroy(sampled);
             if(uploaded)cudaEventDestroy(uploaded);
             cudaStreamDestroy(upload); throw;
         }
     }
     ~EarlyAProducer(){
         if(scan){(void)cudaStreamSynchronize(scan); (void)cudaStreamDestroy(scan);}
-        cudaStreamSynchronize(upload);
-        cudaEventDestroy(uploaded); cudaStreamDestroy(upload); cudaFreeHost(host);
+        const cudaError_t drained=cudaStreamSynchronize(upload);
+        cudaEventDestroy(sampled); cudaEventDestroy(uploaded); cudaStreamDestroy(upload);
+        // On fatal CUDA failure never recycle a page with indeterminate DMA.
+        if(drained==cudaSuccess&&!default_pending)cudaFreeHost(host);
     }
     std::shared_ptr<Buffer<uint8_t>> take() const {
         if(reserve.use_count()==1) return reserve;
@@ -206,6 +215,118 @@ struct EarlyAProducer {
     }
     uint32_t* row() const { return reinterpret_cast<uint32_t*>(host+cells); }
 };
+
+// Q64: command-thread diagnostics only, no device event, protocol or credit.
+// One continuous window is (P0 for first-1, P0 for last], where each of
+// 64 K parents i accepted a hot i+1 Q. P0 means the original transport
+// response was flushed; only the host knows epoch, verification and credit.
+// Wall nanoseconds and CPU cycles are separate (never convert cycles to time).
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <realtimeapiset.h>
+#include <chrono>
+namespace {
+struct Q64 final {
+    using C=std::chrono::steady_clock;
+    using U=unsigned long long;
+    struct Mark { C::time_point t{}; U owner=0,process=0; };
+    struct Whole { Mark m{}; U pu=0,pk=0,tu=0,tk=0; };
+    static bool stamp(Mark& a,bool process) noexcept {
+        if(process&&!QueryProcessCycleTime(GetCurrentProcess(),&a.process))return false;
+        if(!QueryThreadCycleTime(GetCurrentThread(),&a.owner))return false;
+        a.t=C::now();
+        return true;
+    }
+    static bool whole(Whole& a) noexcept {
+        FILETIME ct{},et{},pk{},pu{},tk{},tu{};
+        if(!GetProcessTimes(GetCurrentProcess(),&ct,&et,&pk,&pu)||
+           !GetThreadTimes(GetCurrentThread(),&ct,&et,&tk,&tu))return false;
+        const auto ticks=[](FILETIME f)->U{return (U(f.dwHighDateTime)<<32)|f.dwLowDateTime;};
+        a.pu=ticks(pu);a.pk=ticks(pk);a.tu=ticks(tu);a.tk=ticks(tk);
+        return stamp(a.m,true);
+    }
+    static bool adjacent(unsigned a,unsigned b) noexcept {return a&&b&&b==a+1u;}
+    Whole start{};
+    Mark point[8]{};
+    unsigned first=0,expected=0,selected=0,used=0,count=0;
+    U wall[7]{},cycles[7]{},qproc=0,wproc=0;
+    void reset() noexcept {*this=Q64{};}
+    void mark(unsigned i) noexcept {
+        if(!selected)return;
+        if(i!=used||i>=8||!stamp(point[i],i==0||i>=5)){reset();return;}
+        ++used;
+    }
+    void begin(unsigned parent,unsigned next) noexcept {
+        if(parent!=expected||selected||!adjacent(parent,next)){reset();return;}
+        selected=next;
+        mark(0);
+    }
+    bool valid() const noexcept {
+        if(used!=8||point[5].process<point[0].process||
+           point[6].process<point[5].process||point[7].process<point[6].process)return false;
+        for(unsigned i=0;i<7;++i)
+            if(point[i+1].t<point[i].t||point[i+1].owner<point[i].owner)return false;
+        return true;
+    }
+    void report(unsigned last,const Whole& end) const noexcept {
+        if(end.m.t<=start.m.t||end.m.process<start.m.process||end.m.owner<start.m.owner||
+           end.pu<start.pu||end.pk<start.pk||end.tu<start.tu||end.tk<start.tk)return;
+        const U us=U(std::chrono::duration_cast<std::chrono::microseconds>(end.m.t-start.m.t).count());
+        // user,kernel in 100ns; pc/tc whole process/owner cycles, qp/wp
+        // process cycles in Q/event. Each phase pair = ns,owner cycles.
+        std::fprintf(stderr,"[ADA_Q64] first=%u last=%u n=64 p0_tx=1 wall_us=%llu"
+            " p100=%llu,%llu t100=%llu,%llu pc=%llu tc=%llu qp=%llu wp=%llu"
+            " ns_owner_cy ef=%llu,%llu raw=%llu,%llu h2d=%llu,%llu meta=%llu,%llu"
+            " submit=%llu,%llu wait=%llu,%llu tail=%llu,%llu\n",
+            first,last,us,end.pu-start.pu,end.pk-start.pk,end.tu-start.tu,end.tk-start.tk,
+            end.m.process-start.m.process,end.m.owner-start.m.owner,qproc,wproc,
+            wall[0],cycles[0],wall[1],cycles[1],wall[2],cycles[2],wall[3],cycles[3],
+            wall[4],cycles[4],wall[5],cycles[5],wall[6],cycles[6]);
+    }
+    void p0(unsigned parent,unsigned next) noexcept {
+        if(!adjacent(parent,next)){reset();return;}
+        // Stage and commit are separate: no contribution at ACK1 or DONE.
+        if(expected!=parent||selected!=next||!valid()){reset();}
+        else {
+            for(unsigned i=0;i<7;++i){
+                wall[i]+=U(std::chrono::duration_cast<std::chrono::nanoseconds>(point[i+1].t-point[i].t).count());
+                cycles[i]+=point[i+1].owner-point[i].owner;
+            }
+            qproc+=point[7].process-point[0].process;
+            wproc+=point[6].process-point[5].process;
+            if(++count==64){
+                Whole end{};
+                if(whole(end))report(parent,end);
+                reset();
+            }
+        }
+        // Seed only at a real successful P0 with an eligible successor.
+        if(!count){
+            if(!whole(start))return;
+            first=next;
+        }
+        expected=next;
+        selected=used=0;
+    }
+};
+}
+#else
+namespace {
+struct Q64 final {
+    void reset() noexcept {}
+    void mark(unsigned) noexcept {}
+    void begin(unsigned,unsigned) noexcept {}
+    void p0(unsigned,unsigned) noexcept {}
+};
+}
+#endif
+
 static constexpr unsigned payload_algorithm_version=83u;
 static int gpu_loop26(int dev){
 #ifdef _WIN32
@@ -247,6 +368,7 @@ static int gpu_loop26(int dev){
     // No pointer key or hash substitutes for the full F comparison.
     // pending_f is never readable by a Q until the parent completed DONE/P0.
     unsigned ready_f=0,pending_f=0;
+    Q64 q64;
     auto quant_command=[&](const std::string& line,bool nested,bool nested_k2){
         const unsigned previous_f=ready_f;
         ready_f=pending_f=0; // consume before any ordinary Q can overwrite ad
@@ -257,19 +379,32 @@ static int gpu_loop26(int dev){
             throw std::runtime_error("invalid nested quant command");
         size_t cells=size_t(m)*n;
         if(!m||m>uint32_t(maxm)||m%16)throw std::runtime_error("noise shape");
-        if(std::fread(ea.data(),1,m*32,stdin)!=m*32||std::fread(fb.data(),1,n*32,stdin)!=n*32)throw std::runtime_error("noise input truncated");
+        // F and both range gates are not known until after reading E.
+        // Only a post-oracle nested K can be eligible for the pinned path.
+        const bool stage_e=nested_k2&&nested&&first_compact_checked&&m==next_rank::rows&&
+            previous_f!=0&&previous_f==jobs.begin()->first;
+        if(stage_e)q64.begin(jobs.begin()->first,seq);else q64.reset();
+        uint8_t* e_host=stage_e?early.host+EarlyAProducer::e_offset:ea.data();
+        if(std::fread(e_host,1,m*32,stdin)!=m*32||std::fread(fb.data(),1,n*32,stdin)!=n*32)throw std::runtime_error("noise input truncated");
         // E and F have arrived; the authenticated noise tensor depends only on
         // E/F and their metadata, never on the raw plane or quantization scales.
         bool cached=last_f==fb;
         const bool narrow=nested&&cached&&m==next_rank::rows&&n==next_rank::cols&&
-            next_rank_range(ea.data(),next_rank::ea_len)&&next_rank_range(fb.data(),next_rank::fb_len);
+            next_rank_range(e_host,next_rank::ea_len)&&next_rank_range(fb.data(),next_rank::fb_len);
         // The host only offers a successor of the same epoch, generation,
         // Job and resident B. Require the prior exact successor as current
         // parent, plus current full F equality and both byte-range scans.
         const bool retain_f=nested_k2&&nested&&narrow&&first_compact_checked;
         const bool reuse_f=retain_f&&previous_f!=0&&previous_f==jobs.begin()->first;
+        if(stage_e&&!reuse_f){
+            std::memcpy(ea.data(),e_host,m*32);
+            e_host=ea.data(); // Cold or out-of-range: original synchronous path.
+        }
         auto produce_noise=[&](){
-            ck(cudaMemcpy(a.p,ea.data(),m*32,cudaMemcpyHostToDevice));
+            if(reuse_f){
+                early.default_pending=true;
+                ck(cudaMemcpyAsync(a.p,e_host,m*32,cudaMemcpyHostToDevice,nullptr));
+            }else ck(cudaMemcpy(a.p,e_host,m*32,cudaMemcpyHostToDevice));
             if(narrow&&first_compact_checked){
                 // In each plane E is the prefix. On a hit keep only the
                 // already packed F suffix; the full stride does not change.
@@ -291,9 +426,13 @@ static int gpu_loop26(int dev){
         // Only L: enqueue the entire raw upload before the potentially
         // blocking E/F cudaMemcpy. This never uses the prior scan's input.
         if(fastA&&!nested)produce_noise();
+        if(reuse_f)q64.mark(1);
         if(std::fread(raw_host,1,cells,stdin)!=cells)throw std::runtime_error("quant raw truncated");
+        if(reuse_f)q64.mark(2);
         if(fastA)ck(cudaMemcpyAsync(raw.p,raw_host,cells,cudaMemcpyHostToDevice,early.upload));
+        if(reuse_f)q64.mark(3);
         if(std::fread(meta_host,4,m*3,stdin)!=m*3)throw std::runtime_error("quant metadata truncated");
+        if(reuse_f)q64.mark(4);
         std::shared_ptr<Buffer<uint8_t>> store;
         if(fastA) {
             ck(cudaMemcpyAsync(rows.p,meta_host,m*12,cudaMemcpyHostToDevice,early.upload));
@@ -328,7 +467,18 @@ static int gpu_loop26(int dev){
             ck(cudaMemcpyAsync(store->p,quant.p,cells,cudaMemcpyDeviceToDevice));
         }
         quant_samples27<<<1,64>>>(store->p,qsample.p,cells);ck(cudaGetLastError());
-        uint8_t check[64];ck(cudaMemcpy(check,qsample.p,64,cudaMemcpyDeviceToHost));
+        uint8_t local_check[64];
+        uint8_t* check=reuse_f?early.host+EarlyAProducer::check_offset:local_check;
+        if(reuse_f){
+            // Same default stream as E, pack, the upload wait, quant and samples.
+            // This event is not the scan fence. Never request the digest here.
+            ck(cudaMemcpyAsync(check,qsample.p,64,cudaMemcpyDeviceToHost,nullptr));
+            ck(cudaEventRecord(early.sampled,nullptr));
+            q64.mark(5);
+            ck(cudaEventSynchronize(early.sampled));
+            early.default_pending=false;
+            q64.mark(6);
+        }else ck(cudaMemcpy(check,qsample.p,64,cudaMemcpyDeviceToHost));
         if(cal)ck(cudaMemcpy(hq.data(),store->p,cells,cudaMemcpyDeviceToHost));
         if(fastA && cal)std::fprintf(stderr,"[ADA_A5_EARLY_Q] first_live_A=1 rows=1600 retained=1 direct_quant=1 legacy_B=1\n");
         if(m==1600){if(jobs.count(seq))throw std::runtime_error("duplicate A");jobs[seq].a=store;}
@@ -337,7 +487,7 @@ static int gpu_loop26(int dev){
         // Check 64 cells against independent scalar exact noise and host FP8 rounding.
         for(int z=0;z<16;++z){
             size_t i=(size_t(z)*(cells/4-1)/15)*4,r=i/n;float av,bv;std::memcpy(&av,&meta_host[r*3],4);std::memcpy(&bv,&meta_host[r*3+1],4);
-            float f[4];for(int j=0;j<4;++j){uint32_t u=dot(ea.data()+r*32,fb.data()+((i+j)%n)*32,32);float v;std::memcpy(&v,&u,4);f[j]=std::fma(bv,v,av*float(int8_t(raw_host[i+j])));}
+            float f[4];for(int j=0;j<4;++j){uint32_t u=dot(e_host+r*32,fb.data()+((i+j)%n)*32,32);float v;std::memcpy(&v,&u,4);f[j]=std::fma(bv,v,av*float(int8_t(raw_host[i+j])));}
             uint32_t cb;std::memcpy(&cb,&f[0],4);bool coin=((cb>>8)&127)<112;
             for(int j=0;j<4;++j){uint32_t u;std::memcpy(&u,&f[j],4);uint8_t q=encode_fp8_host26(u);uint32_t mt=meta_host[r*3+2];
                 uint8_t want=(coin&&(q&127)<(mt&255))?uint8_t((q&128)|((mt>>8)<<3)|(q&7)|1):q;
@@ -357,9 +507,10 @@ static int gpu_loop26(int dev){
         if(cal){if(std::fwrite(hq.data(),1,cells,stdout)!=cells)throw std::runtime_error("quant calibration output failed");}else if(std::fputc(0xa7,stdout)==EOF)throw std::runtime_error("quant ack failed");if(std::fflush(stdout))throw std::runtime_error("quant flush failed");
         std::fprintf(stderr,"[QUANT26_GPU] device=%d rows=%u cols=%d cached_F=%d exact_cells=64 PASS\n",dev,m,n,int(cached));
         if(nested)std::fprintf(stderr,"[ADA_L_RANK_Q2_EXACT] seq=%u compact=%d full_ef=%d\n",seq,int(narrow),int(narrow));
-        // Prior default-stream work is complete (synchronous D2H); 64
+        // Prior default-stream work is complete (D2H finished); 64
         // checks and the Q ack passed. Never publish the first oracle.
         if(retain_f)pending_f=seq;
+        if(reuse_f)q64.mark(7);
     };
     while(std::fgets(cmd,sizeof(cmd),stdin)){
         std::string line(cmd);while(!line.empty()&&(line.back()=='\n'||line.back()=='\r'))line.pop_back();
@@ -419,9 +570,11 @@ static int gpu_loop26(int dev){
             // successful pinned P0 response. N has no pending owner.
             ready_f=post_k?pending_f:0;pending_f=0;
             quoted=true;require_p0=false;
+            if(post_k)q64.p0(last_k2,ready_f);else q64.reset();
             continue;
         }
         if(line.rfind("D ",0)==0){
+            q64.reset();
             ready_f=pending_f=0;
             const auto seq=std::stoul(line.substr(2));
             if(jobs.erase(seq)!=1)throw std::runtime_error("stale resident sequence missing");
@@ -528,7 +681,7 @@ static int gpu_loop26(int dev){
                     }catch(...){
                         (void)cudaStreamSynchronize(early.scan);
                         (void)cudaStreamSynchronize(early.upload);
-                        (void)cudaStreamSynchronize(nullptr);
+                        if(cudaStreamSynchronize(nullptr)==cudaSuccess)early.default_pending=false;
                         throw;
                     }
                 }

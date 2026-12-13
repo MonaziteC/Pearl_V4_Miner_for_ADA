@@ -317,7 +317,7 @@ std::thread_local! {
 }
 // Intentionally no header/parent/target, transcript key, nonce, lease or files.
 pub struct UnboundA { raw:Vec<u8>, meta:Vec<[u32;3]>, recycle:Option<RawReturn>,
-    pub rng_us:u128, pub meta_us:u128, pub fused:bool, pub os16_ns:Option<(u128,u128)> }
+    pub rng_us:u128, pub meta_us:u128, pub fused:bool }
 pub fn prepare_unbound_a(keep:impl Fn()->bool)->Result<Option<UnboundA>>{
     let begin=Instant::now();
     let Some(raw)=random_plane_while(M,&keep) else{return Ok(None);};
@@ -327,7 +327,7 @@ pub fn prepare_unbound_a(keep:impl Fn()->bool)->Result<Option<UnboundA>>{
     let meta=metadata(&raw,M)?;
     let meta_us=begin.elapsed().as_micros();
     if !keep(){return Ok(None);}
-    Ok(Some(UnboundA{raw,meta,recycle:None,rng_us,meta_us,fused:false,os16_ns:None}))
+    Ok(Some(UnboundA{raw,meta,recycle:None,rng_us,meta_us,fused:false}))
 }
 // J-only unbound A. The two integer reductions piggyback on the triangular
 // conversion; no second traversal of the plane, extra draw, or new worker.
@@ -388,12 +388,6 @@ fn unit_a_norms(stats:Vec<(u32,u8)>)->Result<Vec<(u16,u16)>>{
     }).collect()
 }
 pub fn prepare_unbound_a_j1(keep:impl Fn()->bool)->Result<Option<UnboundA>>{
-    prepare_unbound_a_fused::<false>(keep,None)
-}
-pub fn prepare_unbound_a_os16(keep:impl Fn()->bool,phase:Option<usize>)->Result<Option<UnboundA>>{
-    prepare_unbound_a_fused::<true>(keep,phase)
-}
-fn prepare_unbound_a_fused<const OS16:bool>(keep:impl Fn()->bool,phase:Option<usize>)->Result<Option<UnboundA>>{
     #[cfg(target_arch="x86_64")]
     if v86_has_avx2(){
         const _:()=assert!(M==1600 && M%2==0 && 4*K==16384);
@@ -406,34 +400,19 @@ fn prepare_unbound_a_fused<const OS16:bool>(keep:impl Fn()->bool,phase:Option<us
                 .unwrap_or_else(||vec![0u8;M*K]);
             (v,tx.clone())
         });
-        let mut rng=(!OS16).then(rand::rng);
+        let mut rng=rand::rng();
         let mut entropy=[0u8;16384];
         let mut stats=Vec::with_capacity(M);
-        let mut os16_ns=phase.map(|_|(0u128,0u128));
-        let mut next=phase.unwrap_or(usize::MAX);
-        // K2 changes only the source of private A bytes, not their mapping.
-        // Probe 8 of 800 row pairs on sparse planes; no clocks on other pairs.
-        for (i,dst) in raw.chunks_mut(entropy.len()/2).enumerate(){
+        // Keep random_plane_while's thread-local stream, one cancellation
+        // check and one 16384-byte fill per 8192 output bytes (two rows).
+        for dst in raw.chunks_mut(entropy.len()/2){
             if !keep(){return Ok(None);}
-            let probe=OS16&&i==next;
-            let begin_fill=probe.then(Instant::now);
-            if let Some(rng)=rng.as_mut(){
-                rng.fill_bytes(&mut entropy[..dst.len()*2]);
-            }else{
-                OsRng.try_fill_bytes(&mut entropy[..dst.len()*2]).context("K2 ahead OS entropy unavailable")?;
-            }
-            let begin_tri=probe.then(Instant::now);
+            rng.fill_bytes(&mut entropy[..dst.len()*2]);
             for (row,pairs) in dst.chunks_exact_mut(K).zip(entropy.chunks_exact(2*K)){
                 let row=<&mut [u8;K]>::try_from(row).expect("whole A row");
                 let pairs=<&[u8;2*K]>::try_from(pairs).expect("whole entropy row");
                 // AVX2 was checked above; immutable entropy and output do not alias.
                 stats.push(unsafe{triangular_row(row,pairs)});
-            }
-            if let (Some(a),Some(b),Some((fill,tri)))=(begin_fill,begin_tri,os16_ns.as_mut()){
-                let end=Instant::now();
-                *fill+=b.duration_since(a).as_nanos();
-                *tri+=end.duration_since(b).as_nanos();
-                next+=100;
             }
         }
         if !keep(){return Ok(None);}
@@ -443,7 +422,7 @@ fn prepare_unbound_a_fused<const OS16:bool>(keep:impl Fn()->bool,phase:Option<us
         let meta=metadata_norms(unit_a_norms(stats)?.into_iter())?;
         let meta_us=begin.elapsed().as_micros();
         if !keep(){return Ok(None);}
-        return Ok(Some(UnboundA{raw,meta,recycle:Some(recycle),rng_us,meta_us,fused:true,os16_ns}));
+        return Ok(Some(UnboundA{raw,meta,recycle:Some(recycle),rng_us,meta_us,fused:true}));
     }
     // Does not relax session admission; directly use the canonical scalar
     // conversion and exact_norms if this helper is used without AVX2.
@@ -722,5 +701,99 @@ mod pipeline_verifier_tests{
         let out=official_pair(||{calls.fetch_add(1,Ordering::SeqCst);Ok(11u128)},
                               ||{calls.fetch_add(1,Ordering::SeqCst);Err::<u128,_>(anyhow::anyhow!("sample mismatch"))});
         assert!(out.is_err());assert_eq!(calls.load(Ordering::SeqCst),2);
+    }
+}
+
+// Optional Windows policy for private compute workers only. Do not use this
+// on the GPU owner, pool transport, controller, or via a process-wide API.
+pub mod cpu_eco {
+    use std::{marker::PhantomData, rc::Rc};
+
+    #[cfg(windows)]
+    #[repr(C)]
+    struct ThreadPowerThrottlingState {
+        version: u32,
+        control_mask: u32,
+        state_mask: u32,
+    }
+
+    // These match THREAD_INFORMATION_CLASS and THREAD_POWER_THROTTLING_STATE.
+    #[cfg(windows)]
+    const THREAD_POWER_THROTTLING: i32 = 3;
+    #[cfg(windows)]
+    const CURRENT_VERSION: u32 = 1;
+    #[cfg(windows)]
+    const EXECUTION_SPEED: u32 = 1;
+    #[cfg(windows)]
+    const _: () = assert!(std::mem::size_of::<ThreadPowerThrottlingState>() == 12);
+
+    #[cfg(windows)]
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThread() -> *mut std::ffi::c_void;
+        fn SetThreadInformation(
+            thread: *mut std::ffi::c_void,
+            class: i32,
+            info: *mut std::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+
+    #[cfg(windows)]
+    fn apply(use_eco: bool) -> bool {
+        // Both masks zero restore Windows' automatic policy; (1, 0)
+        // explicitly requests high QoS and would not be restoration.
+        let mask = if use_eco { EXECUTION_SPEED } else { 0 };
+        let mut state = ThreadPowerThrottlingState {
+            version: CURRENT_VERSION,
+            control_mask: mask,
+            state_mask: mask,
+        };
+        // The current-thread pseudo handle needs no close. The state is a
+        // live ABI-sized input for the duration of this synchronous call.
+        unsafe {
+            SetThreadInformation(
+                GetCurrentThread(),
+                THREAD_POWER_THROTTLING,
+                (&mut state as *mut ThreadPowerThrottlingState).cast(),
+                std::mem::size_of::<ThreadPowerThrottlingState>() as u32,
+            ) != 0
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn apply(_use_eco: bool) -> bool { false }
+
+    /// A guard is not Send or Sync: it changes only the creating thread.
+    #[must_use]
+    pub struct ThreadEco {
+        armed: bool,
+        _thread_only: PhantomData<Rc<()>>,
+    }
+
+    impl ThreadEco {
+        pub fn enable() -> Option<Self> {
+            if apply(true) {
+                Some(Self { armed: true, _thread_only: PhantomData })
+            } else {
+                None
+            }
+        }
+
+        /// Returns whether Windows accepted an explicit return to its default
+        /// policy. A failed call is reported even if Drop's retry succeeds.
+        pub fn restore(mut self) -> bool {
+            let restored = !self.armed || apply(false);
+            if restored { self.armed = false; }
+            restored
+        }
+    }
+
+    impl Drop for ThreadEco {
+        fn drop(&mut self) {
+            if self.armed {
+                let _ = apply(false);
+            }
+        }
     }
 }
