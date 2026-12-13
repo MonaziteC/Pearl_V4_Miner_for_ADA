@@ -1,1 +1,1 @@
-S1-C2: build and audit the standalone shortened-live-range S1 Windows DLL under the original zero-spill gate.
+S1-I128: build standalone S1-C2 with the audited 128-window packed counter. Windows DLL and audit only; zero-spill gate unchanged.
