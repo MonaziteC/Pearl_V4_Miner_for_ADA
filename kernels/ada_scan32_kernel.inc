@@ -147,9 +147,7 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
     if constexpr(V79_ARM==319){
         const unsigned row0=wr*16+g,col0=64+wc*32+2*t;
         const unsigned rA=16u*row0+1024u*(row0&3u)+v75_shared(tags);
-        // B1: share the unadjusted B base across metadata and replay.
-        // col0 already contributes 1024 B; the other 3136 B go in ob.
-        const unsigned rB=16u*col0+1024u*(col0&3u)+v75_shared(tags);
+        const unsigned rB=16u*col0+1024u*(col0&3u)+v75_shared(tags)+3136u;
         asm volatile("mov.u32 %0,%1;" : "=r"(da0):"r"(rA));
         asm volatile("mov.u32 %0,%1;" : "=r"(db0):"r"(rB));
           // Three-plane integer projection and fused tags: 11264 B/side/window. Each half CTA owns one entire side.
@@ -448,7 +446,20 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                 auto project = [&](auto plane, int (&d)[4]){
                     constexpr int p=decltype(plane)::value;
                     if(j==0) aq[p]=v70_a_matrix<p==2?0:32*p>(p==2?aw:av);
-                    const BFrag f=v73_bsingle((p==2?bw:bv+32*p)+128*j);
+                    unsigned baddr=(p==2?bw:bv+32*p)+128*j;
+                    if constexpr(p==2){
+                        if(j==1){
+                            // J1.W only: S1's restored prefix/64 is zero or
+                            // has magnitude >= 2^-24. The unsigned OR is 0
+                            // or >=32, so either clamped endpoint gives qb.
+                            uint32_t gated;
+                            asm volatile("{ .reg .u32 s; or.b32 s,%2,%3; "
+                                         "shf.r.clamp.b32 %0,%1,%1,s; }"
+                                : "=r"(gated) : "r"(qb),"r"(prev[0][0]),"r"(prev[0][1]));
+                            baddr=v75_shared(enc)+12608u+gated;
+                        }
+                    }
+                    const BFrag f=v73_bsingle(baddr);
                     adj_mma8(aq[p],f,d);
                 };
                 auto anchor = [&](auto level){
@@ -467,15 +478,14 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                 for(int i=0;i<4;++i){
                     asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
                 }
-                const unsigned ob=3136u+128u*unsigned(j);
-                const auto bp0=a2p(db0+ob+delta);
-                const auto bp1=a2p(db0+ob+1040u+delta);
+                const auto bp0=a2p(db0+j*128u+delta);
+                const auto bp1=a2p(db0+j*128u+1040u+delta);
 #pragma unroll
                 for(int q=0;q<4;q+=2){
                     const bool use_xh=(j==3||q==2);
                     uint32_t x0=use_xh?__float_as_uint(anchors[q]):(__float_as_uint(anchors[q])>>3)|(1u<<30);
                     uint32_t x1=use_xh?__float_as_uint(anchors[q+1]):(__float_as_uint(anchors[q+1])>>3)|(1u<<30);
-                    a2_tri(use_xh,j==3&&q==2,da0,db0,q*64u,ob,
+                    a2_tri(use_xh,j==3&&q==2,da0,db0,q*64u,j*128u,
                            a2p(da0+q*64u+delta),bp0,bp1,x0,x1,
                            prev[j][q],prev[j][q+1],64*vv[q],mm[q],64*vv[q+1],mm[q+1]);
                 }
