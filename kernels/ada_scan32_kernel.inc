@@ -161,21 +161,14 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
 
           const unsigned line=kline+((kline&1024u)>>6),xy=line+side*4160u;
           const unsigned ww=xy+1024u*(tx&2u);
-          // I128: carry the window in the copy descriptor. 8*n fits
-          // below bit 10; the side bit and both panel bounds stay disjoint.
-          const unsigned src=tile*(128u*11264u)+(kline>>1);
+          const unsigned src=tile*(128u*11264u)+kline;
           const unsigned px=src|(side<<31);
           const unsigned py=(qa<<19)|(qb<<10)|ww;
           asm volatile("mov.u32 %0,%1;" : "=r"(pc319): "r"(px));
           asm volatile("mov.u32 %0,%1;" : "=r"(pd319): "r"(py));
     }
-    // Only the fixed arm319 path stops at the cursor wrap below.
-    static_assert(V79_ARM!=319 || (FIXED_OUTPUT && !V66_PREFETCH && !PIPELINE_DIAG && !GRID_DIAG),
-                  "I128 requires the fixed 4096-wide arm319");
-    for(int s=0;V79_ARM==319 || s<ng;s+=int(V79_ARM!=319)){
-#else
-    for(int s=0;s<ng;++s){
 #endif
+    for(int s=0;s<ng;++s){
         uint8_t (*a_home)[32]=src;
         if constexpr(V66_PREFETCH)if(v66::bank(s))a_home=prior;
         bool diag_sample=(s&15)==0;
@@ -185,17 +178,16 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
         if constexpr(V79_ARM==319){
 
           const auto panel=reinterpret_cast<const uint8_t*>((pc319>>31)?bm:am);
-          // pc319[9:0] is 8*n; the second copy restores the 16-byte lane.
-          const uint8_t* base=panel+((pc319&0x0fffffffu)+(pc319&1023u));
+          const uint8_t* base=panel+((pc319&0x0fffffffu)+s*11264u);
           const unsigned ww=pd319&0x3fffu;
-          const unsigned xy=ww-128u*(pc319&16u);
-          const unsigned ws=ww+128u*(pc319&8u);
+          const unsigned xy=ww-64u*(pc319&32u);
+          const unsigned ws=ww+64u*(pc319&16u);
           const unsigned de=v75_shared(enc)+xy,dt=v75_shared(tags)+xy;
           const unsigned dw=v75_shared(enc)+8320u;
           v75_copy(de,base);v75_copy(de+2080u,base+2048u);
           v75_copy(dw+ww,base+4096u);
           v75_copy(dt,base+6144u);v75_copy(dt+2080u,base+8192u);
-          if(!(pc319&512u)) v75_copy(dw+ws+32u,base+10240u);
+          if(!(pc319&1024u)) v75_copy(dw+ws+32u,base+10240u);
           asm volatile("cp.async.commit_group;":::"memory");
         }else {
 #endif
@@ -467,6 +459,12 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                 project(V70Plane<0>{},vv);project(V70Plane<1>{},uu);
                 for (int i=0;i<4;i++)mm[i]=vv[i];
                 project(V70Plane<2>{},mm);
+                // H4: finish both pairs' high words before the first replay.
+                // No later consumer needs uu or the old mm for this strip.
+#pragma unroll
+                for(int i=0;i<4;++i){
+                    asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
+                }
                 const auto bp0=a2p(db0+j*128u+delta);
                 const auto bp1=a2p(db0+j*128u+1040u+delta);
 #pragma unroll
@@ -474,12 +472,9 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                     const bool use_xh=(j==3||q==2);
                     uint32_t x0=use_xh?__float_as_uint(anchors[q]):(__float_as_uint(anchors[q])>>3)|(1u<<30);
                     uint32_t x1=use_xh?__float_as_uint(anchors[q+1]):(__float_as_uint(anchors[q+1])>>3)|(1u<<30);
-                    int h0,h1;
-                    asm volatile("mad.lo.s32 %0,%1,241,%2;" : "=r"(h0):"r"(uu[q]),"r"(mm[q]));
-                    asm volatile("mad.lo.s32 %0,%1,241,%2;" : "=r"(h1):"r"(uu[q+1]),"r"(mm[q+1]));
                     a2_tri(use_xh,j==3&&q==2,da0,db0,q*64u,j*128u,
                            a2p(da0+q*64u+delta),bp0,bp1,x0,x1,
-                           prev[j][q],prev[j][q+1],64*vv[q],h0,64*vv[q+1],h1);
+                           prev[j][q],prev[j][q+1],64*vv[q],mm[q],64*vv[q+1],mm[q+1]);
                 }
             }
         }else
@@ -866,14 +861,6 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
         // The existing end barrier makes other lanes' copies visible before reuse.
         __syncthreads();
         if constexpr(PIPELINE_DIAG)if(diag_sample)diag_cycles[5]+=uint32_t(clock64())-diag_clock;
-#if defined(ADA_SCAN32_V79_BODY)
-        if constexpr(V79_ARM==319){
-            // After the completed window, bits [16:10] = 11*(s+1) mod 128.
-            // All lanes first return to zero after exactly 128 windows.
-            asm volatile("add.u32 %0,%0,11264;" : "+r"(pc319));
-            if(!(pc319&0x1fc00u))break;
-        }
-#endif
     }
         if constexpr(PROFILE)if(lane==0&&stats){
             atomicAdd(&stats->calls,local_stats.calls);atomicAdd(&stats->all_clear,local_stats.all_clear);
