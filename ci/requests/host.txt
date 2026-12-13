@@ -1,1 +1,1 @@
-CleanA: one Windows production-host candidate; verify opt-in via independent live qualification. Reuse the existing NQBlock DLL.
+CleanA: compile the reviewed Windows host with all source fingerprints corrected. Reuse NQBlock DLL unchanged.
