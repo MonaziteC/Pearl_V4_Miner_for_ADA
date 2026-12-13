@@ -1,1 +1,1 @@
-S1-H4-B5-ZH: build B5 with early projection sum only; no J1W/B1. Existing resource and fixed-work gates.
+S1-H4-B5-ZH-NRXH8: compile NR and XH8 only, no TN. Compare against ZH and retain exact correctness and resource gates.
