@@ -1,1 +1,1 @@
-S1-H4-B5-J1W: build with only a dependency on j1.W on B5, no B1; original gates and B5 fixed-path cap.
+S1-H4-B5-ZH: build B5 with early projection sum only; no J1W/B1. Existing resource and fixed-work gates.
