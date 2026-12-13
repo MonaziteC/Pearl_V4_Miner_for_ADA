@@ -1,1 +1,1 @@
-Build the approved J3K4 fused anchor load on the NR+TN 4x2 baseline. Windows SM89 audit; no runtime test.
+Build the approved J12VU4 fused projection loads on J3K4. Windows SM89 audit; no runtime test.
