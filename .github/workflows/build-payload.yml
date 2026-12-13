@@ -460,7 +460,25 @@ jobs:
           P("build/audit/rtz-final.json").write_text(json.dumps(identity,indent=2),encoding="utf-8")
           P("build/audit/ada763-jfs-arm319.sass").write_text(disasm,encoding="utf-8")
           geo,ngeo=new[g]
-          geodis=run("cuobjdump","--dump-sass","--function",g.removeprefix(".text."),str(fresh))
+          geo_symbol=g.removeprefix(".text.")
+          def geo_section(s):
+              headers=list(re.finditer(r"(?m)^\s*Function\s*:\s*([^\r\n]+)",s))
+              match=[(i,h) for i,h in enumerate(headers) if h[1].strip()==geo_symbol]
+              if len(match)!=1:return ""
+              i,h=match[0]
+              return s[h.start():headers[i+1].start() if i+1<len(headers) else len(s)]
+          geo_filtered=run("cuobjdump","--dump-sass","--function",geo_symbol,str(fresh))
+          geodis=geo_section(geo_filtered)
+          geo_binary=list(struct.iter_unpack("<QQ",geo))
+          def geo_rows(s):
+              return [(int(pc,16),int(w0,16),int(w1,16)) for pc,w0,w1 in re.findall(r"/\*([0-9a-fA-F]+)\*/[^\r\n;]+;\s*/\*\s*(0x[0-9a-fA-F]+)\s*\*/\s*/\*\s*(0x[0-9a-fA-F]+)\s*\*/",s)]
+          def geo_fidelity(s):
+              rows=geo_rows(s)
+              return bool(rows) and len(rows)<=len(geo_binary) and all(pc==16*i and (w0,w1)==geo_binary[i] for i,(pc,w0,w1) in enumerate(rows)) and all(w0&0xfff==0x918 for w0,_ in geo_binary[len(rows):])
+          if not geo_fidelity(geodis):
+              geodis=geo_section(run("cuobjdump","--dump-sass",str(fresh)))
+          print("C3P831_DISASM",geo_symbol,"decoded",len(geo_rows(geodis)),"elf_sites",len(geo_binary))
+          assert geo_fidelity(geodis),"Missing or incomplete exact C3P831 SASS symbol"
           print("C3P831_KERNEL",g,"registers",ngeo,"local-opcodes",stats_nomove_local(geo))
           geo_ins=geodis.splitlines()
           geo_local=[i for i,line in enumerate(geo_ins) if re.search(r'\b(?:LDL|STL)\b',line)]
@@ -473,7 +491,10 @@ jobs:
               assert props and tuple(map(int,props.groups()))==(0,0,0,ngeo,24960), "C3P831 failed the exact Windows resource gate"
           assert independent.get(g)==(geo,ngeo) and 0<ngeo<=80 and stats_nomove_local(geo)==0
           assert not re.search(r"\b(?:LDL|STL)\b",geodis)
-          assert all(op in geodis for op in ("ELi831EEv","IMMA","HMMA","LDGSTS","BAR.SYNC","DEPBAR"))
+          geo_ops=Counter(re.findall(r"/\*[0-9a-fA-F]+\*/\s+(?:@!?[A-Z0-9]+\s+)?([A-Z][A-Z0-9.]*)\b",geodis))
+          missing=[op for op in ("IMMA","HMMA","LDGSTS","BAR.SYNC","DEPBAR") if not any(k.startswith(op) for k in geo_ops)]
+          print("C3P831_OPS",dict(sorted(geo_ops.items())),"missing",missing)
+          assert not missing,("Missing exact C3P831 op families",missing)
           P("build/audit/ada-c3p831.sass").write_text(geodis,encoding="utf-8")
           identity["c3p831"]={"text_sha256":sha(geo),"registers":ngeo,"shared_bytes":24960,"threads":384,"cta_count":2675,"occupancy_required_live":2,"admission_tested_live":False}
           P("build/audit/rtz-final.json").write_text(json.dumps(identity,indent=2),encoding="utf-8")
