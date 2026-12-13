@@ -1,1 +1,1 @@
-S1-I128: build standalone S1-C2 with the audited 128-window packed counter. Windows DLL and audit only; zero-spill gate unchanged.
+S1-H4: build only C2 plus early projection sums, no I128; original Windows payload and native gate.
