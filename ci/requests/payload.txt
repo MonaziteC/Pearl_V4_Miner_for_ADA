@@ -1,1 +1,1 @@
-C3P831 R3: reconstruct the two A addresses from the current R2 shared page, retaining the original resources, layout, synchronization and proof gates.
+C3P831 R3 audit-only retry: same kernel and host bytes, exact ELF instruction comparison and explicit opcode diagnostics. Preserve all original resource and proof gates.
