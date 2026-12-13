@@ -70,7 +70,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or ($drift -join ',') -ne 'zk-pow/src/v4/api/quantization.rs,zk-pow/src/v4/api/utils.rs,zk-pow/src/v4/api/verify.rs') { throw 'Changes outside the official adapter anchor' }
           $state='official-v4/zk-pow/examples/ada_online_pipeline/state.rs'
           $pipe='official-v4/zk-pow/examples/ada_online_pipeline/run.rs'
-          if ((git hash-object -- $state) -ne '3ca969a804d1346517eb49f269bb9b5896b893a6' -or (git hash-object -- $pipe) -ne 'bfd0524b38a69f05139ab254f9699410bed14fd9') { throw 'Generated source differed from reviewed input' }
+          if ((git hash-object -- $state) -ne '3ca969a804d1346517eb49f269bb9b5896b893a6' -or (git hash-object -- $pipe) -ne 'cd5a446fe234596a23e0829af7d68047b910bbfe') { throw 'Generated source differed from reviewed input' }
           $lock = Get-Item official-v4/zk-pow/Cargo.lock
           Push-Location official-v4/zk-pow
           try {
@@ -92,6 +92,7 @@ jobs:
           assert b"ADA_HOST_FIXED_RANK32" in d and b"[ADA_HOST_ABBA" not in d and b"b_cache_slots=320 b_cache_mode=Expanded" in d
           assert b"[ADA_PAIR8_QUALIFIED]" in d and b"Pair8 B200 prefix mismatch" in d
           assert b"creating K2 A preparation pool" in d and b"ada-open-zero" in d and b"ada-open-random" in d
+          assert b"[ADA_CLEAN_A]" in d and b"clean_a=" in d and b"CleanA independent A mismatch" in d
           def call(*args):
               return subprocess.run([str(p),*args],capture_output=True,text=True,timeout=10)
           v=call("--version"); h=call("--help"); old=call("--serial")
@@ -101,7 +102,7 @@ jobs:
           assert b"ADA_K2_IO" in d and b"ADA_ACK_REPLY" in d and b"ADA_PAIR_COMPUTE" in d
           assert all(m in d for m in (b"[KG2]",b"[KL2]",b"[KT2]",b"[KC2]"))
           assert old.returncode!=0
-          print("CPU20_APOOL2_O3 PE64_CLI_PASS GPU_AND_POOL_NOT_RUN")
+          print("CPU20_CLEANA PE64_CLI_PASS GPU_AND_POOL_NOT_RUN")
           '@ | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Seal only the newly built V92 EXE
