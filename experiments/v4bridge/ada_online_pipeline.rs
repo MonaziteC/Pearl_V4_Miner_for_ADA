@@ -92,15 +92,7 @@ struct Prepared{lease:Lease,plan:work::PipelinePlan}
 struct Scanned{lease:Lease,committed:work::Work,frame:Option<SampleFrame>}
 struct Checked{lease:Lease,committed:work::Work,hits:Vec<u8>}
 enum Event{Prepared(Prepared),Scanned(Scanned),Checked(Checked),Stale(Key,Stage),Fault(anyhow::Error)}
-// Scheduling hints only. Neither disable switch is a lease or verification gate.
-#[derive(Default)]
-struct EcoSession{
-    ready_epoch:AtomicU64,
-    ahead_off:AtomicBool, ahead_attempts:AtomicU64, ahead_ok:AtomicU64, ahead_restore_failed:AtomicBool,
-    verify_off:AtomicBool, verify_restore_failed:AtomicBool,
-    verify_attempts:AtomicU64, verify_ok:AtomicU64,
-}
-#[derive(Default)] struct Live{epoch:Arc<AtomicU64>,generation:AtomicU64,quit:AtomicBool,eco:EcoSession}
+#[derive(Default)] struct Live{epoch:Arc<AtomicU64>,generation:AtomicU64,quit:AtomicBool}
 impl Live{
     fn current(&self,k:Key)->bool{!self.quit.load(Ordering::Acquire)&&self.epoch.load(Ordering::Acquire)==k.epoch}
     fn candidate_current(&self,k:Key,stamp:Stamp)->bool{
@@ -114,39 +106,23 @@ fn one_use<T>(slot:&mut Option<(u64,u32,u64,T)>,epoch:u64,bits:u32,generation:u6
 }
 // One demand -> one unbound plane. This producer has no Work, proof,
 // sequence authority, resident B cache, GPU handle or pool access.
-type Spare=(u64,u32,u64,(work::UnboundA,CpuUs,Span,bool));
+type Spare=(u64,u32,u64,(work::UnboundA,CpuUs,Span));
 struct Ahead {
-    request:SyncSender<(Key,Stamp,bool)>,
+    request:SyncSender<(Key,Stamp)>,
     reply:Receiver<Result<Option<Spare>>>,
     pending:bool,
 }
-fn ahead_worker(rx:Receiver<(Key,Stamp,bool)>,tx:SyncSender<Result<Option<Spare>>>,live:&Live,origin:Instant,framed:bool){
-    let eco=&live.eco;
-    while let Ok((k,stamp,offer))=rx.recv(){
+fn ahead_worker(rx:Receiver<(Key,Stamp)>,tx:SyncSender<Result<Option<Spare>>>,live:&Live,origin:Instant,framed:bool){
+    while let Ok((k,stamp))=rx.recv(){
         if live.quit.load(Ordering::Acquire){break;}
         let cpu=ThreadCpu::start(t87::sampled(k.seq.wrapping_add(1)));
         let mut span=Span::begin(origin.elapsed().as_micros());
         let keep=||live.candidate_current(k,stamp);
-        let attempt=offer&&keep()&&eco.ready_epoch.load(Ordering::Acquire)==k.epoch
-            &&!eco.ahead_off.load(Ordering::Acquire);
-        let guard=if attempt{work::cpu_eco::ThreadEco::enable()}else{None};
-        let accepted=guard.is_some();
         let input=if framed{work::prepare_unbound_a_j1(keep)}else{work::prepare_unbound_a(keep)};
-        let restored=guard.map(work::cpu_eco::ThreadEco::restore);
         let r=input.map(|a|{
-            span.end(origin); // ready: generation and explicit QoS restoration complete
-            a.map(|a|(k.epoch,k.bits,stamp.generation,(a,cpu.stop().map(|p|p.us()),span,accepted)))
+            span.end(origin);
+            a.map(|a|(k.epoch,k.bits,stamp.generation,(a,cpu.stop().map(|p|p.us()),span)))
         });
-        if attempt{
-            let n=eco.ahead_attempts.fetch_add(1,Ordering::Relaxed)+1;
-            if accepted{eco.ahead_ok.fetch_add(1,Ordering::Relaxed);}
-            let reason=match restored{Some(true)=>"enabled",Some(false)=>"restore_failed",None=>"enable_failed"};
-            if restored==Some(false){eco.ahead_restore_failed.store(true,Ordering::Release);}
-            if restored!=Some(true){eco.ahead_off.store(true,Ordering::Release);}
-            if n==1||restored!=Some(true){
-                trace!("[ADA_ECO_A] demand_seq={} attempted={n} accepted={} status={reason}",k.seq,u8::from(accepted));
-            }
-        }
         let failed=r.is_err();
         if tx.send(r).is_err()||failed{break;}
     }
@@ -157,7 +133,6 @@ fn prepare_worker(mut cache:work::Resident,rx:Receiver<Lease>,tx:SyncSender<Even
     let mut basis:Option<(u64,u64,Job,work::PipelineBasis)>=None;
     let mut queued=None;
     let mut spare:Option<Spare>=None;
-    let mut good_margins=0u8;
     loop{
         if let Some(a)=stage.as_mut().filter(|a|a.pending){
             // Only wait after the prior bound plan was handed to the controller.
@@ -189,36 +164,17 @@ fn prepare_worker(mut cache:work::Resident,rx:Receiver<Lease>,tx:SyncSender<Even
         let stamp=lease.stamp;
         let can_use=live.candidate_current(k,stamp);
         let input=if can_use{one_use(&mut spare,k.epoch,k.bits,stamp.generation)}else{spare.take();None};
-        let k2=cfg!(windows)&&matches!(&lease.io,LeaseIo::K2);
-        if k2{
-            if let Some((_,_,span,accepted))=&input{
-                // Same origin as the reservation. Never take one_use success
-                // as proof of spare time: reply.recv can itself have waited.
-                let consume=origin.elapsed().as_micros();
-                let reserve=lease.times.reserve_us;
-                let margin=reserve.saturating_sub(span.b);
-                let dispatch=consume.saturating_sub(reserve);
-                let timely=margin>=1_000&&dispatch<1_000;
-                good_margins=if timely{good_margins.saturating_add(1)}else{0};
-                if *accepted&&!timely&&!live.eco.ahead_off.swap(true,Ordering::AcqRel){
-                    trace!("[ADA_ECO_A] seq={} status=disabled reason=late ready_us={} reserve_us={reserve} consume_us={consume}",k.seq,span.b);
-                }
-                if k.seq&63==3{
-                    trace!("[ADA_ECO_A_WINDOW] seq={} accepted={} ready_us={} reserve_us={reserve} consume_us={consume} work_us={}",k.seq,u8::from(*accepted),span.b,span.us());
-                }
-            }else{good_margins=0;}
-        }
         if let Some(a)=stage.as_mut().filter(|_|can_use&&stamp.refill){
             // Refill under the *current* binding owner's exact metadata,
             // Merkle and noise work. one_use consumes or discards on change.
-            if a.request.try_send((k,stamp,k2&&good_margins>=8)).is_err(){
+            if a.request.try_send((k,stamp)).is_err(){
                 let _=tx.send(Event::Fault(anyhow::anyhow!("A producer refused its only request")));break;
             }
             a.pending=true;
         }
         let event=if !live.current(k){Event::Stale(k,Stage::Prepare)} else {
             lease.times.ahead_hit=input.is_some();
-            let input=input.map(|(a,cpu,span,_)|{
+            let input=input.map(|(a,cpu,span)|{
                 lease.times.unbound=span;
                 lease.times.ahead_fused=a.fused;
                 lease.times.ahead_rng=a.rng_us;lease.times.ahead_meta=a.meta_us;lease.times.ahead_cpu=cpu;a
@@ -259,7 +215,7 @@ fn prepare_worker(mut cache:work::Resident,rx:Receiver<Lease>,tx:SyncSender<Even
                 Err(TryRecvError::Empty)=>{
                     let cpu=ThreadCpu::start(t87::sampled(k.seq.wrapping_add(1)));
                     match work::prepare_unbound_a(||live.candidate_current(k,stamp)){
-                    Ok(Some(a))=>spare=Some((k.epoch,k.bits,stamp.generation,(a,cpu.stop().map(|p|p.us()),Span::default(),false))),
+                    Ok(Some(a))=>spare=Some((k.epoch,k.bits,stamp.generation,(a,cpu.stop().map(|p|p.us()),Span::default()))),
                     Ok(None)=>{},
                     Err(e)=>{let _=tx.send(Event::Fault(e.context("pipeline speculative exact A preparation")));break;}
                     }
@@ -422,21 +378,12 @@ fn gpu_window(mut gpu:Gpu,mut resident:Option<work::DeviceBIdentity>,rx:Receiver
 }
 // One immutable generation per authenticated identity, not one cold B320
 // per lane. Never rebind a live memo; old pairs retain their own Arc.
-struct PairTask{scan:Scanned,shared:Option<Arc<work::SampleMemo>>,eco_offer:bool}
+struct PairTask{scan:Scanned,shared:Option<Arc<work::SampleMemo>>}
 struct PairQueue{
-    tx:SyncSender<PairTask>, staged:bool, clean:Option<(Key,u8)>,
+    tx:SyncSender<PairTask>, staged:bool,
     epoch:Option<(u64,u64,Job,Arc<work::SampleMemo>)>,
 }
 impl PairQueue{
-    fn adjacent(&self,k:Key)->Option<u8>{
-        self.clean.and_then(|(prev,n)|(prev.epoch==k.epoch&&prev.bits==k.bits&&
-            prev.seq.checked_add(1)==Some(k.seq)).then_some(n))
-    }
-    fn observe(&mut self,k:Key,clean:bool,live:&Live){
-        let n=if clean{self.adjacent(k).unwrap_or(0).saturating_add(1)}else{0};
-        self.clean=clean.then_some((k,n));
-        live.eco.ready_epoch.store(if n>=64{k.epoch}else{0},Ordering::Release);
-    }
     fn enqueue(&mut self,mut scan:Scanned)->Result<()> {
         let shared=if self.staged{
             let begin=Instant::now();
@@ -454,11 +401,7 @@ impl PairQueue{
             scan.lease.times.verify_memo_us=begin.elapsed().as_micros();
             Some(memo.clone())
         }else{None};
-        // The immediately preceding lease must already have settled clean.
-        // A hit can only veto the hint, never bypass either verifier.
-        let eco_offer=cfg!(windows)&&self.adjacent(scan.lease.key).is_some_and(|n|n>=128)
-            &&scan.frame.as_ref().and_then(|f|f.k2.as_ref()).is_some_and(|t|t.hits.is_empty());
-        self.tx.try_send(PairTask{scan,shared,eco_offer}).map_err(|_|anyhow::anyhow!("verifier lease mailbox unexpectedly full or closed"))
+        self.tx.try_send(PairTask{scan,shared}).map_err(|_|anyhow::anyhow!("verifier lease mailbox unexpectedly full or closed"))
     }
 }
 fn verify_worker(idx:u32,lane:usize,io_fork:bool,cold_split:bool,framed:bool,k2:bool,rx:Arc<Mutex<Receiver<PairTask>>>,tx:SyncSender<Event>,live:&Live,origin:Instant)->Result<()>{
@@ -468,7 +411,7 @@ fn verify_worker(idx:u32,lane:usize,io_fork:bool,cold_split:bool,framed:bool,k2:
         // Never hold the dequeue mutex while verifying, opening files,
         // publishing B, sending completion, or waiting for another worker.
         let task={rx.lock().map_err(|_|anyhow::anyhow!("pair queue poisoned"))?.recv()};
-        let Ok(PairTask{scan:Scanned{mut lease,committed,mut frame},shared,eco_offer})=task else{break;};
+        let Ok(PairTask{scan:Scanned{mut lease,committed,mut frame},shared})=task else{break;};
         ensure!(frame.is_some()==framed && matches!(&lease.io,LeaseIo::K2)==k2 &&
             frame.as_ref().is_none_or(|p|io_fork && p.seq==lease.key.seq && p.k2.is_some()==k2),
             "wrong sample owner or transport");
@@ -490,8 +433,6 @@ fn verify_worker(idx:u32,lane:usize,io_fork:bool,cold_split:bool,framed:bool,k2:
                 &local
             };
             let pair_start=Instant::now();
-            let eco=&live.eco;
-            let mut active=false;
             // Record the owner framing for all pairs so a rare delay is not
             // hidden by the 1-in-8 coarse CPU sample. No data inside either
             // numerical verifier is serialized for this telemetry.
@@ -502,11 +443,7 @@ fn verify_worker(idx:u32,lane:usize,io_fork:bool,cold_split:bool,framed:bool,k2:
                     (None,Some(reader))=>work::PairInput::Files(lease.io.path()?,reader),
                     _=>bail!("missing or ambiguous GPU sample source"),
                 };
-                if k2&&eco_offer&&!eco.verify_off.load(Ordering::Acquire)
-                    &&origin.elapsed().as_micros().saturating_sub(lease.times.scan.b)<7_000{
-                    committed.check_pipeline_pair_io_eco(source,memo,measured,fixed_pair_gate,cold_split,
-                        true,&eco.verify_off,&mut active,&eco.verify_restore_failed)?
-                }else{committed.check_pipeline_pair_io_v1(source,memo,measured,fixed_pair_gate,cold_split)?}
+                committed.check_pipeline_pair_io_v1(source,memo,measured,fixed_pair_gate,cold_split)?
             }else{committed.check_pipeline_pair_v89(lease.io.path()?,memo,work::V86Mode::Fast,measured,true,input.as_mut().context("missing legacy sample input")?)?};
             // Move, never clone, the validated hit vector. Return strip storage
             // before any notification can make the corresponding ticket reusable.
@@ -562,19 +499,6 @@ fn verify_worker(idx:u32,lane:usize,io_fork:bool,cold_split:bool,framed:bool,k2:
             };
             lease.times.verify.end(origin);
             lease.times.verify_cpu=verify_cpu.stop().map(|p|p.us());
-            if active{
-                let n=eco.verify_attempts.fetch_add(1,Ordering::Relaxed)+1;
-                let wall=lease.times.verify.b.saturating_sub(lease.times.scan.b);
-                let reason=if eco.verify_restore_failed.load(Ordering::Acquire){"restore_failed"}
-                    else if eco.verify_off.load(Ordering::Acquire){"enable_failed"}
-                    else{
-                        eco.verify_ok.fetch_add(1,Ordering::Relaxed);
-                        if wall>=7_000{eco.verify_off.store(true,Ordering::Release);"deadline"}else{"enabled"}
-                    };
-                if n==1||reason!="enabled"{
-                    trace!("[ADA_ECO_V] seq={} attempted={n} status={reason} scan_to_verified_us={wall}",lease.key.seq);
-                }
-            }
             Ok(Checked{lease,committed,hits})
         })();
         // A verification that *ran* and disagreed is fatal even if a newer
@@ -775,7 +699,7 @@ pub(super) fn run(s:&Settings,wire:&mut Wire,stats:&mut Stats,start:Instant,gpu:
         let (pt,pr)=mpsc::sync_channel(cap);
         let (gt,gr)=mpsc::sync_channel(cap);
         let (pair_tx,pair_rx)=mpsc::sync_channel(cap);
-        let mut vt=PairQueue{tx:pair_tx,staged,epoch:None,clean:None};
+        let mut vt=PairQueue{tx:pair_tx,staged,epoch:None};
         let vr=Arc::new(Mutex::new(pair_rx));
         let (et,er)=mpsc::sync_channel(event_cap);
         let gate=&live;
@@ -910,7 +834,6 @@ pub(super) fn run(s:&Settings,wire:&mut Wire,stats:&mut Stats,start:Instant,gpu:
                         let prior_credit=stats.work;
                         let prior_submit=stats.sent;
                         let ordinary=data.hits.is_empty();
-                        if k2&&!ordinary{vt.observe(k,false,&live);}
                         ensure!(!live.quit.load(Ordering::Acquire),"verifier stopped before settlement");
                         let mut step=|wire:&mut Wire,stats:&mut Stats,ready:bool|{
                             let r=progress_tick(s,wire,stats,ready,start,&live,k,&mut book,&gt,&mut vt,
@@ -928,7 +851,6 @@ pub(super) fn run(s:&Settings,wire:&mut Wire,stats:&mut Stats,start:Instant,gpu:
                         }
                         let settled_us=start.elapsed().as_micros();
                         let clean=ordinary&&stats.work==prior_credit+1&&wire.epoch==k.epoch&&stats.sent==prior_submit;
-                        if k2{vt.observe(k,clean,&live);}
                         let verbose=!k2||k.seq&63==3;
                         if clean&&verbose&&t87::sampled(k.seq){
                             trace!("[ADA_V87_CPU_STAGE] epoch={} seq={} watchdog={} rank_mode={:?} unit=us user_kernel_pairs=1 prep={:?} prep_ahead={:?} host_quant={:?} host_scan={:?} engine_quant_span={:?} engine_scan_span={:?} verify_owner={:?} verify_worker0={:?} verify_worker1={:?}",
@@ -1054,13 +976,6 @@ pub(super) fn run(s:&Settings,wire:&mut Wire,stats:&mut Stats,start:Instant,gpu:
         }
         verification.and(work)
     });
-    if s.host_flow.is_some_and(HostFlow::k2){
-        let e=&live.eco;
-        trace!("[ADA_ECO_SUM] ahead_attempts={} ahead_accepted={} ahead_disabled={} ahead_restore_failed={} verify_attempts={} verify_api_ok={} verify_disabled={} verify_restore_failed={}",
-            e.ahead_attempts.load(Ordering::Relaxed),e.ahead_ok.load(Ordering::Relaxed),e.ahead_off.load(Ordering::Acquire),e.ahead_restore_failed.load(Ordering::Acquire),
-            e.verify_attempts.load(Ordering::Relaxed),e.verify_ok.load(Ordering::Relaxed),
-            e.verify_off.load(Ordering::Acquire),e.verify_restore_failed.load(Ordering::Acquire));
-    }
     stats.settlement(false);
     wire.pipeline_epoch=None;
     result

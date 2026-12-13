@@ -6,7 +6,6 @@ mod v92_replay;
 use super::*;
 use crate::v4::api::public_params::PublicParams;
 use std::sync::{Mutex,mpsc};
-use std::sync::atomic::{AtomicBool,Ordering};
 use crate::v4::api::{prequant::PrequantOperand,utils::v86_rank32::{self,RankStats}};
 
 use super::v85_cache::{self,Store};
@@ -194,32 +193,6 @@ fn claim_a(slot:&AHandle,measure:bool,on_owner:bool)->Result<()>{
     Ok(())
 }
 
-// Scheduling only. Never send a thread guard into Rayon or a scoped task.
-// Each live guard is created, restored and dropped on the thread doing the work.
-#[derive(Clone,Copy)]
-struct VerifyEco<'a>{
-    disabled:&'a AtomicBool, attempted:&'a AtomicBool, restore_failed:&'a AtomicBool,
-}
-struct VerifyEcoGuard<'a>{
-    guard:Option<super::cpu_eco::ThreadEco>, policy:VerifyEco<'a>,
-}
-impl Drop for VerifyEcoGuard<'_>{
-    fn drop(&mut self){
-        if self.guard.take().is_some_and(|g|!g.restore()){
-            self.policy.restore_failed.store(true,Ordering::Release);
-            self.policy.disabled.store(true,Ordering::Release);
-        }
-    }
-}
-fn enter_verify_eco<'a>(policy:Option<VerifyEco<'a>>)->Option<VerifyEcoGuard<'a>>{
-    let policy=policy?;
-    if policy.disabled.load(Ordering::Acquire){return None;}
-    policy.attempted.store(true,Ordering::Relaxed);
-    let guard=super::cpu_eco::ThreadEco::enable();
-    if guard.is_none(){policy.disabled.store(true,Ordering::Release);return None;}
-    Some(VerifyEcoGuard{guard,policy})
-}
-
 pub type V89SampleBuffers=v89_io::SampleBuffers<{2*STRIP}>;
 impl Work{
     pub fn check_pipeline_pair_v84(&self,path:&Path,memo:&SampleMemo)->Result<[SampleTimes;2]>{
@@ -261,21 +234,6 @@ impl Work{
     pub fn check_pipeline_pair_io_v1(&self,source:PairInput<'_>,memo:&SampleMemo,measure:bool,
         gate:fn(&[SampleTimes;2])->Result<()>,split:bool
     )->Result<([SampleTimes;2],[Option<(u64,u64)>;2],V88PairPhases)>{
-        self.check_pipeline_pair_io_inner(source,memo,measure,gate,split,None)
-    }
-    pub fn check_pipeline_pair_io_eco(&self,source:PairInput<'_>,memo:&SampleMemo,measure:bool,
-        gate:fn(&[SampleTimes;2])->Result<()>,split:bool,allow:bool,disabled:&AtomicBool,
-        active:&mut bool,restore_failed:&AtomicBool
-    )->Result<([SampleTimes;2],[Option<(u64,u64)>;2],V88PairPhases)>{
-        let attempted=AtomicBool::new(false);
-        let eco=allow.then_some(VerifyEco{disabled,attempted:&attempted,restore_failed});
-        let result=self.check_pipeline_pair_io_inner(source,memo,measure,gate,split,eco);
-        *active=attempted.load(Ordering::Relaxed);
-        result
-    }
-    fn check_pipeline_pair_io_inner(&self,source:PairInput<'_>,memo:&SampleMemo,measure:bool,
-        gate:fn(&[SampleTimes;2])->Result<()>,split:bool,eco:Option<VerifyEco<'_>>
-    )->Result<([SampleTimes;2],[Option<(u64,u64)>;2],V88PairPhases)>{
         ensure!(self.ids.len()==2 && self.ids[0]==0 && (1..TILES).contains(&self.ids[1])
             && memo.generation.as_ref().is_some_and(|(_,bits,hdr,parent)|
                 *bits==self.bits && *hdr==self.header && *parent==self.job.ancestor_header)
@@ -283,19 +241,13 @@ impl Work{
         if let PairInput::Direct(records,strips)=&source{
             ensure!(records.len()==72&&strips.len()==2*STRIP,"invalid parent sample widths");
         }
-        // Prediction only; never carry a strip, lock or proof out of this filter.
-        // The real keyed lookup and full byte comparison below remain mandatory.
-        let eco=eco.filter(|p|cfg!(windows) && self.k2.is_some() && self.opening_lanes.is_some()
-            && matches!(&source,PairInput::Direct(..)) && !p.disabled.load(Ordering::Acquire)
-            && memo.state.try_lock().is_ok_and(|m|m.as_ref().is_some_and(|s|
-                self.ids.iter().all(|&id|s.b.lookup(id%(N/W),memo.mode).1.is_some()))));
         let base=Instant::now();
         let ts=||base.elapsed().as_micros();
         let check=|i:usize,helper:Option<mpsc::SyncSender<AHandle>>|->Result<_>{
             let enter=ts();
             let cpu=v87_cpu::Sample::start(measure);
             let (mut x,rank)=crate::v4::api::utils::v86_rank32::scoped(V86Mode::Fast,||
-                self.derive_v84(self.ids[i],memo,measure,helper,eco))?;
+                self.derive_v84(self.ids[i],memo,measure,helper))?;
             let s=&mut x.timing;
             // A split emits distinct per-thread Fast receipts. Require
             // exactly one native call in each; never infer a missing call.
@@ -355,7 +307,7 @@ impl Work{
         let whole=Instant::now();
         ensure!(record.len()==36 && strips.len()==(H+W)*K
             && record[..4]==(id as u32).to_le_bytes(),"GPU sample id changed");
-        let x=self.derive_v84(id,memo,measure,None,None)?;
+        let x=self.derive_v84(id,memo,measure,None)?;
         let mut p=x.timing;
         let start=Instant::now();
         x.compare(record,strips)?;
@@ -364,8 +316,7 @@ impl Work{
         p.whole_us=whole.elapsed().as_micros();
         Ok(p)
     }
-    fn derive_v84(&self,id:usize,memo:&SampleMemo,measure:bool,helper:Option<mpsc::SyncSender<AHandle>>,
-        eco:Option<VerifyEco<'_>>)->Result<ExpectedSample>{
+    fn derive_v84(&self,id:usize,memo:&SampleMemo,measure:bool,helper:Option<mpsc::SyncSender<AHandle>>)->Result<ExpectedSample>{
         let whole=Instant::now();
         let mut p=SampleTimes::default();
         let start=Instant::now();
@@ -374,7 +325,6 @@ impl Work{
         // Do not capture the memo, the cold-split mailbox or Rank32 TLS.
         // On a warm B this single submission covers both proof and tiny E_A.
         let mut authenticate=||->Result<_>{
-            let _open_eco=enter_verify_eco(eco); // Inside the original O3 install.
             let phase=v87_cpu::Sample::start(measure);
             // Preserve the complete independent ancestry, shape and four Merkle
             // opening checks even on a warm B strip; only reuse deterministic math.
@@ -418,9 +368,6 @@ impl Work{
         };
         p.factors_us=start.elapsed().as_micros();
 
-        // Scoped arithmetic worker only. No guard during memo access, the O3
-        // wait, a cold split, the owner comparison, the final gate or publication.
-        let _math_eco=enter_verify_eco(eco.filter(|_|hit && remembered.is_some()));
         let quant=Fp8E4M3Quant::new(Device::B200);
         let a=if let Some(tx)=helper.filter(|_|remembered.is_none()){
             let (reply,rx)=mpsc::sync_channel(1);

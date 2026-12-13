@@ -67,12 +67,15 @@ pub struct Resident {
     raw_b: Arc<Vec<u8>>,
     trees: Option<(Tree, Tree)>,
     device_seed: Option<[u8; 32]>,
+    // Set only after a live all-opening comparison. Once is telemetry, not a witness.
+    flat_a: Option<Arc<std::sync::Once>>,
     // None = legacy; Some(false) = K2 requested but not qualified.
     // This certifies a CPU implementation, never a strip or work result.
     pair8: Option<bool>,
     // Owned by the single bound prepare worker, not by any Work or proof.
     prepare_pool: Option<plonky2_maybe_rayon::rayon::ThreadPool>,
     opening_lanes: Option<Arc<OpeningLanes>>,
+    e32: Option<Arc<E32Lut>>,
 }
 #[derive(Clone)]
 pub struct DeviceBIdentity{parent:[u8;32],seed:[u8;32],raw:Arc<Vec<u8>>}
@@ -93,7 +96,7 @@ impl Resident {
         let pool=self.prepare_pool.as_ref().context("missing K2 A preparation pool")?;
         pool.install(f)
     }
-    pub fn request_pair8(&mut self){self.pair8=Some(false);}
+    pub fn request_pair8(&mut self){self.pair8=Some(false);self.flat_a=None;}
     pub fn take_pipeline_b(&mut self)->Option<DeviceBIdentity>{
         Some(DeviceBIdentity{parent:self.parent?,seed:self.device_seed.take()?,raw:self.raw_b.clone()})
     }
@@ -101,7 +104,7 @@ impl Resident {
 pub struct Work {
     header: IncompleteBlockHeader,
     job: JobParams,
-    av: Tree,
+    av: AValues,
     av_scale: Tree,
     bv: Tree,
     bv_scale: Tree,
@@ -142,6 +145,88 @@ fn opening(t: &MerkleTree, rows: usize, width: usize, start: usize, count: usize
     let row_indices: Vec<_> = (start..(start+count)).collect();
     let leaves = MerkleTree::compute_leaf_indices_from_rows(&row_indices, (rows,width), HASH.chunk_len())?;
     Ok(MatrixMerkleProof{proof:t.get_multileaf_proof(&leaves),row_indices})
+}
+// Every K2 A opening is one aligned 16-row subtree. Preserve the entire
+// original plane, but only materialize CVs from level 6 upwards.
+struct FlatLevels {
+    levels: Vec<Vec<[u8;32]>>,
+    root: [u8;32],
+}
+impl FlatLevels {
+    fn build(raw:&[u8],key:[u8;32])->Result<Self>{
+        const _:()=assert!(M==1600 && H==16 && K==4096 && H*K==64*1024);
+        ensure!(raw.len()==M*K && HASH.chunk_len()==1024 &&
+            HASH.padded_len(raw.len())==raw.len(),"FlatA layout");
+        let h=pearl_blake3::Blake3Hasher::with_key(key);
+        // Absolute BLAKE3 chunk indices; these are NOT 100 standalone roots.
+        let bottom:Vec<[u8;32]>=(0..M/H).into_par_iter().map(|r|{
+            h.chunk_cv(&raw[r*H*K..(r+1)*H*K],(64*r) as u64)
+        }).collect();
+        let mut levels=Vec::with_capacity(7);
+        levels.push(bottom);
+        loop{
+            let prev=levels.last().context("missing FlatA layer")?;
+            if prev.len()==2{
+                let root=h.root_cv(&prev[0],&prev[1]);
+                return Ok(Self{levels,root});
+            }
+            ensure!(prev.len()>2,"bad FlatA layer");
+            // 100,50,25,13,7,4,2. Promote an odd tail unchanged.
+            let next=prev.chunks(2).map(|v|if v.len()==2{
+                h.parent_cv(&v[0],&v[1])
+            }else{v[0]}).collect();
+            levels.push(next);
+        }
+    }
+    fn open(&self,raw:&[u8],start:usize)->Result<MatrixMerkleProof>{
+        ensure!(start<=M-H && start%H==0 && raw.len()==M*K,"FlatA row range");
+        let mut i=start/H;
+        let first=64*i;
+        let mut siblings=Vec::with_capacity(7);
+        for level in &self.levels{
+            if let Some(&s)=level.get(i^1){siblings.push(s);}
+            i>>=1;
+        }
+        // Fresh owned bytes for each bind, each verifier and each share.
+        let proof=pearl_blake3::MerkleProof{
+            leaf_data:raw[start*K..(start+H)*K].chunks_exact(1024).map(|x|x.to_vec()).collect(),
+            leaf_indices:(first..first+64).collect(),total_leaves:M*K/1024,
+            root:self.root,siblings,
+        };
+        Ok(MatrixMerkleProof{proof,row_indices:(start..start+H).collect()})
+    }
+    fn qualify(av:&AValues,raw:&[u8],key:[u8;32])->Result<()>{
+        let AValues::Full(old)=av else{anyhow::bail!("expected canonical A");};
+        let candidate=Self::build(raw,key)?;
+        ensure!(old.key()==key && old.root()==candidate.root,"FlatA root");
+        for start in (0..M).step_by(H){
+            let a=candidate.open(raw,start)?;
+            let b=opening(old,M,K,start,H)?;
+            ensure!(a.row_indices==b.row_indices && a.proof.root==b.proof.root &&
+                a.proof.total_leaves==b.proof.total_leaves && a.proof.leaf_indices==b.proof.leaf_indices &&
+                a.proof.leaf_data==b.proof.leaf_data && a.proof.siblings==b.proof.siblings,"FlatA opening");
+        }
+        Ok(())
+    }
+}
+struct FlatA {
+    levels:FlatLevels,raw:Vec<u8>,recycle:Option<RawReturn>,reported:Arc<std::sync::Once>,
+}
+impl Drop for FlatA {
+    fn drop(&mut self){
+        // Armed only by a successful resident-B K2 Q. Keep raw until
+        // the last Work owner (including verification/share) is gone.
+        if let Some(tx)=self.recycle.take(){let _=tx.try_send(std::mem::take(&mut self.raw));}
+    }
+}
+enum AValues { Full(Tree), Flat(Box<FlatA>) }
+impl AValues {
+    fn raw<'a>(&'a self,full:&'a [u8])->&'a [u8]{
+        match self{Self::Full(_)=>full,Self::Flat(f)=>&f.raw}
+    }
+    fn open(&self,start:usize)->Result<MatrixMerkleProof>{
+        match self{Self::Full(t)=>opening(t,M,K,start,H),Self::Flat(f)=>f.levels.open(&f.raw,start)}
+    }
 }
 fn bound(bits:u32) -> [u8;32] {
     let t = nbits_to_difficulty(bits);
@@ -200,13 +285,17 @@ fn commit_host_a(
     }
     let (bv,bv_scale)=cache.trees.as_ref().context("missing cached B commitments")?.clone();
     let ka=key_a(&header);
-    // J1 binding only. HashId::pad would clone the entire raw A and
-    // resize it to its existing length. Feed the exact same slice to
-    // the canonical keyed tree; its internal proof copy stays owned.
-    let av=if retained_scale.is_some() && a.len()==M*K && HASH.chunk_len()==1024 &&
-        HASH.padded_len(a.len())==a.len(){
-        Arc::new(cache.prepare_a2(hot_k2,||MerkleTree::with_chunk_len(&a,ka,HASH.chunk_len()))?)
-    }else{tree(&a,ka)?};
+    let (av,a)=if let Some(reported)=cache.flat_a.clone().filter(|_|hot_k2){
+        let levels=cache.prepare_a2(true,||FlatLevels::build(&a,ka))?;
+        // No second raw copy. The legacy plan slot is empty only in this arm.
+        (AValues::Flat(Box::new(FlatA{levels,raw:a,recycle:None,reported})),Vec::new())
+    }else{
+        let full=if retained_scale.is_some() && a.len()==M*K && HASH.chunk_len()==1024 &&
+            HASH.padded_len(a.len())==a.len(){
+            Arc::new(cache.prepare_a2(hot_k2,||MerkleTree::with_chunk_len(&a,ka,HASH.chunk_len()))?)
+        }else{tree(&a,ka)?};
+        (AValues::Full(full),a)
+    };
     // The A value tree above stays per-work. The fixed scale bytes are
     // LE16(0x3f80) repeated M*K/BLOCK_SIZE times. Open each proof anew;
     // only the immutable, canonically built source tree is shared.
@@ -238,8 +327,9 @@ pub fn prepare(
 )->Result<Work>{
     let started=std::time::Instant::now();
     let qualify_pair8=admission && cache.pair8.is_some();
-    if qualify_pair8 {cache.pair8=Some(false);}
+    if qualify_pair8 {cache.pair8=Some(false);cache.e32=None;}
     let (mut t,a,seeds)=commit_host(header,parent,bits,cache)?;
+    let seed_a=seeds.a;
     let seed_b=seeds.b;
     let reuse=cache.device_seed==Some(seed_b)&&!admission;
     let merkle_us=started.elapsed().as_micros();
@@ -293,8 +383,31 @@ pub fn prepare(
     if admission{log("[ADA_HOST_FIXED_RANK32] official_samples=2 exact_A=2 exact_B=2 timing_abba=0 credited=0 PASS");}
     if qualify_pair8 {
         ensure!(t.ids.len()==16,"Pair8 missing admission samples");
+        // Existing uncredited admission only. The current Q and all
+        // qualification checks consumed the canonical E_A, never this copy.
+        // Only the optional table is disabled on rejection; do not catch
+        // or override any failure from the original admission path.
+        match E32Lut::build(){
+            Err(_)=>log("[ADA_E32_LUT] hot=0 disabled=1 reason=build"),
+            Ok(lut)=>match cache.prepare_a2(true,||Ok(lut.draw(&seed_a,&ra))){
+                Ok(Some(check)) if check.len()==M*32 && check==noise.a.e=>{
+                    cache.e32=Some(Arc::new(lut));
+                }
+                Ok(Some(_))=>log("[ADA_E32_LUT] hot=0 disabled=1 reason=bytes"),
+                Ok(None)=>log("[ADA_E32_LUT] hot=0 disabled=1 reason=shape_or_range"),
+                Err(_)=>log("[ADA_E32_LUT] hot=0 disabled=1 reason=dispatch"),
+            },
+        }
         cache.pair8=Some(true);
         log("[ADA_PAIR8_QUALIFIED] c205=1 avx2=1 samples=2 cells=512 prefixes=128 credited=0 PASS");
+        // Once per uncredited admission, on the very same full canonical A.
+        if FlatLevels::qualify(&t.av,&a,key_a(&t.header)).is_ok(){
+            cache.flat_a=Some(Arc::new(std::sync::Once::new()));
+            log("[ADA_FLATA_GATE] openings=100 leaves=6400 credited=0 PASS");
+        }else{
+            cache.flat_a=None;
+            log("[ADA_FLATA_GATE] disabled=1 fallback=canonical");
+        }
     }
     log(&format!("[ADA_PREP] merkle_rng_us={merkle_us} meta_us={metadata_us} quant_cuda_wire_us={gpu_quant_us} total_us={} reused_B={}",started.elapsed().as_micros(),u8::from(reuse)));
     Ok(t)
@@ -305,6 +418,7 @@ pub struct PipelinePlan{
     work:Work,a:Vec<u8>,b:Arc<Vec<u8>>,seeds:Sides<[u8;32]>,
     noise_a:OperandNoise,meta_a:Vec<[u32;3]>,
     recycle:Option<RawReturn>,
+    used_e32:Option<Arc<E32Lut>>,
     merkle_us:u128,meta_us:u128,cpu_us:u128,
 }
 // A single ahead producer owns the receiver for its thread lifetime.
@@ -460,10 +574,20 @@ pub fn pipeline_prepare_with_basis(
     let mut sample_seed=[0;8];OsRng.try_fill_bytes(&mut sample_seed).context("OS entropy unavailable")?;
     work.ids=vec![0,1+(u64::from_le_bytes(sample_seed)%(TILES as u64-1)) as usize];
     let ra:Vec<_>=(0..M as u32).collect();
+    let mut used_e32=None;
     let noise_a=if let Some(slot)=basis{
         let identity=DeviceBIdentity{parent:work.header.prev_block,seed:seeds.b,raw:cache.raw_b.clone()};
         if let Some((_,f))=slot.f.as_ref().filter(|(owner,_)|owner.same(&identity)){
-            let a=cache.prepare_a2(hot_k2,||Ok(sample_noise(0,32,seeds.clone(),&ra,&[]).a))?;
+            let lut=if hot_k2{cache.e32.clone()}else{None};
+            let (a,used)=cache.prepare_a2(hot_k2,||{
+                if let Some(e)=lut.as_ref().and_then(|t|t.draw(&seeds.a,&ra)){
+                    return Ok((OperandNoise{e,f:Vec::new()},true));
+                }
+                // No qualified table or rejected shape/range: discard any
+                // partial bytes and regenerate the whole E_A canonically.
+                Ok((sample_noise(0,32,seeds.clone(),&ra,&[]).a,false))
+            })?;
+            if used{used_e32=lut;}
             ensure!(a.e.len()==M*32 && a.f.is_empty() && f.len()==K*32,"bad A basis shape");
             // Keep the sender's original owned, full E/F contract.
             OperandNoise{e:a.e,f:f.clone()}
@@ -475,7 +599,7 @@ pub fn pipeline_prepare_with_basis(
         }
     }else{sample_noise(K,32,seeds.clone(),&ra,&[]).a};
     let t=Instant::now();
-    let meta_a=match retained_meta{Some(m)=>m,None=>metadata(&a,M)?};
+    let meta_a=match retained_meta{Some(m)=>m,None=>metadata(work.av.raw(&a),M)?};
     let meta_us=t.elapsed().as_micros();
     // Both routes use the original, single serialization of actual Work.
     let mut params=Vec::from(*b"PRLSCN01");
@@ -501,7 +625,7 @@ pub fn pipeline_prepare_with_basis(
             work.k2=Some(Box::new((seq,bytes)));
         }
     }
-    Ok(PipelinePlan{work,a,b:cache.raw_b.clone(),seeds,noise_a,meta_a,recycle,merkle_us,meta_us,cpu_us:start.elapsed().as_micros()})
+    Ok(PipelinePlan{work,a,b:cache.raw_b.clone(),seeds,noise_a,meta_a,recycle,used_e32,merkle_us,meta_us,cpu_us:start.elapsed().as_micros()})
 }
 impl PipelinePlan{
     // A nested transfer can neither cold-start nor replace the B owner.
@@ -509,7 +633,7 @@ impl PipelinePlan{
         b.same(&DeviceBIdentity{parent:self.work.header.prev_block,seed:self.seeds.b,raw:self.b.clone()})
     }
     pub fn quantize(
-        self,resident_b:Option<&DeviceBIdentity>,
+        mut self,resident_b:Option<&DeviceBIdentity>,
         mut quant:impl FnMut(usize,&[u8],&OperandNoise,&[[u32;3]])->Result<Vec<u8>>,
         mut log:impl FnMut(&str),
     )->Result<(Work,DeviceBIdentity)>{
@@ -517,7 +641,7 @@ impl PipelinePlan{
         let identity=DeviceBIdentity{parent:self.work.header.prev_block,seed:self.seeds.b,raw:self.b.clone()};
         let reuse=resident_b.is_some_and(|resident|resident.same(&identity));
         let t=Instant::now();
-        ensure!(quant(M,&self.a,&self.noise_a,&self.meta_a)?.is_empty(),"GPU resident quantization receipt");
+        ensure!(quant(M,self.work.av.raw(&self.a),&self.noise_a,&self.meta_a)?.is_empty(),"GPU resident quantization receipt");
         let mut quant_us=t.elapsed().as_micros();
         let mut meta_us=self.meta_us;
         if !reuse{
@@ -531,11 +655,18 @@ impl PipelinePlan{
             quant_us+=t.elapsed().as_micros();
         }
         log(&format!("[ADA_PREP] merkle_rng_us={} meta_us={meta_us} quant_cuda_wire_us={quant_us} total_us={} reused_B={}",self.merkle_us,self.cpu_us+started.elapsed().as_micros(),u8::from(reuse)));
-        // Only a successful resident-B K2 Q (including 0xa7) can release
-        // this allocation. The canonical c205 Merkle tree owns its own copy.
-        // Full or disconnected: drop normally, never delay the GPU owner.
+        // Only a successful resident-B K2 Q (including 0xa7) arms recycling.
         if reuse && self.work.k2.is_some(){
-            if let Some(tx)=self.recycle{let _=tx.try_send(self.a);}
+            if let Some(lut)=self.used_e32{
+                lut.reported.call_once(||log("[ADA_E32_LUT] admission_bytes=51200 hot=1 rows=1600 q_ack=1"));
+            }
+            match &mut self.work.av{
+                AValues::Full(_)=>{if let Some(tx)=self.recycle{let _=tx.try_send(self.a);}}
+                AValues::Flat(f)=>{
+                    f.recycle=self.recycle;
+                    f.reported.call_once(||log("[ADA_FLATA] k2=1 q_ack=1 raw_owner=work"));
+                }
+            }
         }
         Ok((self.work,identity))
     }
@@ -550,7 +681,7 @@ impl Work{
         ensure!(id<TILES,"tile out of range");
         let (r,c)=(id/(N/W)*H,id%(N/W)*W);
         Ok(PlainProofV4{job:self.job.clone(),ancestor_chain:vec![],
-            values:Sides{a:opening(&self.av,M,K,r,H)?,b:opening(&self.bv,N,K,c,W)?},
+            values:Sides{a:self.av.open(r)?,b:opening(&self.bv,N,K,c,W)?},
             scales:Sides{a:opening(&self.av_scale,M,2*K/BLOCK_SIZE,r,H)?,b:opening(&self.bv_scale,N,2*K/BLOCK_SIZE,c,W)?},
             moe_witness:None})
     }
@@ -704,96 +835,66 @@ mod pipeline_verifier_tests{
     }
 }
 
-// Optional Windows policy for private compute workers only. Do not use this
-// on the GPU owner, pool transport, controller, or via a process-wide API.
-pub mod cpu_eco {
-    use std::{marker::PhantomData, rc::Rc};
-
-    #[cfg(windows)]
-    #[repr(C)]
-    struct ThreadPowerThrottlingState {
-        version: u32,
-        control_mask: u32,
-        state_mask: u32,
-    }
-
-    // These match THREAD_INFORMATION_CLASS and THREAD_POWER_THROTTLING_STATE.
-    #[cfg(windows)]
-    const THREAD_POWER_THROTTLING: i32 = 3;
-    #[cfg(windows)]
-    const CURRENT_VERSION: u32 = 1;
-    #[cfg(windows)]
-    const EXECUTION_SPEED: u32 = 1;
-    #[cfg(windows)]
-    const _: () = assert!(std::mem::size_of::<ThreadPowerThrottlingState>() == 12);
-
-    #[cfg(windows)]
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetCurrentThread() -> *mut std::ffi::c_void;
-        fn SetThreadInformation(
-            thread: *mut std::ffi::c_void,
-            class: i32,
-            info: *mut std::ffi::c_void,
-            size: u32,
-        ) -> i32;
-    }
-
-    #[cfg(windows)]
-    fn apply(use_eco: bool) -> bool {
-        // Both masks zero restore Windows' automatic policy; (1, 0)
-        // explicitly requests high QoS and would not be restoration.
-        let mask = if use_eco { EXECUTION_SPEED } else { 0 };
-        let mut state = ThreadPowerThrottlingState {
-            version: CURRENT_VERSION,
-            control_mask: mask,
-            state_mask: mask,
-        };
-        // The current-thread pseudo handle needs no close. The state is a
-        // live ABI-sized input for the duration of this synchronous call.
-        unsafe {
-            SetThreadInformation(
-                GetCurrentThread(),
-                THREAD_POWER_THROTTLING,
-                (&mut state as *mut ThreadPowerThrottlingState).cast(),
-                std::mem::size_of::<ThreadPowerThrottlingState>() as u32,
-            ) != 0
-        }
-    }
-
-    #[cfg(not(windows))]
-    fn apply(_use_eco: bool) -> bool { false }
-
-    /// A guard is not Send or Sync: it changes only the creating thread.
-    #[must_use]
-    pub struct ThreadEco {
-        armed: bool,
-        _thread_only: PhantomData<Rc<()>>,
-    }
-
-    impl ThreadEco {
-        pub fn enable() -> Option<Self> {
-            if apply(true) {
-                Some(Self { armed: true, _thread_only: PhantomData })
-            } else {
-                None
+// K2 E_A only. No keys, noise bytes, job/seed identities or proof data
+// are cached. One qualification and hot-use marker per Resident.
+struct E32Lut {
+    positive:Vec<[u8;128]>,
+    reported:std::sync::Once,
+}
+impl E32Lut {
+    // c205 noise::normalize_line at rank 32:
+    // 32 <= sumsq <= 524288, floor(sqrt(1024*sumsq)) = 181..23170.
+    // Its exact f32 cast rounds monotonically to BF16 0x4335..0x46b5.
+    const LO:u16=0x4335;
+    const HI:u16=0x46b5;
+    fn build()->Result<Self>{
+        use crate::v4::api::{compute::{bf16_div,bf16_mul},quantization::NOISE_TARGET_NORM};
+        let numer=f32_to_bf16((NOISE_TARGET_NORM*32.0) as f32)?;
+        let mut x=[0u16;128];
+        for (i,v) in x.iter_mut().enumerate(){*v=f32_to_bf16((i+1) as f32)?;}
+        let mut positive=Vec::with_capacity(usize::from(Self::HI-Self::LO)+1);
+        for denom in Self::LO..=Self::HI{
+            let scale=bf16_div(numer,denom)?;
+            let mut row=[0u8;128];
+            for (dst,&xi) in row.iter_mut().zip(&x){
+                *dst=f32_to_fp8_e4m3(bf16_to_f32(bf16_mul(xi,scale)?))?;
+                ensure!(*dst!=0 && *dst<=126,"E32 invalid finite magnitude");
             }
+            positive.push(row);
         }
-
-        /// Returns whether Windows accepted an explicit return to its default
-        /// policy. A failed call is reported even if Drop's retry succeeds.
-        pub fn restore(mut self) -> bool {
-            let restored = !self.armed || apply(false);
-            if restored { self.armed = false; }
-            restored
-        }
+        Ok(Self{positive,reported:std::sync::Once::new()})
     }
-
-    impl Drop for ThreadEco {
-        fn drop(&mut self) {
-            if self.armed {
-                let _ = apply(false);
+    fn draw(&self,seed:&[u8;32],indices:&[u32])->Option<Vec<u8>>{
+        use crate::v4::api::{noise::{NoiseFactor,Side},transcript::{subkey,LABEL_NOISE_LINE}};
+        if indices.len()!=M||indices.iter().enumerate().any(|(i,&r)|r!=i as u32){return None;}
+        let key=subkey(LABEL_NOISE_LINE,Some(seed));
+        let mut e=vec![0u8;M*32];
+        e.par_chunks_mut(32).enumerate().try_for_each(|(i,line)|->Option<()>{
+            // Same keyed, zero-padded 64-byte address and first 32 XOF bytes
+            // as c205 sample_line. Never replace the two official samples.
+            let mut material=[0u8;64];
+            material[0]=Side::A as u8;
+            material[1]=NoiseFactor::E as u8;
+            material[2..6].copy_from_slice(&indices[i].to_le_bytes());
+            let mut h=blake3::Hasher::new_keyed(&key);
+            h.update(&material);
+            h.finalize_xof().fill(line);
+            let sumsq:u64=line.iter().map(|&b|{
+                let m=u64::from(b&127)+1;
+                m*m
+            }).sum();
+            let scaled=(sumsq*1024).isqrt();
+            if !(181..=23170).contains(&scaled){return None;}
+            let denom=f32_to_bf16(scaled as f32).ok()?;
+            let row=self.positive.get(usize::from(denom.checked_sub(Self::LO)?))?;
+            // xi is exactly representable. Positive scale, BF16 multiply
+            // and E4M3 round-even/saturation preserve its sign independently.
+            for b in line{
+                let v=*b;
+                *b=(v&128)|row[usize::from(v&127)];
             }
-        }
+            Some(())
+        })?;
+        Some(e)
     }
 }
