@@ -60,7 +60,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           if ((git hash-object -- frozen-host/experiments/v4bridge/ada_online_support.rs) -ne '98e464792ffd592c5c1a7b88454023e09fac490e') { throw 'CPU20 source fingerprint mismatch: experiments/v4bridge/ada_online_support.rs' }
-          if ((git hash-object -- frozen-host/experiments/v4bridge/ada_online_cli.rs) -ne 'f7a28d9d658c6fc2eac607060e02a501ea773735') { throw 'CPU20 source fingerprint mismatch: experiments/v4bridge/ada_online_cli.rs' }
+          if ((git hash-object -- frozen-host/experiments/v4bridge/ada_online_cli.rs) -ne '2cffdb75d82d73cc74ce6bb4096c3182a86e150a') { throw 'CPU20 source fingerprint mismatch: experiments/v4bridge/ada_online_cli.rs' }
           if ((git hash-object -- frozen-host/experiments/v4bridge/ada_v84_verify.rs) -ne 'f81dc7279b7a7ef7dd74100c6132530a8b523e32') { throw 'CPU20 source fingerprint mismatch: experiments/v4bridge/ada_v84_verify.rs' }
           if ((git hash-object -- frozen-host/experiments/v4bridge/ada_pair8.rs) -ne '8a2d70191947f83360249978053e61646a4f0564') { throw 'CPU20 source fingerprint mismatch: experiments/v4bridge/ada_pair8.rs' }
           if ((git hash-object -- frozen-host/experiments/v4bridge/prepare_ada_online.py) -ne '9ead3b5bf6d492a331f248d47a73acba445ec6ef') { throw 'CPU20 source fingerprint mismatch: experiments/v4bridge/prepare_ada_online.py' }
@@ -92,11 +92,11 @@ jobs:
           assert b"ADA_HOST_FIXED_RANK32" in d and b"[ADA_HOST_ABBA" not in d and b"b_cache_slots=320 b_cache_mode=Expanded" in d
           assert b"[ADA_PAIR8_QUALIFIED]" in d and b"Pair8 B200 prefix mismatch" in d
           assert b"creating K2 A preparation pool" in d and b"ada-open-zero" in d and b"ada-open-random" in d
-          assert b"[ADA_K2_OS16]" in d and b"K2 ahead OS entropy unavailable" in d and b"[ADA_CLEAN_A]" not in d
+          assert b"[ADA_CLEAN_A]" not in d, "unexpected CleanA path"
           def call(*args):
               return subprocess.run([str(p),*args],capture_output=True,text=True,timeout=10)
           v=call("--version"); h=call("--help"); old=call("--serial")
-          assert v.returncode==0 and "host=V92" in v.stdout and "1.3.0-compatible" in v.stdout
+          assert v.returncode==0 and "host=V92" in v.stdout and "1.3.0-compatible" in v.stdout and "preparer=OS16" in v.stdout, "OS16 version mismatch"
           assert h.returncode==0 and "--serial" not in h.stdout and "SM89 + AVX2 only" in h.stdout and "No flow flags needed: default K2 + proof-ack-v1." in h.stdout and "staged-pair2-l4-io-ab-next-frame-v1" in h.stdout and "staged-pair2-l4-io-ab-next-k2-io-v1" in h.stdout and "proof-ack-v1" in h.stdout
           assert not b"split_upload=1" in d and b"ahead_rng_stats_us" in d and b"ahead_meta_finish_us" in d and b"ADA_J1_SAMPLE_IO" in d
           assert b"ADA_K2_IO" in d and b"ADA_ACK_REPLY" in d and b"ADA_PAIR_COMPUTE" in d
