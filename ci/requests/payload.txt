@@ -1,1 +1,1 @@
-S1-H4-B5-ZH-NRTN: compile reviewed NR + TN only, no XH. Preserve the original ZH anchor, replay and resource gates; require at least eight fixed-plus-entry slots vs NR.
+QWake Windows-only next-A notification on Q64: require exact SM89 main text, zero spill, 64-cell/ACK/P0 contract and QWake marker; ready pair uses existing APool2+O3 EXE.
