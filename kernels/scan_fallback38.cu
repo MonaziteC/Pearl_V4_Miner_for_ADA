@@ -125,25 +125,31 @@ __device__ __forceinline__ unsigned desc4(unsigned tx,unsigned col){
                       +(tx>=128u?4224u+1024u*(tx&2u):0u);
     return keep((dst>>4)|(src<<7)|(col<<20)|(tx>=192u?0x80000000u:0u));
 }
-// p5: [0:10] dst/16, [11:20] src/16, [21:25] row.
+// p5: [0:10] dst/16, [11:20] src/16, [21:25] row, [30:31] tx/64.
 // 128 A.W, 64 A.M, 64 B.M. Only B.M uses the B source.
 __device__ __forceinline__ unsigned desc5(unsigned tx,unsigned row){
     const unsigned u=16u*tx,r=tx&63u;
     const unsigned src=tx<128u?4096u+u:10240u+16u*r;
     const unsigned dst=8320u+(tx<128u?u+16u*(tx>>6)+1024u*(tx&2u)
                           :row_offset(r)+32u+(tx>=192u?4160u:0u));
-    return keep((dst>>4)|(src<<7)|(row<<21));
+    return keep((dst>>4)|(src<<7)|(row<<21)|((tx>>6)<<30));
 }
 __device__ __forceinline__ void issue_y(unsigned bank,const uint8_t* a,const uint8_t* b,
-                                       unsigned s,unsigned mat,unsigned p4,unsigned p5){
-    const uint8_t* ap=a+((p5>>21)*128u+s)*Line;
+                                       unsigned s,unsigned p4,unsigned p5){
+    // Localize the Y decode: a single descriptor instead of row/src/dst/u/d.
+    // src >= 4096, so unsigned p5 >= 0x80000 > every issued s (0..127).
+    unsigned late;
+    asm volatile("max.u32 %0,%1,%2;" : "=r"(late) : "r"(p5),"r"(s));
+    const uint8_t* ap=a+(((late>>21)&31u)*128u+s)*Line;
     const uint8_t* bp=b+(((p4>>20)&255u)*128u+s)*Line;
-    const unsigned tx=mat&255u,u=16u*tx,d=bank+u+16u*(tx>>6);
+    // Both W and M have src mod 1024 = 16*(tx%64).
+    const unsigned k=late>>30,src=(late>>7)&0x3ff0u,lo=src&0x3f0u;
+    const unsigned u=1024u*k+lo,d=bank+1040u*k+lo;
     v75_copy(d,ap+u);
     v75_copy(d+16640u,ap+6144u+u);
     v75_copy(d+20800u,bp+6144u+u);
     if(!(p4>>31))v75_copy(bank+16u*(p4&2047u),bp+((p4>>7)&0x1ff0u));
-    v75_copy(bank+16u*(p5&2047u),((p4>>31)?bp:ap)+((p5>>7)&0x3ff0u));
+    v75_copy(bank+16u*(late&2047u),((p4>>31)?bp:ap)+src);
     asm volatile("cp.async.commit_group;":::"memory");
 }
 __device__ __forceinline__ void issue_x(unsigned bank,const uint8_t* b,unsigned s,unsigned p4){
@@ -284,14 +290,14 @@ __global__ __launch_bounds__(256,3) void ada_scan32_s2z(
     const unsigned p4=s2z832::desc4(tx,tile.col),p5=s2z832::desc5(tx,tile.row);
     const unsigned qa0=16u*(16u*wr+v70::a_row(lane)+v70::a_half(lane))+1024u*(lane&3u);
     const unsigned qb0=16u*(32u*wc+(lane&7u)+((lane>>3)&1u))+1024u*(lane&3u);
-    const unsigned mat=s2z832::keep((qa0<<19)|(qb0<<10)|tx);
+    const unsigned mat=s2z832::keep((qa0<<19)|(qb0<<10));
     const unsigned da0=s2z832::keep(bank+16640u+s2z832::row_offset(16u*wr+(lane>>2)));
     const unsigned db0=s2z832::keep(bank+20800u+s2z832::row_offset(32u*wc+2u*(lane&3u)));
     uint32_t prev[4][4]={};
 
     // Y: all A, all B tags/masks and B V/U/W for j0/1 (1216 records).
     // X: just B V/U/W for j2/3 (192 records). No double-buffered tile.
-    s2z832::issue_y(bank,a,b,0,mat,p4,p5);
+    s2z832::issue_y(bank,a,b,0,p4,p5);
 #pragma unroll 1
     for(unsigned s=0;s<128u;++s){
         s2z832::publish(); // Y(s) ready, all readers of X(s-1) retired.
@@ -352,7 +358,7 @@ __global__ __launch_bounds__(256,3) void ada_scan32_s2z(
         on_y(V70Plane<0>{});on_y(V70Plane<1>{});
         on_y(V70Plane<2>{});on_y(V70Plane<3>{});
         s2z832::publish(); // X(s) ready; all Y reads, even sparse tag loads, retired.
-        if(s<127u)s2z832::issue_y(bank,a,b,s+1u,mat,p4,p5);
+        if(s<127u)s2z832::issue_y(bank,a,b,s+1u,p4,p5);
         // Only register A fragments from j0 and this window's X are used.
         auto on_x=[&](auto strip){
             constexpr int j=decltype(strip)::value;

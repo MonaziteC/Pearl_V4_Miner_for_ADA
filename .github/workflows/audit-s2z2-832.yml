@@ -24,7 +24,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $sha=(Get-FileHash kernels/scan_fallback38.cu -Algorithm SHA256).Hash.ToLowerInvariant()
-          if($sha -ne 'db80c2db97d18f28783daa1aa532a56d995d5696681f625d380c20097a5aa3a4'){throw '832 source fingerprint differs'}
+          if($sha -ne '4bf2bb7af9b183e3854988bb5f098c676942cc113c1f22a01c2b72ad3596abca'){throw '832 source fingerprint differs'}
           python experiments/fp8/gen_scan_common32.py
           if($LASTEXITCODE -ne 0){throw 'Device helper generation failed'}
       - uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
