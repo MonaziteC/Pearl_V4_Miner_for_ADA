@@ -456,14 +456,29 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                     v73_hmma(aq[k+3],f,anchors);
                 };
                 anchor(V70Plane<0>{});anchor(V70Plane<1>{});
-                project(V70Plane<0>{},vv);project(V70Plane<1>{},uu);
-                for (int i=0;i<4;i++)mm[i]=vv[i];
-                project(V70Plane<2>{},mm);
+                if(j==2){
+                    // D2N: this strip alone issues W with a zero accumulator.
+                    // B.W has the opposite sign: mm = -WW, independent of VV.
+                    project(V70Plane<1>{},uu);
+                    project(V70Plane<2>{},mm);
+                    project(V70Plane<0>{},vv);
+                }else{
+                    project(V70Plane<0>{},vv);project(V70Plane<1>{},uu);
+                    for (int i=0;i<4;i++)mm[i]=vv[i];
+                    project(V70Plane<2>{},mm);
+                }
                 // H4: finish both pairs' high words before the first replay.
                 // No later consumer needs uu or the old mm for this strip.
 #pragma unroll
                 for(int i=0;i<4;++i){
                     asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
+                }
+                if(j==2){
+                    // Restore 241*UU-WW+VV before either replay queue.
+                    // 32*(241*119^2+127^2+120^2) < 2^27. Keep low=64*VV.
+#pragma unroll
+                    for(int i=0;i<4;++i)
+                        asm volatile("add.s32 %0,%0,%1;" : "+r"(mm[i]) : "r"(vv[i]));
                 }
                 const auto bp0=a2p(db0+j*128u+delta);
                 const auto bp1=a2p(db0+j*128u+1040u+delta);

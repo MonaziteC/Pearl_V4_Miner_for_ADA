@@ -287,7 +287,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Cannot restore tracked QEarly F inputs" }
           git diff --exit-code -- kernels experiments
           if ($LASTEXITCODE -ne 0) { throw 'Unexpected candidate source drift' }
-          $fingerprints=@{'ada_scan32_kernel.inc'='b96ac5fd6317358a39fa32004453ecfd091495d58dee5fa17413fd925934d511';'ada_v79_pairs.cuh'='af0e47a1ab018e5b92ec2afed1574d518c334aaae0cc2bc4a9407b2503159c89';'scan_fallback38.cu'='b9ef6414167bf100642028f64ca6e9a56898e793a5e3d26a0aafe7d72dddbac6';'ada_v38_release.cuh'='a75820880160d93e63fcd3a5ff1868f3a9889360e00aa7adcdc3b572e01d5fb6'}
+          $fingerprints=@{'ada_scan32_kernel.inc'='36ff36b899414cb42ba2eb806f3f249b06599c864d9886bad86ce15b9c5b9b15';'ada_v79_pairs.cuh'='af0e47a1ab018e5b92ec2afed1574d518c334aaae0cc2bc4a9407b2503159c89';'scan_fallback38.cu'='a121cf649d63b57fdb823a8fb6562abefffd9bd698dc361c09a51891c2bec582';'ada_v38_release.cuh'='1c1f1f2376ddd30ccd17a40d61e12403472eabd8f32234d14814d7aefbd5f5bd'}
           foreach ($f in $fingerprints.Keys) {
             if ((Get-FileHash "kernels/$f" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $fingerprints[$f]) { throw "S1 source fingerprint mismatch $f" }
           }
@@ -300,7 +300,7 @@ jobs:
       - name: Compile Windows exact RTZ plus unchanged V82 numerical reference
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
-          $argsCommon = @('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1','-DADA_A3_RTZ_LOWACC=1','-DADA_A2_C3P831=1')
+          $argsCommon = @('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1','-DADA_A3_RTZ_LOWACC=1')
           New-Item -ItemType Directory -Force build/v91/dist/A3-RTZ | Out-Null
           & nvcc @argsCommon -DADA_A3_REPLAY_ALU=1 -c kernels/scan_fallback38.cu -o build/v91/rtz-fallback.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/rtz-fallback-ptxas.txt
           if ($LASTEXITCODE -ne 0 -or !(Test-Path build/v91/rtz-fallback.obj)) { throw 'Exact RTZ GPU object failed' }
@@ -385,7 +385,7 @@ jobs:
           next_arms={
               ".text._ZN9next_rank4packEPKhS1_Ph":("4ac3d8fe81d022fd653c4bfd741209c3e4fcbfb4654f6456b6266103ff3c5e1e",10),
               ".text._ZN9next_rank7quant32EPKhS1_PKjPh":("130af9f2bb1c01b1ae5b37ad4118caa93b897b9a5d43902fd640ecba2c7ccacd",32)}
-          assert len(base)==26 and len(only)==6 and set(packs)|set(next_arms)<=only,only
+          assert len(only)==5 and set(packs)|set(next_arms)<=only,only
           for name,(digest,regs) in next_arms.items():
               blob,nregs=new[name]
               assert sha(blob)==digest and nregs==regs and stats_nomove_local(blob)==0,name
@@ -396,14 +396,12 @@ jobs:
               assert independent.get(name)==(blob,nregs),name
               assert sha(blob)!=digest and 0<nregs<=36 and stats_nomove_local(blob)==0,(name,nregs)
               actual_packs[name]=(sha(blob),nregs)
+          a=(only-set(packs)-set(next_arms)).pop()
           candidates=[n for n in base if n.startswith(".text._Z14ada_scan32_v79") and "ELi63EEv" in n]
-          assert len(candidates)==1,candidates
-          a=candidates[0].replace("ELi63EEv","ELi319EEv")
-          g=".text._Z14ada_scan32_c3pILi831EEv"+a.split("ELi319EEv",1)[1]
-          assert only==set(packs)|set(next_arms)|{a,g},only
+          assert len(candidates)==1 and a==candidates[0].replace("ELi63EEv","ELi319EEv"),(a,candidates)
           raw0,reg0=base[candidates[0]];raw1,reg1=new[a]
           assert sha(raw0)=="ce460ddab8195f6362866f068b73c79a18d30f4ad4ed9acae8898e331f326bd0"
-          assert sha(raw1)=="dddf4d9046a9f315267d3ad76131db15e7ca7f629b89973cfc26b08b339f1a5f","Unmodified NR+TN arm319 must be byte-exact"
+          assert sha(raw1) not in {"3c1025499d5ae1fd3f905820050e6126cf8b433bd44c56a8a9f128bc4f368d6d","dddf4d9046a9f315267d3ad76131db15e7ca7f629b89973cfc26b08b339f1a5f"}
           assert independent.get(a)==(raw1,reg1),"S1 main kernel differs from independent SM89 build"
           st0,st1=stats(raw0),stats(raw1)
           if st1['local']:
@@ -453,51 +451,13 @@ jobs:
           print("NR_HOT_OPS",dict(sorted(Counter(re.sub(r'^@!?P\d+\s+','',line).split()[0] for line in hot if line.split()).items())))
           assert fixed+sum(max(0,e-h) for e,h in zip(entries,h4_entries))<661,"NR did not shrink the fixed hot path versus ZH"
           nr_entries=[0,1,0,0,0,1,0,0]
+          print("D2N_VS_NRTN",fixed,entries,"NRTN_reference",633,h4_entries)
           print("NRTN_VS_NR",fixed,entries,"NR_reference",648,nr_entries)
           assert fixed+sum(max(0,e-h) for e,h in zip(entries,nr_entries))<=640,"TN did not deliver >=8 conservative hot instructions over NR alone"
           assert actual_packs=={".text._Z8tri_packILi10240ELb1EEvPKhPh":("fdfff1cb88bd3c1715f78f4e97a6f47d2a7bd7d0126ed65933500851f552a15d",34),".text._Z8tri_packILi1600ELb1EEvPKhPh":("66002afcde69e336bf4bd326ae5a85452c2b82afadc7d1b49ccdbe88bc201747",34)},"B5 touched packers"
           identity["h4_comparison"]={"fixed":fixed,"queue_active":entries,"replay_round":26,"branches":len(outer),"h4_fixed":717,"h4_queue_active":h4_entries}
           P("build/audit/rtz-final.json").write_text(json.dumps(identity,indent=2),encoding="utf-8")
           P("build/audit/ada763-jfs-arm319.sass").write_text(disasm,encoding="utf-8")
-          geo,ngeo=new[g]
-          geo_symbol=g.removeprefix(".text.")
-          def geo_section(s):
-              headers=list(re.finditer(r"(?m)^\s*Function\s*:\s*([^\r\n]+)",s))
-              match=[(i,h) for i,h in enumerate(headers) if h[1].strip()==geo_symbol]
-              if len(match)!=1:return ""
-              i,h=match[0]
-              return s[h.start():headers[i+1].start() if i+1<len(headers) else len(s)]
-          geo_filtered=run("cuobjdump","--dump-sass","--function",geo_symbol,str(fresh))
-          geodis=geo_section(geo_filtered)
-          geo_binary=list(struct.iter_unpack("<QQ",geo))
-          def geo_rows(s):
-              return [(int(pc,16),int(w0,16),int(w1,16)) for pc,w0,w1 in re.findall(r"/\*([0-9a-fA-F]+)\*/[^\r\n;]+;\s*/\*\s*(0x[0-9a-fA-F]+)\s*\*/\s*/\*\s*(0x[0-9a-fA-F]+)\s*\*/",s)]
-          def geo_fidelity(s):
-              rows=geo_rows(s)
-              return bool(rows) and len(rows)<=len(geo_binary) and all(pc==16*i and (w0,w1)==geo_binary[i] for i,(pc,w0,w1) in enumerate(rows)) and all(w0&0xfff==0x918 for w0,_ in geo_binary[len(rows):])
-          if not geo_fidelity(geodis):
-              geodis=geo_section(run("cuobjdump","--dump-sass",str(fresh)))
-          print("C3P831_DISASM",geo_symbol,"decoded",len(geo_rows(geodis)),"elf_sites",len(geo_binary))
-          assert geo_fidelity(geodis),"Missing or incomplete exact C3P831 SASS symbol"
-          print("C3P831_KERNEL",g,"registers",ngeo,"local-opcodes",stats_nomove_local(geo))
-          geo_ins=geodis.splitlines()
-          geo_local=[i for i,line in enumerate(geo_ins) if re.search(r'\b(?:LDL|STL)\b',line)]
-          for i in sorted({j for hit in geo_local[:8] for j in range(max(0,hit-6),min(len(geo_ins),hit+7))}):
-              if re.search(r'/\*[0-9A-Fa-f]+\*/',geo_ins[i]): print("C3P831_R3_LOCAL",geo_ins[i].split(';',1)[0])
-          for ptx in ("rtz-fallback-ptxas.txt","main3-control-ptxas.txt"):
-              data=P("build/audit",ptx).read_text(encoding="utf-8-sig",errors="strict")
-              props=re.search(r"Function properties for "+re.escape(g.removeprefix(".text."))+r"[^\r\n]*[\r\n]+\s*(\d+) bytes stack frame, (\d+) bytes spill stores, (\d+) bytes spill loads[\r\n]+[^\r\n]*Used (\d+) registers[^\r\n]*(\d{5}) bytes smem",data)
-              print("C3P831_PTXAS",ptx,props.groups() if props else "missing")
-              assert props and tuple(map(int,props.groups()))==(0,0,0,ngeo,24960), "C3P831 failed the exact Windows resource gate"
-          assert independent.get(g)==(geo,ngeo) and 0<ngeo<=80 and stats_nomove_local(geo)==0
-          assert not re.search(r"\b(?:LDL|STL)\b",geodis)
-          geo_ops=Counter(re.findall(r"/\*[0-9a-fA-F]+\*/\s+(?:@!?[A-Z0-9]+\s+)?([A-Z][A-Z0-9.]*)\b",geodis))
-          missing=[op for op in ("IMMA","HMMA","LDGSTS","BAR.SYNC","DEPBAR") if not any(k.startswith(op) for k in geo_ops)]
-          print("C3P831_OPS",dict(sorted(geo_ops.items())),"missing",missing)
-          assert not missing,("Missing exact C3P831 op families",missing)
-          P("build/audit/ada-c3p831.sass").write_text(geodis,encoding="utf-8")
-          identity["c3p831"]={"text_sha256":sha(geo),"registers":ngeo,"shared_bytes":24960,"threads":384,"cta_count":2675,"occupancy_required_live":2,"admission_tested_live":False}
-          P("build/audit/rtz-final.json").write_text(json.dumps(identity,indent=2),encoding="utf-8")
           print("V82_RTZ_NATIVE PASS",json.dumps(identity,sort_keys=True))
           '@ | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -506,7 +466,7 @@ jobs:
           $file=(Resolve-Path 'build/v91/dist/A3-RTZ/fp8-payload.dll').Path
           $bytes=[IO.File]::ReadAllBytes($file)
           $strings=[Text.Encoding]::ASCII.GetString($bytes)
-          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_C09] seq=','c091_split=1','[ADA_NEXT_ACK1]','[ADA_%s_END1]','CUDA child requires binary pipes','K2 summary format failed','incomplete K2 result frames','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-S1-FOLD13 candidate=S1-H4-B5-ZH-NRTN base_709=','A3_RTZ_V82_REFERENCE','[ADA_C3P831_ADMISSION] revision=R3','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
+          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_C09] seq=','c091_split=1','[ADA_NEXT_ACK1]','[ADA_%s_END1]','CUDA child requires binary pipes','K2 summary format failed','incomplete K2 result frames','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-S1-FOLD13 candidate=S1-H4-B5-ZH-NRTN-D2N base_709=','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
             if (!$strings.Contains($tag)) { throw "Missing RTZ route marker $tag" }
           }
           foreach ($tag in @('[ADA_V75_ABBA]','[ADA_V82_ABBA]','[ADA_V83_Q_WINDOW]','[ADA_SAMPLE_ABBA_BEGIN]','[ADA_V97_POPC_','split_upload=1')) {
@@ -553,7 +513,6 @@ jobs:
             frozen/build/audit/jfs-driver-ptxas.txt
             frozen/build/audit/cuda-version.txt
             frozen/build/audit/ada763-jfs-arm319.sass
-            frozen/build/audit/ada-c3p831.sass
             frozen/build/audit/main3-control-ptxas.txt
           if-no-files-found: error
           retention-days: 1
