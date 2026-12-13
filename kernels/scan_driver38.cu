@@ -231,7 +231,64 @@ struct EarlyAProducer {
 #include <windows.h>
 #include <realtimeapiset.h>
 #include <chrono>
+#include <memory>
 namespace {
+// Reuse-F only, one in-flight Q on the command thread. The callback
+// never sees a CUDA buffer, an owner or any protocol state.
+class SampleWake final {
+    struct Ticket {
+        HANDLE event=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+        volatile LONG status=-1;
+        ~Ticket(){if(event)CloseHandle(event);}
+    };
+    std::unique_ptr<Ticket> idle;
+    unsigned confirmed=0;
+    bool announced=false;
+    static void CUDART_CB notify(cudaStream_t,cudaError_t status,void* data) noexcept {
+        Ticket* t=static_cast<Ticket*>(data);
+        const HANDLE ready=t->event;
+        InterlockedExchange(&t->status,static_cast<LONG>(status));
+        (void)SetEvent(ready); // Last action. Failure leads to a bounded timeout.
+    }
+public:
+    void wait(cudaEvent_t sampled,unsigned seq){
+        if(!idle){
+            // Keep even a late callback's code alive until child exit. The
+            // production loader already keeps this module for the whole run.
+            static wchar_t anchor;
+            HMODULE module=nullptr;
+            if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|
+                                   GET_MODULE_HANDLE_EX_FLAG_PIN,&anchor,&module))
+                throw std::runtime_error("QWake module pin failed");
+            idle=std::make_unique<Ticket>();
+            if(!idle->event)throw std::runtime_error("QWake event creation failed");
+        }
+        // No stack pointer crosses the call. From registration through the
+        // final check, failure is fatal and deliberately strands this one
+        // ticket/handle until process exit: registration can report earlier
+        // asynchronous errors, and an outstanding callback may still run.
+        Ticket* t=idle.release();
+        InterlockedExchange(&t->status,-1);
+        ck(cudaStreamAddCallback(nullptr,notify,t,0));
+        const DWORD result=WaitForSingleObject(t->event,10000u);
+        if(result!=WAIT_OBJECT_0)
+            throw std::runtime_error(result==WAIT_TIMEOUT?"QWake timed out":"QWake wait failed");
+        const LONG status=InterlockedCompareExchange(&t->status,-1,-1);
+        if(status<0)throw std::runtime_error("QWake missing callback status");
+        ck(static_cast<cudaError_t>(status));
+        // Never use a wake alone as memory readiness. NotReady is fatal too.
+        ck(cudaEventQuery(sampled));
+        idle.reset(t);
+        confirmed=seq;
+    }
+    void p0(unsigned parent,unsigned next) noexcept {
+        if(!announced&&confirmed&&confirmed==next){
+            announced=true;
+            std::fprintf(stderr,"[ADA_QWAKE] parent=%u next=%u callback=1 sampled=1 p0_tx=1\n",parent,next);
+        }
+        confirmed=0;
+    }
+};
 struct Q64 final {
     using C=std::chrono::steady_clock;
     using U=unsigned long long;
@@ -369,6 +426,9 @@ static int gpu_loop26(int dev){
     // pending_f is never readable by a Q until the parent completed DONE/P0.
     unsigned ready_f=0,pending_f=0;
     Q64 q64;
+#ifdef _WIN32
+    SampleWake wake;
+#endif
     auto quant_command=[&](const std::string& line,bool nested,bool nested_k2){
         const unsigned previous_f=ready_f;
         ready_f=pending_f=0; // consume before any ordinary Q can overwrite ad
@@ -475,7 +535,11 @@ static int gpu_loop26(int dev){
             ck(cudaMemcpyAsync(check,qsample.p,64,cudaMemcpyDeviceToHost,nullptr));
             ck(cudaEventRecord(early.sampled,nullptr));
             q64.mark(5);
+#ifdef _WIN32
+            wake.wait(early.sampled,seq);
+#else
             ck(cudaEventSynchronize(early.sampled));
+#endif
             early.default_pending=false;
             q64.mark(6);
         }else ck(cudaMemcpy(check,qsample.p,64,cudaMemcpyDeviceToHost));
@@ -571,6 +635,9 @@ static int gpu_loop26(int dev){
             ready_f=post_k?pending_f:0;pending_f=0;
             quoted=true;require_p0=false;
             if(post_k)q64.p0(last_k2,ready_f);else q64.reset();
+#ifdef _WIN32
+            if(post_k)wake.p0(last_k2,ready_f);
+#endif
             continue;
         }
         if(line.rfind("D ",0)==0){
