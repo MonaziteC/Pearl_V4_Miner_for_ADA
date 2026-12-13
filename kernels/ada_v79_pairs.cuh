@@ -367,6 +367,7 @@ __device__ __forceinline__ void a2_tri_pending_pair(
           "r"(b1.b[0]),"r"(b1.b[1]),"r"(b1.b[2]));
 }
 
+template<bool RawM=false>
 __device__ __forceinline__ uint32_t a2_s1_peel(uint32_t m,uint32_t tiny,
     uint32_t sa,uint32_t sb,uint32_t clip,int32_t& low) {
     // Unsigned wrap also covers M=0 and bit 31. All tiny bits are
@@ -385,7 +386,17 @@ __device__ __forceinline__ uint32_t a2_s1_peel(uint32_t m,uint32_t tiny,
     // A negative omitted product is short by its discarded residue.
     // Bias before the original integer replay, not after FP32 conversion.
     // |low| <= 64*32*127^2 + 32*(60*229376) + (2^22-1) < 2^29 (also D2R).
-    if(neg!=0u) low+=int32_t(clip);
+    if constexpr(RawM){
+        // D2R j2 only: M is the signed W dot. Select the bias before
+        // multiplying by -64. A picked sign may be bit 31 or zero.
+        asm volatile("{ .reg .pred p; .reg .b32 b;\n\t"
+            "setp.ne.u32 p,%1,0;\n\t"
+            "selp.b32 b,%2,0,p;\n\t"
+            "mad.lo.s32 %0,%0,-64,b; }"
+            : "+r"(low) : "r"(neg),"r"(clip));
+    }else{
+        if(neg!=0u) low+=int32_t(clip);
+    }
     return out;
 }
 #endif
@@ -473,8 +484,9 @@ __device__ __forceinline__ void a2_tri(bool raw,bool early_hi,uint32_t da,uint32
     // in the three projections. Peel one per column where possible;
     // the original replay still handles all remaining bits, including T.
     const uint32_t ta=ap.b[2]&~ap.b[1];
-    m0=a2_s1_peel(m0,ta|(bp0.b[2]&~bp0.b[1]),ap.b[3],bp0.b[3],clip0,lo0);
-    m1=a2_s1_peel(m1,ta|(bp1.b[2]&~bp1.b[1]),ap.b[3],bp1.b[3],clip1,lo1);
+    constexpr bool raw_m=(HighScale==3948544ll);
+    m0=a2_s1_peel<raw_m>(m0,ta|(bp0.b[2]&~bp0.b[1]),ap.b[3],bp0.b[3],clip0,lo0);
+    m1=a2_s1_peel<raw_m>(m1,ta|(bp1.b[2]&~bp1.b[1]),ap.b[3],bp1.b[3],clip1,lo1);
     // Each tag uses 512 + 1024*s plus a payload <=252. Two payloads
     // add without a carry. For zero tags m' is zero; the PTX shift is
     // defined even when the unsigned exponent subtraction wraps.

@@ -489,10 +489,10 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                     uint32_t x1=use_xh?__float_as_uint(anchors[q+1]):(__float_as_uint(anchors[q+1])>>3)|(1u<<30);
                     if(j==2){
                         // 241*H-M = 240*(241*UU+Z)+VV. Keep replay in units
-                        // of 256; replace only high's scale and low's seed.
+                        // of 256. Pass raw M; the peel forms -64*M+bias.
                         a2_tri<3948544ll>(use_xh,false,da0,db0,q*64u,j*128u,
                                a2p(da0+q*64u+delta),bp0,bp1,x0,x1,
-                               prev[j][q],prev[j][q+1],-64*vv[q],mm[q],-64*vv[q+1],mm[q+1]);
+                               prev[j][q],prev[j][q+1],vv[q],mm[q],vv[q+1],mm[q+1]);
                     }else{
                         a2_tri(use_xh,j==0&&q==2,da0,db0,q*64u,j*128u,
                                a2p(da0+q*64u+delta),bp0,bp1,x0,x1,
