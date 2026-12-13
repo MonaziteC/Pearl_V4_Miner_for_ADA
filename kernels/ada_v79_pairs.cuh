@@ -329,7 +329,7 @@ __device__ __forceinline__ void a2_tri_pending_pair(
     // For each column h = D'A & D'B; narrow to CxC below 14,
     // then clear below 12. At d>=17 OR must keep h, even when
     // neither N is set. Return M before peeling and restoring T.
-    asm(
+    asm volatile(
         "{\n\t"
         ".reg .b32 mag, cut, m0, m1;\n\t"
         ".reg .pred c0,c1,d0,d1,e0,e1;\n\t"
@@ -370,14 +370,11 @@ __device__ __forceinline__ uint32_t a2_s1_peel(uint32_t m,uint32_t tiny,
 }
 #endif
 #ifdef __CUDA_ARCH__
-__device__ __forceinline__ uint32_t a2_tri_end(int32_t low,int32_t high,int h,uint32_t prev, uint32_t rc, int pre, bool tail) {
-    // P is the official FP32 prefix divided by 64. For P!=0 its
-    // exponent is >=103 and at most 128+d, so adding 24-d to it
-    // produces a finite value of magnitude <2^26 with the same sign.
-    // For either zero the resulting magnitude is at most 2^-103,
-    // which still converts to zero. The unsigned subtraction wraps
-    // modulo 2^32. Restore the clipped term with rc=2^(d+8).
-    const int32_t j=tail?pre:__float2int_rz(__uint_as_float(prev-(uint32_t(h)<<23)));
+__device__ __forceinline__ uint32_t a2_tri_end(int32_t low,int32_t high,int32_t j,uint32_t clip) {
+    // S1-C2: reconstruct rc only when the two remaining masks have drained.
+    // clip=2^d-1, so 256*clip+256=2^(d+8) <= 2^30, even at d=22.
+    uint32_t rc;
+    asm volatile("mad.lo.u32 %0,%1,256,256;" : "=r"(rc) : "r"(clip));
     const int32_t mul=int32_t(rc);
     const long long q=3932160ll*high+256ll*low+(long long)j*mul;
     // At this K32 the complete integer Q is a multiple of rc.
@@ -393,57 +390,53 @@ __device__ __forceinline__ uint32_t a2_tri_end(int32_t low,int32_t high,int h,ui
 }
 #endif
 #ifdef __CUDACC__
-__device__ __forceinline__ void a2_tri(bool raw,bool tail,uint32_t da,uint32_t db,uint32_t oa,uint32_t ob,
+__device__ __forceinline__ void a2_tri(bool raw,bool /*tail*/,uint32_t da,uint32_t db,uint32_t oa,uint32_t ob,
     const ExpPlanes& ap,const ExpPlanes& bp0,const ExpPlanes& bp1,
     uint32_t x0,uint32_t x1,uint32_t& p0,uint32_t& p1,
     int32_t lo0,int32_t hi0,int32_t lo1,int32_t hi1) {
 #ifdef __CUDA_ARCH__
     // The positive anchor exponent is 128+max(0,beta-19).
     // abs(prev/64) has exponent 121+floor(log2(abs(prev))) for a
-    // nonzero official prefix prev. MAX yields 128+d; subtract 152
-    // to get h=d-24 in [-24,-2]. SHF.L.WRAP uses h mod 32=d+8,
-    // so rc=2^(d+8) and the replay mask (rc>>8)-1 is 2^d-1.
+    // nonzero official prefix prev. MAX yields E=128+d; BMSK.WRAP
+    // takes E mod 32=d in [0,22] directly, including the zero-width case.
     // The full HMMA results are nonnegative. PRMT selects byte 3 and
     // byte 7 into the upper byte of each half; their sign extensions
     // supply two zero bytes. Shifting right by 3 cannot leak across
     // halves. Bits 26..30 supply the exact original anchor exponent.
     // Finite positive upper words sort as f16 in the same order as
-    // unsigned codes. The lower h0 only needs 9 low bits: its bit 8
+    // unsigned codes. The lower e0 only needs 9 low bits: its bit 8
     // before subtracting 152 is the cleared sign of the lower half.
-    // All higher bits vanish under <<23 or SHF.L.WRAP.
+    // All higher bits vanish under <<23 or the BMSK.WRAP width mask.
     uint32_t pair;
     asm("prmt.b32 %0,%1,%2,0x7632;":"=r"(pair):"r"(p0),"r"(p1));
-    uint32_t m0,m1;
-    a2_tri_pending_pair(ap,bp0,bp1,pair,m0,m1);
-    int h0,h1;
+    uint32_t e0,e1;
     if(raw){
         uint32_t tops,mx;
         asm("prmt.b32 %0,%1,%2,0x7f3b;":"=r"(tops):"r"(x0),"r"(x1));
         const uint32_t cut=(tops>>3)+0x40004000u;
         asm("{.reg .b32 mag; abs.f16x2 mag,%1; max.f16x2 %0,mag,%2;}"
             :"=r"(mx):"r"(pair),"r"(cut));
-        h0=int(mx>>7)-152;
-        h1=int(mx>>23)-152;
+        e0=mx>>7;
+        e1=mx>>23;
     } else {
-        h0=int(__float_as_uint(fmaxf(fabsf(__uint_as_float(p0)),__uint_as_float(x0)))>>23)-152;
-        h1=int(__float_as_uint(fmaxf(fabsf(__uint_as_float(p1)),__uint_as_float(x1)))>>23)-152;
+        e0=__float_as_uint(fmaxf(fabsf(__uint_as_float(p0)),__uint_as_float(x0)))>>23;
+        e1=__float_as_uint(fmaxf(fabsf(__uint_as_float(p1)),__uint_as_float(x1)))>>23;
     }
-    uint32_t rc0,rc1;
-    asm("shf.l.wrap.b32 %0,0,1,%1;" : "=r"(rc0) : "r"(uint32_t(h0)));
-    asm("shf.l.wrap.b32 %0,0,1,%1;" : "=r"(rc1) : "r"(uint32_t(h1)));
-    // Unrolled final pair only. A pending correction changes the low
-    // accumulator only. Convert the two clipped prefixes before the
-    // loop, so the last warp does not serialize F2I at the next barrier.
-    int pre0=0,pre1=0;
-    if(tail) {
-        asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre0) : "f"(__uint_as_float(p0-(uint32_t(h0)<<23))));
-        asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre1) : "f"(__uint_as_float(p1-(uint32_t(h1)<<23))));
-    }
+    // S1-C2: keep only the converted prefix and clip per column across
+    // replay. The scale adjustment is the old unsigned h=E-152 bit shift.
+    // For either signed zero the adjusted magnitude still rounds to int 0.
+    uint32_t clip0,clip1;
+    int32_t pre0,pre1;
+    asm volatile("bmsk.wrap.b32 %0,0,%1;" : "=r"(clip0) : "r"(e0));
+    asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre0) : "f"(__uint_as_float(p0-((e0-152u)<<23))));
+    asm volatile("bmsk.wrap.b32 %0,0,%1;" : "=r"(clip1) : "r"(e1));
+    asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre1) : "f"(__uint_as_float(p1-((e1-152u)<<23))));
+    uint32_t m0,m1;
+    a2_tri_pending_pair(ap,bp0,bp1,pair,m0,m1);
     // T = Y & ~D'. Non-tiny bits already contain the full product
     // in the three projections. Peel one per column where possible;
     // the original replay still handles all remaining bits, including T.
     const uint32_t ta=ap.b[2]&~ap.b[1];
-    const uint32_t clip0=(rc0>>8)-1u,clip1=(rc1>>8)-1u;
     m0=a2_s1_peel(m0,ta|(bp0.b[2]&~bp0.b[1]),ap.b[3],bp0.b[3],clip0,lo0);
     m1=a2_s1_peel(m1,ta|(bp1.b[2]&~bp1.b[1]),ap.b[3],bp1.b[3],clip1,lo1);
     // Each tag uses 512 + 1024*s plus a payload <=252. Two payloads
@@ -489,8 +482,8 @@ __device__ __forceinline__ void a2_tri(bool raw,bool tail,uint32_t da,uint32_t d
           : "r"(da),"r"(db),"r"(clip0),"r"(clip1),"r"(m0|m1),"r"(oa),"r"(ob)
           : "memory");
     }
-    p0=a2_tri_end(lo0,hi0,h0,p0,rc0,pre0,tail);
-    p1=a2_tri_end(lo1,hi1,h1,p1,rc1,pre1,tail);
+    p0=a2_tri_end(lo0,hi0,pre0,clip0);
+    p1=a2_tri_end(lo1,hi1,pre1,clip1);
 #endif
 }
 #endif
