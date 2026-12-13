@@ -143,6 +143,11 @@ struct ScanBuffers25{
 };
 
 // V91B pure: one numerical admission on the only production backend. No timing arms.
+#if defined(ADA_A2_S2Z2_LIVE)
+static constexpr const char* pure_scan_kernel = "ADA_A2_S2Z2_832";
+#else
+static constexpr const char* pure_scan_kernel = ADA_V79_FN;
+#endif
 static constexpr int pure_m=1600,pure_n=10240,pure_k=4096;
 static constexpr int pure_tiles=(pure_m/16)*(pure_n/32);
 static_assert(pure_tiles==32000 && ADA_PAIR_SIGNED_TAGS);
@@ -203,12 +208,12 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
     ck(cudaSetDevice(dev));
     cudaDeviceProp prop{};ck(cudaGetDeviceProperties(&prop,dev));
     if(prop.major!=8||prop.minor!=9)throw std::runtime_error("V82 pure requires Ada SM89");
-    const void* fn=scan_ref32(ADA_V79_FN);
+    const void* fn=scan_ref32(pure_scan_kernel);
     pure_v82_resource(fn,true,24960u);
     pure_v82_resource(scan_ref32("tri_z0_pack_a"),false,0,true);
     pure_v82_resource(scan_ref32("tri_z0_pack_b"),false,0,true);
     // Exact original V82 is reachable only as an uncredited, untimed oracle.
-    // Steady queue28 resolves ADA_V79_FN exclusively and cannot select it.
+    // Steady queue28 resolves pure_scan_kernel exclusively and cannot select the reference.
     const void* ref=scan_ref32("A3_RTZ_V82_REFERENCE");
     if(!ref||ref==fn)throw std::runtime_error("Ada RTZ independent V82 reference missing");
     pure_v82_resource(ref,true);
@@ -275,6 +280,9 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
     }
     out.close();if(!out)throw std::runtime_error("V82 pure admission output write failed");
     std::printf("[ADA_V82_RTZ_BUILD] variant=TRI-R240-S1-FOLD13 candidate=S1-H4-B5-ZH-NRTN base_709=3c1025499d5ae1fd3f905820050e6126cf8b433bd44c56a8a9f128bc4f368d6d reference=ce460ddab8195f63 all_tiles=32000 digest_words=256000 untimed=1 credit=0 no_fallback=1 PASS\n");
+#if defined(ADA_A2_S2Z2_LIVE)
+    std::printf("[ADA_S2Z2_832] r2=1 all_tiles=32000 digest_words=256000 oracle=63 untimed=1 no_fallback=1 PASS\n");
+#endif
     std::printf("[ADA_CUDA_ADMISSION] device=%d sm=89 backend=%s all_tiles=%d official_samples=16 exact_hit_sets=1 digest_disabled_hits=1 PASS\n",
         dev,ADA_V79_BACKEND,tiles);
     return 0;
@@ -510,7 +518,7 @@ int queue_batch28(const Batch28& batch,const std::map<unsigned,ResidentJob27>& j
         // split event publishes params/count/A pack and any B rebuild;
         // no other scan can start before this one's receipt and P0.
         if(scan_stream)ck(cudaStreamWaitEvent(scan_stream,slot.split.a,0));
-        scan_launch32_on(scan_ref32(ADA_V79_FN),(m/64)*(n/64),256,scan_stream,ap,bp,
+        scan_launch32_on(scan_ref32(pure_scan_kernel),(m/64)*(n/64),256,scan_stream,ap,bp,
             reinterpret_cast<const uint8_t*>(xp.a.p),reinterpret_cast<const uint8_t*>(xp.b.p),
             arg_a,arg_b,live_lut,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr,nullptr);
         ck(cudaGetLastError());

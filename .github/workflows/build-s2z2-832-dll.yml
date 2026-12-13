@@ -1,0 +1,102 @@
+name: Ada S2Z2 832 Windows DLL
+on:
+  push:
+    branches: ['research/s2z2-832-audit']
+    paths: ['ci/requests/s2z2-dll.txt']
+permissions:
+  contents: read
+concurrency:
+  group: ada-s2z2-832-dll
+  cancel-in-progress: false
+jobs:
+  dll:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pin source and generate helpers
+        run: |
+          $ErrorActionPreference='Stop'
+          $pins=@{'scan_fallback38.cu'='4bf2bb7af9b183e3854988bb5f098c676942cc113c1f22a01c2b72ad3596abca';'scan_driver38.cu'='aeccf77899d4cd20fec154b61c9a02291b840b4ae25ed2008c9330e04e5d08a2';'ada_scan32_kernel.inc'='b96ac5fd6317358a39fa32004453ecfd091495d58dee5fa17413fd925934d511';'ada_v79_pairs.cuh'='af0e47a1ab018e5b92ec2afed1574d518c334aaae0cc2bc4a9407b2503159c89'}
+          foreach($f in $pins.Keys){ if((Get-FileHash "kernels/$f" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pins[$f]){throw "Unexpected source $f"} }
+          python experiments/fp8/gen_scan_common32.py
+          if($LASTEXITCODE -ne 0){throw 'Device helper generation failed'}
+      - uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
+        with:
+          cuda: '12.8.1'
+          method: 'network'
+          sub-packages: '["nvcc","cudart","cuobjdump","nvdisasm","nvprune"]'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build just the 832 DLL and linked control
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          New-Item -ItemType Directory -Force build/audit,build/control,build/dist | Out-Null
+          $opt=@('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1')
+          $rtz=@('-DADA_A3_RTZ_LOWACC=1','-DADA_A3_REPLAY_ALU=1')
+          & nvcc -O3 -std=c++20 -cudart static -gencode arch=compute_120,code=sm_120 -c kernels/f780.cu -o build/f780.obj
+          if($LASTEXITCODE -ne 0){throw 'f780 compile failed'}
+          & nvprune -arch sm_89 -o build/f780-sm89.obj build/f780.obj
+          if($LASTEXITCODE -ne 0){throw 'f780 prune failed'}
+          & nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_native38.cu -o build/native.obj
+          if($LASTEXITCODE -ne 0){throw 'native compile failed'}
+          & nvcc @opt -c kernels/scan_driver38.cu -o build/driver.obj
+          if($LASTEXITCODE -ne 0){throw 'QWake driver compile failed'}
+          foreach($arm in @('control','live')){
+            $fallback=@()
+            $dispatch=@()
+            if($arm -eq 'live'){ $fallback=@('-DADA_A2_S2Z2=1'); $dispatch=@('-DADA_A2_S2Z2_LIVE=1') }
+            & nvcc @opt @rtz @fallback -c kernels/scan_fallback38.cu -o "build/$arm-fallback.obj" 2>&1 | ForEach-Object ToString | Tee-Object "build/audit/$arm-fallback-ptxas.txt"
+            if($LASTEXITCODE -ne 0){throw "$arm fallback compile failed"}
+            & nvcc @opt @rtz @dispatch -gencode arch=compute_120,code=sm_120 -DADA_V91_SCAN_WAIT=1 -c kernels/scan_dispatch38.cu -o "build/$arm-dispatch.obj"
+            if($LASTEXITCODE -ne 0){throw "$arm dispatcher compile failed"}
+            & nvprune -arch sm_89 -o "build/$arm-dispatch-sm89.obj" "build/$arm-dispatch.obj"
+            if($LASTEXITCODE -ne 0){throw "$arm dispatch prune failed"}
+            $out=if($arm -eq 'live'){'build/dist/fp8-payload.dll'}else{'build/control/fp8-payload.dll'}
+            & nvcc -shared -cudart static -gencode arch=compute_89,code=sm_89 build/driver.obj "build/$arm-dispatch-sm89.obj" "build/$arm-fallback.obj" build/native.obj build/f780-sm89.obj -o $out
+            if($LASTEXITCODE -ne 0 -or !(Test-Path "$out")){throw "$arm link failed"}
+          }
+      - name: Verify the linked 832 is byte-identical to the audited arm
+        run: |
+          python experiments/fp8/audit_s2z2_832_dll.py
+          if($LASTEXITCODE -ne 0){throw '832 final machine-code gate failed'}
+      - name: Verify PE64, original admission and exported ABI
+        run: |
+          @'
+          import ctypes, hashlib, pathlib, struct, os
+          p=pathlib.Path("build/dist/fp8-payload.dll").resolve()
+          d=p.read_bytes(); o=struct.unpack_from("<I",d,0x3c)[0]
+          assert d[:2]==b"MZ" and d[o:o+4]==b"PE\x00\x00" and struct.unpack_from("<H",d,o+4)[0]==0x8664
+          assert struct.unpack_from("<H",d,o+24)[0]==0x20b and struct.unpack_from("<H",d,o+22)[0]&0x2000
+          for tag in [b"[ADA_S2Z2_832]",b"[ADA_QWAKE]",b"[ADA_Q64]",b"A3_RTZ_V82_REFERENCE",b"[ADA_CUDA_ADMISSION]",b"Ada RTZ admission differs from independent original V82 full digest/hit set",b"[ADA_NEXT_ACK1]"]:
+              assert tag in d,tag
+          for tag in [b"[ADA_V75_ABBA]",b"[ADA_V82_ABBA]",b"split_upload=1"]:
+              assert tag not in d,tag
+          lib=ctypes.CDLL(str(p))
+          lib.pm_payload_abi_version.restype=lib.pm_payload_algorithm_version.restype=ctypes.c_uint
+          lib.pm_payload_abi_version.argtypes=lib.pm_payload_algorithm_version.argtypes=[]
+          assert lib.pm_payload_abi_version()==1 and lib.pm_payload_algorithm_version()==83 and lib.pm_payload_run
+          print("ADA_S2Z2_DLL_SEAL source="+os.environ["GITHUB_SHA"]+" sha256="+hashlib.sha256(d).hexdigest()+" loader=PASS real_gpu=NOT_RUN")
+          '@ | python -
+          if($LASTEXITCODE -ne 0){throw 'PE or ABI admission failed'}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pearl-Ada-832-R2-Windows-DLL
+          path: build/dist/fp8-payload.dll
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Pearl-Ada-832-R2-linked-audit
+          path: build/audit
+          if-no-files-found: ignore
+          retention-days: 1
