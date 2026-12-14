@@ -1,0 +1,1 @@
+Build the 319 coarse-grid total-census diagnostic host v1. Windows EXE only; use the frozen 319 payload; no GPU or pool job in CI.
