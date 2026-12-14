@@ -1,9 +1,9 @@
-name: Ada Total Census Windows EXE
+name: Ada 319 Coarse Grid Census Windows EXE
 on:
   workflow_dispatch:
   push:
-    branches: [astra4]
-    paths: ['ci/requests/total-census.txt']
+    branches: ['probe/319-coarse-grid']
+    paths: ['research/requests/coarse-grid-census-v1.txt']
 permissions:
   contents: read
 concurrency:
@@ -62,7 +62,7 @@ jobs:
           if ((git hash-object -- frozen-host/experiments/v4bridge/ada_online_support.rs) -ne '275744ef719321221ee54638eec45b184ebbdd45') { throw 'Total census source fingerprint mismatch: experiments/v4bridge/ada_online_support.rs' }
           if ((git hash-object -- frozen-host/experiments/v4bridge/ada_online_cli.rs) -ne 'bf499b2b60ca0c2b1a2d545ef454d997c1a80b65') { throw 'Total census source fingerprint mismatch: experiments/v4bridge/ada_online_cli.rs' }
           if ((git hash-object -- frozen-host/experiments/v4bridge/ada_v84_verify.rs) -ne 'bcb88ac19d060eca2c2c39585b977c6d8bf860b7') { throw 'Total census source fingerprint mismatch: experiments/v4bridge/ada_v84_verify.rs' }
-          if ((git hash-object -- frozen-host/experiments/v4bridge/ada_319_total_probe.rs) -ne '9211b775a54713ef14722a1e60dc3d4a1c712c4c') { throw 'Total census source fingerprint mismatch: experiments/v4bridge/ada_319_total_probe.rs' }
+          if ((git hash-object -- frozen-host/experiments/v4bridge/ada_319_total_probe.rs) -ne 'e103ed1f259a9d695f5e67328a9a037a18ecf951') { throw 'Total census source fingerprint mismatch: experiments/v4bridge/ada_319_total_probe.rs' }
           if ((git hash-object -- frozen-host/experiments/v4bridge/prepare_ada_online.py) -ne 'fc612eeef16a60b021dce2f70b385f898f5e0ca6') { throw 'Total census source fingerprint mismatch: experiments/v4bridge/prepare_ada_online.py' }
           python frozen-host/experiments/v4bridge/prepare_ada_online.py official-v4
           if ($LASTEXITCODE -ne 0) { throw 'Official adapter setup failed' }
@@ -92,7 +92,7 @@ jobs:
           assert b"ADA_HOST_FIXED_RANK32" in d and b"[ADA_HOST_ABBA" not in d and b"b_cache_slots=320 b_cache_mode=Expanded" in d
           assert b"[ADA_PAIR8_QUALIFIED]" in d and b"Pair8 B200 prefix mismatch" in d
           assert b"creating K2 A preparation pool" in d and b"ada-open-zero" in d and b"ada-open-random" in d
-          assert b"[ADA_TOTAL_CENSUS]" in d
+          assert b"[ADA_TOTAL_CENSUS]" in d and b"coarse_v1" in d and b"official_reconstructed_not_gpu" in d and b"unavailable_7_missing_warps" in d
           assert b"[ADA_FLATA]" in d and b"[ADA_E32_LUT]" in d
           assert b"[ADA_ECO_V]" not in d and b"[ADA_ECO_A_WINDOW]" not in d
           def call(*args):
@@ -115,7 +115,7 @@ jobs:
           Write-Output "ADA_TOTAL_CENSUS_EXE_SEAL source=tracked tree=$env:GITHUB_SHA max_leases=4 cache=320 requires_matched_dll=1 sha256=$hash"
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-Ada-Total-Census-Windows-EXE-${{ github.sha }}
+          name: Pearl-Ada-319-CoarseGrid-Census-Windows-EXE-${{ github.sha }}
           path: release-host/Pearl-Ada.exe
           if-no-files-found: error
           retention-days: 1
