@@ -7,15 +7,98 @@ const LABELS:[&str;13]=["d06","d7_bulk","d8_bulk","d7_two","d17_tn","same_k","co
 static PAIRS:AtomicU64=AtomicU64::new(0);
 static TOTAL:Mutex<Counts>=Mutex::new(Counts::ZERO);
 static REJECT:AtomicU64=AtomicU64::new(0);
+
+// Additive to the historical totals above; none of these predicates selects a kernel.
+const COARSE_LABELS:[&str;8]=[
+    "exact_whole","oldclasses_whole","producer_whole","producer_whole_j",
+    "fixed22_j","fixed22_jsufficient","exact_split16","producer_split16_j",
+];
+#[derive(Clone,Copy)]
+struct CoarseCounts {
+    k32_warps:u64, strips:u64, invalid_prefix_strips:u64,
+    strip_pass:[u64;8], warp_pass:[u64;8],
+}
+impl CoarseCounts {
+    const ZERO:Self=Self{k32_warps:0,strips:0,invalid_prefix_strips:0,strip_pass:[0;8],warp_pass:[0;8]};
+    fn add(&mut self,r:Self){
+        self.k32_warps+=r.k32_warps;
+        self.strips+=r.strips;
+        self.invalid_prefix_strips+=r.invalid_prefix_strips;
+        for i in 0..8 {self.strip_pass[i]+=r.strip_pass[i];self.warp_pass[i]+=r.warp_pass[i];}
+    }
+}
+struct SideCoarse {
+    // k' is stored +1 so zero marks no nonzero operand at this coordinate.
+    max_k1:[u8;32], min_v:[u8;32], min_class:[u8;32], rho:[u8;2],
+}
+impl SideCoarse {
+    fn from<'a>(rows:impl Iterator<Item=&'a Row>)->Self {
+        let mut s=Self{max_k1:[0;32],min_v:[u8::MAX;32],min_class:[u8::MAX;32],rho:[0;2]};
+        for r in rows {for k in 0..32 {
+            let x=r.x[k].unsigned_abs();
+            if x==0 {
+                // Old unsigned planes cannot distinguish true 0 from valuation >=14.
+                s.min_class[k]=s.min_class[k].min(14);
+                continue;
+            }
+            let v=x.trailing_zeros() as u8;
+            let vf=match v {0..=2=>0,3..=4=>3,5..=7=>5,8..=9=>8,10..=13=>10,_=>14};
+            let adj=r.e[k].max(2);
+            s.max_k1[k]=s.max_k1[k].max(adj+1);
+            s.min_v[k]=s.min_v[k].min(v);
+            s.min_class[k]=s.min_class[k].min(vf);
+            s.rho[k/16]=s.rho[k/16].max(adj);
+        }}
+        s
+    }
+}
+struct StripCoarse {
+    beta:[u32;2], rho:[u32;2], rho_whole:u32,
+    nu:[u32;2], nu_class:[u32;2],
+}
+impl StripCoarse {
+    fn from(a:&SideCoarse,b:&SideCoarse)->Self {
+        let mut s=Self{beta:[0;2],rho:[0;2],
+            rho_whole:u32::from(a.rho[0].max(a.rho[1]))+u32::from(b.rho[0].max(b.rho[1])),
+            nu:[u32::MAX;2],nu_class:[u32::MAX;2]};
+        for h in 0..2 {s.rho[h]=u32::from(a.rho[h])+u32::from(b.rho[h]);}
+        for k in 0..32 {
+            let h=k/16;
+            s.nu_class[h]=s.nu_class[h].min(u32::from(a.min_class[k])+u32::from(b.min_class[k]));
+            if a.max_k1[k]!=0&&b.max_k1[k]!=0{
+                s.beta[h]=s.beta[h].max(u32::from(a.max_k1[k])+u32::from(b.max_k1[k])-2);
+                s.nu[h]=s.nu[h].min(u32::from(a.min_v[k])+u32::from(b.min_v[k]));
+            }
+        }
+        s
+    }
+}
+fn prefix_units(v:f32)->Option<(u32,i64)> {
+    // Official prev != frozen GPU capture. The official accumulator is 64*P;
+    // N=P*2^24 is therefore prev*2^18, exactly representable in f64.
+    let p=((v.to_bits()>>23)&255).saturating_sub(134);
+    let z=f64::from(v)*262144.0;
+    if !z.is_finite() || z.abs()>=281474976710656.0 || p>22{return None}
+    let n=z as i64;
+    (n as f64==z).then_some((p,n))
+}
+fn same_prefix_j(p:u32,n:i64,u:u32)->bool {
+    let q=1i64<<p;
+    let q_hi=1i64<<p.max(u);
+    // Rust signed division truncates toward zero. Signed shifts are not equivalent.
+    (n/q)*q==(n/q_hi)*q_hi
+}
+
 pub(super) fn choose()->bool { PAIRS.fetch_add(1,Ordering::Relaxed)%32==0 }
 #[derive(Clone,Copy)]
 pub(super) struct Counts {
+    coarse:CoarseCounts,
     tiles:u64, d:[u64;23], rounds:u64, saved:[u64;13], hit:[u64;13],
     pin_halves:u64, pin_output:u64, affine_b:u64, anchor_outputs:u64,
     anchor9:u64, pin_row_bound:u64, oracle_outlier_0_1_2:[u64;3], d_max_invalid:u64,
 }
 impl Counts {
-    const ZERO:Self=Self{tiles:0,d:[0;23],rounds:0,saved:[0;13],hit:[0;13],
+    const ZERO:Self=Self{coarse:CoarseCounts::ZERO,tiles:0,d:[0;23],rounds:0,saved:[0;13],hit:[0;13],
         pin_halves:0,pin_output:0,affine_b:0,anchor_outputs:0,anchor9:0,pin_row_bound:0,
         oracle_outlier_0_1_2:[0;3],d_max_invalid:0};
 }
@@ -65,7 +148,7 @@ impl Row {
         xor==0||((h-l) as u32>>xor.trailing_zeros())<=255
     }
 }
-fn observe(a:&Row,b:&Row,prev:f32,t:&mut Counts)->(u32,[u32;8],bool,bool,bool,bool){
+fn observe(a:&Row,b:&Row,prev:f32,t:&mut Counts)->(u32,[u32;8],bool,bool,bool,bool,u32){
     let mut beta=[0u8;2];
     let mut nonzero=[false;2];
     for k in 0..32 {if a.x[k]!=0&&b.x[k]!=0{
@@ -134,7 +217,7 @@ fn observe(a:&Row,b:&Row,prev:f32,t:&mut Counts)->(u32,[u32;8],bool,bool,bool,bo
         }
     }
     let interval=tiny|(m&!removed);
-    (before,[alt0,alt7,alt8,alt2,alt_hi,alt_all,old,interval],pin,skip,skip9,pin_bound)
+    (before,[alt0,alt7,alt8,alt2,alt_hi,alt_all,old,interval],pin,skip,skip9,pin_bound,d)
 }
 pub(super) fn census(a:&[u8],b:&[u8],reference:&[f32])->Option<Counts>{
     if a.len()!=H*K||b.len()!=W*K{return None}
@@ -150,8 +233,16 @@ pub(super) fn census(a:&[u8],b:&[u8],reference:&[f32])->Option<Counts>{
         let br=|i:usize|&b[i*G+g];
         let arank=(0..H).fold(0u32,|s,i|s|ar(i).support()).count_ones()<=1;
         let aa=(0..H).all(|i|ar(i).one_outlier());
+        let a_geo=SideCoarse::from((0..H).map(ar));
+        let mut warp_pass=[true;8];
         for j in 0..W/8 {
             let cols=j*8..j*8+8;
+            let b_geo=SideCoarse::from(cols.clone().map(br));
+            let geo=StripCoarse::from(&a_geo,&b_geo);
+            let bound_whole=geo.rho_whole.saturating_sub(19);
+            let bound_split=geo.rho[0].max(geo.rho[1]).saturating_sub(19);
+            let (mut max_d,mut max_p)=(0u32,0u32);
+            let (mut valid_p,mut j_whole,mut j_split,mut j_fast22)=(true,true,true,true);
             let brank=cols.clone().fold(0u32,|s,i|s|br(i).support()).count_ones()<=1;
             t.affine_b+=cols.clone().all(|i|br(i).affine()) as u64;
             t.hit[10]+=(aa||brank)as u64;
@@ -161,8 +252,19 @@ pub(super) fn census(a:&[u8],b:&[u8],reference:&[f32])->Option<Counts>{
             for i in 0..H {
                 for c in (j*8..j*8+8).step_by(2) {
                     let prev=|col:usize|if g==0{0.0}else{p[i*W+col][g-1]};
-                    let (m,x,f,s,c0,p0)=observe(ar(i),br(c),prev(c),&mut t);
-                    let (n,y,h,u,c1,p1)=observe(ar(i),br(c+1),prev(c+1),&mut t);
+                    let v0=prev(c);
+                    let v1=prev(c+1);
+                    for v in [v0,v1] {
+                        if let Some((dp,np))=prefix_units(v) {
+                            max_p=max_p.max(dp);
+                            j_whole&=same_prefix_j(dp,np,bound_whole);
+                            j_split&=same_prefix_j(dp,np,bound_split);
+                            j_fast22&=np==0 || dp>=3;
+                        }else {valid_p=false;}
+                    }
+                    let (m,x,f,s,c0,p0,d0)=observe(ar(i),br(c),v0,&mut t);
+                    let (n,y,h,u,c1,p1,d1)=observe(ar(i),br(c+1),v1,&mut t);
+                    max_d=max_d.max(d0.max(d1));
                     pin&=f&&h;skip&=s&&u;skip9&=c0&&c1;pin_bound&=p0&&p1;
                     let z=&mut max[i/8];
                     z[0]=z[0].max(m.count_ones()+n.count_ones());
@@ -170,6 +272,22 @@ pub(super) fn census(a:&[u8],b:&[u8],reference:&[f32])->Option<Counts>{
                     z[9]=z[9].max((m|n).count_ones());
                 }
             }
+            let tx=max_d.max(geo.beta[0].max(geo.beta[1]).saturating_sub(2));
+            let tp=max_p.max(bound_whole).max(geo.rho_whole.saturating_sub(2));
+            let exact_half=(0..2).all(|h|geo.nu[h]>=max_d.max(geo.beta[h].saturating_sub(2)));
+            // The emitted original d stays common to both K16 calls. Their
+            // common grids may differ, but neither grid can be below that d.
+            let prod_half=(0..2).all(|h|
+                geo.nu_class[h]>=max_p.max(bound_split).max(geo.rho[h].saturating_sub(2)));
+            let exact_whole=geo.nu[0].min(geo.nu[1])>=tx;
+            let cls=geo.nu_class[0].min(geo.nu_class[1]);
+            let prod_whole=valid_p && cls>=tp;
+            let p22=valid_p && geo.rho_whole<=24 && max_p<=22 && cls>=22 && j_whole;
+            let passes=[exact_whole,cls>=tx,prod_whole,prod_whole&&j_whole,
+                        p22,p22&&j_fast22,exact_half,valid_p&&prod_half&&j_split];
+            t.coarse.strips+=1;
+            t.coarse.invalid_prefix_strips+=(!valid_p) as u64;
+            for k in 0..8 {t.coarse.strip_pass[k]+=passes[k] as u64;warp_pass[k]&=passes[k];}
             t.anchor9+=skip9 as u64;t.pin_row_bound+=pin_bound as u64;
             t.hit[8]+=pin as u64;t.hit[9]+=skip as u64;
             for z in max {
@@ -180,12 +298,15 @@ pub(super) fn census(a:&[u8],b:&[u8],reference:&[f32])->Option<Counts>{
                 if pin{t.saved[8]+=u64::from(z[0]);}
             }
         }
+        t.coarse.k32_warps+=1;
+        for k in 0..8 {t.coarse.warp_pass[k]+=warp_pass[k] as u64;}
     }
     (t.d_max_invalid==0).then_some(t)
 }
 pub(super) fn commit(r:Option<Counts>){
     let Some(r)=r else{REJECT.fetch_add(1,Ordering::Relaxed);return;};
     let mut t=TOTAL.lock().unwrap_or_else(|e|e.into_inner());
+    t.coarse.add(r.coarse);
     t.tiles+=r.tiles;t.rounds+=r.rounds;t.pin_halves+=r.pin_halves;t.pin_output+=r.pin_output;
     t.affine_b+=r.affine_b;t.anchor_outputs+=r.anchor_outputs;
     t.anchor9+=r.anchor9;t.pin_row_bound+=r.pin_row_bound;
@@ -201,5 +322,10 @@ pub(super) fn summary()->String{
         t.tiles*G as u64*8,t.rounds,t.pin_halves,t.pin_output,t.affine_b,t.anchor_outputs,t.d);
     let _=write!(s," anchor9_strips={} pin_row_bound_strips={} pin_oracle_outlier_outputs={:?}",t.anchor9,t.pin_row_bound,t.oracle_outlier_0_1_2);
     for(k,label)in LABELS.iter().enumerate(){let _=write!(s," {label}={}/{}",t.hit[k],t.saved[k]);}
+    let c=&t.coarse;
+    let _=write!(s," coarse_v1 scale=official_reconstructed_not_gpu prefix_j=rtz coarse_strips={} coarse_k32_warps={} coarse_invalid_prefix={} coarse_cta_observed=0 coarse_cta_status=unavailable_7_missing_warps",c.strips,c.k32_warps,c.invalid_prefix_strips);
+    for (i,name) in COARSE_LABELS.iter().enumerate(){
+        let _=write!(s," cg_{name}={}/{}",c.strip_pass[i],c.warp_pass[i]);
+    }
     s
 }
