@@ -1,6 +1,10 @@
 #[cfg(test)]
 #[path="ada_v92_replay.rs"]
 mod v92_replay;
+
+#[path="ada_319_total_probe.rs"]
+mod probe319;
+pub(super) fn total_probe_summary()->String{probe319::summary()}
 // Private pipeline verifier prototype: two official openings and all comparisons per group.
 // Never shares GPU results, Work A, hit policy, or wire state between samples or groups.
 use super::*;
@@ -149,6 +153,7 @@ const STRIP:usize=(H+W)*K;
 // The numerical branch never publishes the B candidate it computes.
 struct ExpectedSample {
     id:usize,seed_b:Seed,a:Vec<u8>,b:Arc<BStrip>,ticket:[u8;32],timing:SampleTimes,
+    probe_reference:Option<Vec<f32>>,
 }
 impl ExpectedSample {
     fn compare(&self,record:&[u8],strips:&[u8])->Result<()>{
@@ -241,13 +246,14 @@ impl Work{
         if let PairInput::Direct(records,strips)=&source{
             ensure!(records.len()==72&&strips.len()==2*STRIP,"invalid parent sample widths");
         }
+        let probe=!cfg!(test)&&self.k2.is_some()&&matches!(&source,PairInput::Direct(..))&&probe319::choose();
         let base=Instant::now();
         let ts=||base.elapsed().as_micros();
         let check=|i:usize,helper:Option<mpsc::SyncSender<AHandle>>|->Result<_>{
             let enter=ts();
             let cpu=v87_cpu::Sample::start(measure);
             let (mut x,rank)=crate::v4::api::utils::v86_rank32::scoped(V86Mode::Fast,||
-                self.derive_v84(self.ids[i],memo,measure,helper))?;
+                self.derive_v84(self.ids[i],memo,measure,helper,probe&&i==1))?;
             let s=&mut x.timing;
             // A split emits distinct per-thread Fast receipts. Require
             // exactly one native call in each; never infer a missing call.
@@ -286,7 +292,7 @@ impl Work{
         });
         let (records,strips,io)=files.context("complete GPU samples and strips")?;
         let (a,ca,a0,a1)=r0.map_err(|_|anyhow::anyhow!("official sample 0 panicked"))??;
-        let (b,cb,b0,b1)=r1.map_err(|_|anyhow::anyhow!("official sample 1 panicked"))??;
+        let (mut b,cb,b0,b1)=r1.map_err(|_|anyhow::anyhow!("official sample 1 panicked"))??;
         helped?;
         p.worker_begin=[a0,b0];p.worker_end=[a1,b1];p.io=io;
         let compare=ts();
@@ -299,15 +305,22 @@ impl Work{
             samples[i].whole_us+=samples[i].compare_us;
         }
         gate(&samples)?;
+        let probe_reference=b.probe_reference.take();
         a.publish(memo)?;b.publish(memo)?;
         p.compare_pair_us=ts()-compare;
+        if let Some(v)=probe_reference {
+            // These bytes have been matched against both independent opens above.
+            let selected=&strips[STRIP..2*STRIP];
+            let observation=probe319::census(&selected[..H*K],&selected[H*K..],&v);
+            probe319::commit(observation);
+        }
         Ok((samples,[ca,cb],p))
     }
     fn check_v84(&self,id:usize,record:&[u8],strips:&[u8],memo:&SampleMemo,measure:bool)->Result<SampleTimes>{
         let whole=Instant::now();
         ensure!(record.len()==36 && strips.len()==(H+W)*K
             && record[..4]==(id as u32).to_le_bytes(),"GPU sample id changed");
-        let x=self.derive_v84(id,memo,measure,None)?;
+        let x=self.derive_v84(id,memo,measure,None,false)?;
         let mut p=x.timing;
         let start=Instant::now();
         x.compare(record,strips)?;
@@ -316,7 +329,7 @@ impl Work{
         p.whole_us=whole.elapsed().as_micros();
         Ok(p)
     }
-    fn derive_v84(&self,id:usize,memo:&SampleMemo,measure:bool,helper:Option<mpsc::SyncSender<AHandle>>)->Result<ExpectedSample>{
+    fn derive_v84(&self,id:usize,memo:&SampleMemo,measure:bool,helper:Option<mpsc::SyncSender<AHandle>>,probe:bool)->Result<ExpectedSample>{
         let whole=Instant::now();
         let mut p=SampleTimes::default();
         let start=Instant::now();
@@ -458,7 +471,7 @@ impl Work{
         let b=remembered.or(insert).context("missing derived B")?;
         ensure!(b.first==first,"inconsistent derived B column");
         p.whole_us=whole.elapsed().as_micros();
-        Ok(ExpectedSample{id,seed_b:seeds.b,a,b,ticket:dig,timing:p})
+        Ok(ExpectedSample{id,seed_b:seeds.b,a,b,ticket:dig,timing:p,probe_reference:probe.then_some(v)})
     }
 }
 

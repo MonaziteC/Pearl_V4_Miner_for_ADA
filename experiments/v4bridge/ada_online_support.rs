@@ -32,6 +32,7 @@ pub const K: usize = 4096;
 mod pair8;
 #[path = "ada_v84_verify.rs"]
 mod v84_verify;
+pub fn total_probe_summary()->String{v84_verify::total_probe_summary()}
 pub use v84_verify::{SampleMemo,SampleTimes,V88PairPhases,V89SampleBuffers};
 #[path="ada_v89_sample_io.rs"]
 mod v89_io;

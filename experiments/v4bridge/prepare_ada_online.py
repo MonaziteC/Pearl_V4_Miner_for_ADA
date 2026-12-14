@@ -22,6 +22,7 @@ if verify.read_bytes() not in (canonical, canonical + suffix):
 verify.write_bytes(canonical + suffix)
 shutil.copyfile(bridge / "ada_online_support.rs", parent / "ada_online_support.rs")
 shutil.copyfile(bridge / "ada_v84_verify.rs", parent / "ada_v84_verify.rs")
+shutil.copyfile(bridge / "ada_319_total_probe.rs", parent / "ada_319_total_probe.rs")
 shutil.copyfile(bridge / "ada_pair8.rs", parent / "ada_pair8.rs")
 shutil.copyfile(bridge / "ada_v92_replay.rs", parent / "ada_v92_replay.rs")
 shutil.copyfile(bridge / "ada_v89_sample_io.rs", parent / "ada_v89_sample_io.rs")

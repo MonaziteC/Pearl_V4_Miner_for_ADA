@@ -1332,6 +1332,7 @@ fn real_main()->Result<bool>{
     let ui=ui::Console::open(s.gpu,&s.wallet,&s.password,MACS).context("cannot open diagnostic log")?;
     let result=run(s,exe);
     let ok=result.is_ok()||ui::stopping();
+    trace!("{}",work::total_probe_summary());
     if let Err(e)=result{trace!("[ADA_SESSION_END] user_cancelled={} detail={e:#}",u8::from(ui::stopping()));}
     ui.finish(ok,MACS);
     Ok(ok)

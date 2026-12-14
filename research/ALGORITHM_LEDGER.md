@@ -20,3 +20,5 @@
 - [OS16](../docs/algorithm-proposals/V-R240-A1-OS16.md): experimental Windows K2 A generation only; no proof, GPU, or pool-path change.
 - [EcoSplit + QTrace](../docs/algorithm-proposals/V-R240-EcoSplit-QTrace.md): E03/E05 thread-scheduling variant and passive Q diagnostic, pending source review; no claimed power or throughput result.
 - [R240 EventNotify](../docs/algorithm-proposals/V-R240-Q64-EventNotify.md): E05 Windows-only hot Q wait variant, no change to the proof contract or device instruction stream; pending static and real-job gates.
+
+- [319 total production census](../docs/algorithm-proposals/ADA-319-total-census.md): A09/E03 observation only, same random tile for replay/anchor/native/projection candidates; no candidate executes.
