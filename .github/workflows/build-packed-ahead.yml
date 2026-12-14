@@ -1,0 +1,103 @@
+name: Ada Packed Tops Windows DLL
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths: ['ci/requests/packed-ahead.txt']
+permissions:
+  contents: read
+concurrency:
+  group: ada-packed-ahead
+  cancel-in-progress: false
+jobs:
+  dll:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
+        with:
+          cuda: '12.8.1'
+          method: 'network'
+          sub-packages: '["nvcc","cudart","cuobjdump","nvdisasm","nvprune"]'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Check nominated CUDA sources and make one fresh DLL
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $locked=@{'ada_scan32_kernel.inc'='30c35334762a9e21cc4a0eb2ffab14cc7cf1910938286ba545b7100db5a5bf12';'ada_v79_pairs.cuh'='2aaa0ab0154fa69575d41cf47247d1ca5c30ad1f5dc04d796ad639fa9b718d19';'scan_fallback38.cu'='a121cf649d63b57fdb823a8fb6562abefffd9bd698dc361c09a51891c2bec582';'ada_v38_release.cuh'='2b36e43217eb4d4ce34bf0c91b231a9abc17938f8004f690a40558a26b2a0e79';'scan_driver38.cu'='aeccf77899d4cd20fec154b61c9a02291b840b4ae25ed2008c9330e04e5d08a2'}
+          foreach($f in $locked.Keys) {
+            if ((Get-FileHash "kernels/$f" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $locked[$f]) { throw "Wrong A1 source: $f" }
+          }
+          if (Test-Path build) {throw 'Unexpected existing build directory'}
+          New-Item -ItemType Directory build/audit,build/release -Force | Out-Null
+          python experiments/fp8/gen_scan_common32.py
+          if ($LASTEXITCODE -ne 0) { throw 'Canonical helpers failed' }
+          $common=@('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1')
+          $rtz=@('-DADA_A3_RTZ_LOWACC=1','-DADA_A3_REPLAY_ALU=1')
+          function Build([string[]]$Arguments,[string]$Log) {
+            & nvcc @Arguments 2>&1 | ForEach-Object ToString | Tee-Object "build/audit/$Log"
+            if ($LASTEXITCODE -ne 0) { throw "nvcc failed: $Log" }
+          }
+          Build ($common+$rtz+@('-cubin','kernels/scan_fallback38.cu','-o','build/reference.cubin')) 'reference-ptxas.txt'
+          Build ($common+$rtz+@('-DADA_A1_PACKED_TOPS_AHEAD=1','-c','kernels/scan_fallback38.cu','-o','build/fallback.obj')) 'candidate-ptxas.txt'
+          Build ($common+@('-c','kernels/scan_driver38.cu','-o','build/driver.obj')) 'driver-ptxas.txt'
+          Build ($common+$rtz+@('-gencode','arch=compute_120,code=sm_120','-DADA_V91_SCAN_WAIT=1','-c','kernels/scan_dispatch38.cu','-o','build/dispatch.obj')) 'dispatch-ptxas.txt'
+          Build @('-O3','-std=c++17','-lineinfo','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-c','kernels/scan_native38.cu','-o','build/native.obj') 'native-ptxas.txt'
+          Build @('-O3','-std=c++20','-cudart','static','-gencode','arch=compute_120,code=sm_120','-c','kernels/f780.cu','-o','build/f780.obj') 'f780-ptxas.txt'
+          foreach($obj in @('dispatch','f780')) {
+            & nvprune -arch sm_89 -o "build/$obj-sm89.obj" "build/$obj.obj"
+            if($LASTEXITCODE -ne 0 -or !(Test-Path "build/$obj-sm89.obj")) {throw "SM89 prune failed: $obj"}
+          }
+          Build @('-shared','-cudart','static','-gencode','arch=compute_89,code=sm_89','build/driver.obj','build/dispatch-sm89.obj','build/fallback.obj','build/native.obj','build/f780-sm89.obj','-o','build/release/fp8-payload.dll') 'link.txt'
+      - name: Gate original SM89 sections, lookahead order and resources
+        run: |
+          python scripts/audit_packed_ahead.py
+          if ($LASTEXITCODE -ne 0) { throw 'Packed Tops Ahead did not pass the static gate' }
+      - name: Verify Windows x64 ABI without invoking GPU or mining
+        run: |
+          @'
+          import ctypes, pathlib, struct
+          p=pathlib.Path("build/release/fp8-payload.dll").resolve()
+          b=p.read_bytes()
+          n=struct.unpack_from("<I",b,0x3c)[0]
+          assert b[:2]==b"MZ" and b[n:n+4]==b"PE\0\0"
+          assert struct.unpack_from("<H",b,n+4)[0]==0x8664
+          assert struct.unpack_from("<H",b,n+22)[0]&0x2000
+          assert struct.unpack_from("<H",b,n+24)[0]==0x20b
+          for marker in (b"[ADA_CUDA_ADMISSION]", b"[ADA_V82_RTZ_BUILD]", b"[ADA_NEXT_ACK1]",b"A3_RTZ_V82_REFERENCE",b"[ADA_QWAKE]"):
+              assert marker in b,marker
+          d=ctypes.CDLL(str(p))
+          for key,want in (("pm_payload_abi_version",1),("pm_payload_algorithm_version",83)):
+              fn=getattr(d,key)
+              fn.argtypes=[]
+              fn.restype=ctypes.c_uint
+              assert fn()==want
+          assert d.pm_payload_run
+          print("PE64 ABI1 algorithm83, no GPU invoked")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Windows load/ABI gate failed' }
+          $r=Get-Content -Raw build/audit/ahead319.json | ConvertFrom-Json
+          $h=(Get-FileHash build/release/fp8-payload.dll -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($h -ne $r.dll_sha256){throw 'Artifact changed since SASS gate'}
+          Write-Output "ADA_PACKED_AHEAD_EXE_UNCHANGED sha256=$h GPU_NOT_RUN"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pearl-Ada-Packed-Ahead-Windows-DLL
+          path: build/release/fp8-payload.dll
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Pearl-Ada-Packed-Ahead-Audit
+          path: build/audit/
+          if-no-files-found: ignore
+          retention-days: 1

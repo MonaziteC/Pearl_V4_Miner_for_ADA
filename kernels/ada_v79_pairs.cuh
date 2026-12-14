@@ -410,6 +410,9 @@ __device__ __forceinline__ uint32_t a2_tri_end(int32_t low,int32_t high,int32_t 
 }
 #endif
 #ifdef __CUDACC__
+#if defined(ADA_A1_PACKED_TOPS_AHEAD)
+template<bool PackedTops=false>
+#endif
 __device__ __forceinline__ void a2_tri(bool raw,bool early_hi,uint32_t da,uint32_t db,uint32_t oa,uint32_t ob,
     const ExpPlanes& ap,const ExpPlanes& bp0,const ExpPlanes& bp1,
     uint32_t x0,uint32_t x1,uint32_t& p0,uint32_t& p1,
@@ -430,8 +433,18 @@ __device__ __forceinline__ void a2_tri(bool raw,bool early_hi,uint32_t da,uint32
     uint32_t pair;
     asm("prmt.b32 %0,%1,%2,0x7632;":"=r"(pair):"r"(p0),"r"(p1));
     uint32_t e0,e1;
+#if defined(ADA_A1_PACKED_TOPS_AHEAD)
+    if(raw || PackedTops){
+#else
     if(raw){
+#endif
         uint32_t tops,mx;
+#if defined(ADA_A1_PACKED_TOPS_AHEAD)
+        // The specialized caller supplies both nonnegative HMMA top bytes
+        // in the original PRMT layout, already packed in x0.
+        if constexpr(PackedTops) tops=x0;
+        else
+#endif
         asm("prmt.b32 %0,%1,%2,0x7f3b;":"=r"(tops):"r"(x0),"r"(x1));
         const uint32_t cut=(tops>>3)+0x40004000u;
         asm("{.reg .b32 mag; abs.f16x2 mag,%1; max.f16x2 %0,mag,%2;}"

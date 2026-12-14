@@ -439,9 +439,29 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
             // HMMA K16+K16, VV, UU, VV-WW and both correction queues
             // keep their original arithmetic, grouping and prefix order.
             AFrag aq[5];
+#if defined(ADA_A1_PACKED_TOPS_AHEAD)
+            struct AnchorTops { uint32_t pair0,pair1; };
+            aq[3]=v70_a_matrix<0>(tag_a);
+            aq[4]=v70_a_matrix<32>(tag_a);
+            auto pack_anchor_tops = [&](int jj){
+                float a[4]={};
+                v73_hmma(aq[3],v73_bsingle(tag_b+128*jj),a);
+                v73_hmma(aq[4],v73_bsingle(tag_b+128*jj+32),a);
+                AnchorTops out;
+                asm volatile("prmt.b32 %0,%1,%2,0x7f3b;"
+                    :"=r"(out.pair0):"r"(__float_as_uint(a[0])),"r"(__float_as_uint(a[1])));
+                asm volatile("prmt.b32 %0,%1,%2,0x7f3b;"
+                    :"=r"(out.pair1):"r"(__float_as_uint(a[2])),"r"(__float_as_uint(a[3])));
+                return out;
+            };
+            // This state is created and destroyed inside the current K32.
+            AnchorTops current_tops=pack_anchor_tops(0);
+#endif
 #pragma unroll
             for (int j=0;j<4;j++){
+#if !defined(ADA_A1_PACKED_TOPS_AHEAD)
                 float anchors[4]={};
+#endif
                 int vv[4]={},uu[4]={},mm[4]={};
                 auto project = [&](auto plane, int (&d)[4]){
                     constexpr int p=decltype(plane)::value;
@@ -449,6 +469,7 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                     const BFrag f=v73_bsingle((p==2?bw:bv+32*p)+128*j);
                     adj_mma8(aq[p],f,d);
                 };
+#if !defined(ADA_A1_PACKED_TOPS_AHEAD)
                 auto anchor = [&](auto level){
                     constexpr int k=decltype(level)::value;
                     if(j==0) aq[k+3]=v70_a_matrix<32*k>(tag_a);
@@ -456,6 +477,7 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                     v73_hmma(aq[k+3],f,anchors);
                 };
                 anchor(V70Plane<0>{});anchor(V70Plane<1>{});
+#endif
                 project(V70Plane<0>{},vv);project(V70Plane<1>{},uu);
                 for (int i=0;i<4;i++)mm[i]=vv[i];
                 project(V70Plane<2>{},mm);
@@ -467,6 +489,24 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                 }
                 const auto bp0=a2p(db0+j*128u+delta);
                 const auto bp1=a2p(db0+j*128u+1040u+delta);
+#if defined(ADA_A1_PACKED_TOPS_AHEAD)
+                // The former nonraw pair uses only the winning exponent;
+                // the raw packed cut represents that same exponent exactly.
+                a2_tri<true>(true,false,da0,db0,0u,j*128u,
+                       a2p(da0+delta),bp0,bp1,current_tops.pair0,0u,
+                       prev[j][0],prev[j][1],64*vv[0],mm[0],64*vv[1],mm[1]);
+
+                // One-strip lookahead, after the current pair0 replay.
+                // Never read strip 4 and never overwrite a current-pair anchor.
+                AnchorTops next_tops{};
+                if(j<3)next_tops=pack_anchor_tops(j+1);
+
+                // Retain the original ZH high-word SHF only for j=0,q=2.
+                a2_tri<true>(true,j==0,da0,db0,128u,j*128u,
+                       a2p(da0+128u+delta),bp0,bp1,current_tops.pair1,0u,
+                       prev[j][2],prev[j][3],64*vv[2],mm[2],64*vv[3],mm[3]);
+                if(j<3)current_tops=next_tops;
+#else
 #pragma unroll
                 for(int q=0;q<4;q+=2){
                     const bool use_xh=(j==3||q==2);
@@ -476,6 +516,7 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                            a2p(da0+q*64u+delta),bp0,bp1,x0,x1,
                            prev[j][q],prev[j][q+1],64*vv[q],mm[q],64*vv[q+1],mm[q+1]);
                 }
+#endif
             }
         }else
 #endif
