@@ -13,3 +13,5 @@
 | R240 | 1010 → 763 → C08 → JFS → K2 Fold13 → 709 → QEarly F | 另有 838、798 UV、BPFX1、755 等实验，不能假定全已合并 |
 
 各组源码与证据关联见 [基线](BASELINE.md)。独立智能体的本地未提交研究必须由对应负责人补录，未找到来源的实验不要登记为已完成。
+
+- ADA_A1_W96_319: [W96 B-panel reuse](../docs/algorithm-proposals/ADA-319-W96.md), E02/E03 geometry variant. Registered against unchanged 319; no build or measurement yet.
