@@ -1,0 +1,1 @@
+Build Windows source-pinned native envelope census EXE only, preserve original 319 DLL and proof gates. GPU and pool not run in CI.

@@ -89,16 +89,61 @@ fn same_prefix_j(p:u32,n:i64,u:u32)->bool {
     (n/q)*q==(n/q_hi)*q_hi
 }
 
+// This host-only diagnostic does not choose any CUDA path. K32 statistics
+// are for one logical 16x32 warp inside the existing certified random tile.
+const NATIVE_Y_CAP:u64=524288;
+const NATIVE_Y_SUM_CAP:u64=1<<24;
+#[derive(Clone,Copy)]
+struct NativeEnvelope {
+    strips:u64, warps:u64, strip_pass:u64, warp_pass:u64,
+    stripe_hist:[u64;5], peak_pair:u64,
+    raw_strips:u64, raw_warps:u64, raw_hist:[u64;5], raw_union_strips:u64, raw_union_warps:u64,
+    cauchy_strips:u64, cauchy_warps:u64, half_strips:u64, half_warps:u64, union_strips:u64, union_warps:u64,
+}
+impl NativeEnvelope {
+    const ZERO:Self=Self{strips:0,warps:0,strip_pass:0,warp_pass:0,
+        stripe_hist:[0;5],peak_pair:0,raw_strips:0,raw_warps:0,raw_hist:[0;5],raw_union_strips:0,raw_union_warps:0,cauchy_strips:0,cauchy_warps:0,half_strips:0,half_warps:0,union_strips:0,union_warps:0};
+    fn add(&mut self,r:Self){
+        self.strips+=r.strips;self.warps+=r.warps;
+        self.strip_pass+=r.strip_pass;self.warp_pass+=r.warp_pass;
+        self.peak_pair=self.peak_pair.max(r.peak_pair);
+        self.cauchy_strips+=r.cauchy_strips;self.cauchy_warps+=r.cauchy_warps;
+        self.half_strips+=r.half_strips;self.half_warps+=r.half_warps;
+        self.union_strips+=r.union_strips;self.union_warps+=r.union_warps;
+        self.raw_strips+=r.raw_strips;self.raw_warps+=r.raw_warps;
+        self.raw_union_strips+=r.raw_union_strips;self.raw_union_warps+=r.raw_union_warps;
+        for i in 0..5{self.stripe_hist[i]+=r.stripe_hist[i];self.raw_hist[i]+=r.raw_hist[i];}
+    }
+}
+struct NativeSide { max_y:u64, half_y:[u64;2], max_sqsum:u64, has_nonzero_tiny:bool }
+impl NativeSide {
+    fn from<'a>(rows:impl Iterator<Item=&'a Row>)->Self{
+        let mut a=Self{max_y:0,half_y:[0;2],max_sqsum:0,has_nonzero_tiny:false};
+        for row in rows{
+            let mut sqsum=0u64;
+            for (k,x) in row.x.iter().copied().enumerate(){
+                let x=x.unsigned_abs();
+                // Explicitly mask tiny to zero, do not round tiny down to X/8.
+                let y=if x&7==0{u64::from(x>>3)}else{a.has_nonzero_tiny=true;0};
+                a.max_y=a.max_y.max(y);
+                a.half_y[k/16]=a.half_y[k/16].max(y);sqsum+=y*y;
+            }
+            a.max_sqsum=a.max_sqsum.max(sqsum);
+        }
+        a
+    }
+}
+
 pub(super) fn choose()->bool { PAIRS.fetch_add(1,Ordering::Relaxed)%32==0 }
 #[derive(Clone,Copy)]
 pub(super) struct Counts {
-    coarse:CoarseCounts,
+    coarse:CoarseCounts, native_envelope:NativeEnvelope,
     tiles:u64, d:[u64;23], rounds:u64, saved:[u64;13], hit:[u64;13],
     pin_halves:u64, pin_output:u64, affine_b:u64, anchor_outputs:u64,
     anchor9:u64, pin_row_bound:u64, oracle_outlier_0_1_2:[u64;3], d_max_invalid:u64,
 }
 impl Counts {
-    const ZERO:Self=Self{coarse:CoarseCounts::ZERO,tiles:0,d:[0;23],rounds:0,saved:[0;13],hit:[0;13],
+    const ZERO:Self=Self{coarse:CoarseCounts::ZERO,native_envelope:NativeEnvelope::ZERO,tiles:0,d:[0;23],rounds:0,saved:[0;13],hit:[0;13],
         pin_halves:0,pin_output:0,affine_b:0,anchor_outputs:0,anchor9:0,pin_row_bound:0,
         oracle_outlier_0_1_2:[0;3],d_max_invalid:0};
 }
@@ -235,8 +280,39 @@ pub(super) fn census(a:&[u8],b:&[u8],reference:&[f32])->Option<Counts>{
         let aa=(0..H).all(|i|ar(i).one_outlier());
         let a_geo=SideCoarse::from((0..H).map(ar));
         let mut warp_pass=[true;8];
+        let native_a=NativeSide::from((0..H).map(ar));
+        let mut native_pass_count=0usize;
+        let mut raw_pass_count=0usize;
+        let mut raw_union_warp=true;
+        let (mut cauchy_warp,mut half_warp,mut union_warp)=(true,true,true);
         for j in 0..W/8 {
             let cols=j*8..j*8+8;
+            let native_b=NativeSide::from(cols.clone().map(br));
+            let pair_peak=native_a.max_y*native_b.max_y;
+            let native_pass=pair_peak<=NATIVE_Y_CAP;
+            // Alternate absolute-sum envelopes for the SAME full K32 dot.
+            // Neither requests two K16 device calculations.
+            let cauchy=(native_a.max_sqsum as u128)*(native_b.max_sqsum as u128)
+                <=(NATIVE_Y_SUM_CAP as u128)*(NATIVE_Y_SUM_CAP as u128);
+            let half=16*(native_a.half_y[0]*native_b.half_y[0]+
+                native_a.half_y[1]*native_b.half_y[1])<=NATIVE_Y_SUM_CAP;
+            let union=half||cauchy;
+            // Raw bytes require no nonzero tiny on either side. Signed zero has x=0.
+            let raw_ok=!native_a.has_nonzero_tiny && !native_b.has_nonzero_tiny;
+            let raw_pass=native_pass&&raw_ok;
+            let raw_union=union&&raw_ok;
+            raw_pass_count+=raw_pass as usize;
+            raw_union_warp&=raw_union;
+            t.native_envelope.raw_strips+=raw_pass as u64;
+            t.native_envelope.raw_union_strips+=raw_union as u64;
+            t.native_envelope.strips+=1;
+            t.native_envelope.strip_pass+=native_pass as u64;
+            t.native_envelope.peak_pair=t.native_envelope.peak_pair.max(pair_peak);
+            t.native_envelope.cauchy_strips+=cauchy as u64;
+            native_pass_count+=native_pass as usize;
+            t.native_envelope.half_strips+=half as u64;
+            t.native_envelope.union_strips+=union as u64;
+            cauchy_warp&=cauchy;half_warp&=half;union_warp&=union;
             let b_geo=SideCoarse::from(cols.clone().map(br));
             let geo=StripCoarse::from(&a_geo,&b_geo);
             let bound_whole=geo.rho_whole.saturating_sub(19);
@@ -298,6 +374,15 @@ pub(super) fn census(a:&[u8],b:&[u8],reference:&[f32])->Option<Counts>{
                 if pin{t.saved[8]+=u64::from(z[0]);}
             }
         }
+        t.native_envelope.warps+=1;
+        t.native_envelope.warp_pass+=(native_pass_count==W/8)as u64;
+        t.native_envelope.cauchy_warps+=cauchy_warp as u64;
+        t.native_envelope.half_warps+=half_warp as u64;
+        t.native_envelope.union_warps+=union_warp as u64;
+        t.native_envelope.stripe_hist[native_pass_count]+=1;
+        t.native_envelope.raw_warps+=(raw_pass_count==W/8) as u64;
+        t.native_envelope.raw_union_warps+=raw_union_warp as u64;
+        t.native_envelope.raw_hist[raw_pass_count]+=1;
         t.coarse.k32_warps+=1;
         for k in 0..8 {t.coarse.warp_pass[k]+=warp_pass[k] as u64;}
     }
@@ -307,6 +392,7 @@ pub(super) fn commit(r:Option<Counts>){
     let Some(r)=r else{REJECT.fetch_add(1,Ordering::Relaxed);return;};
     let mut t=TOTAL.lock().unwrap_or_else(|e|e.into_inner());
     t.coarse.add(r.coarse);
+    t.native_envelope.add(r.native_envelope);
     t.tiles+=r.tiles;t.rounds+=r.rounds;t.pin_halves+=r.pin_halves;t.pin_output+=r.pin_output;
     t.affine_b+=r.affine_b;t.anchor_outputs+=r.anchor_outputs;
     t.anchor9+=r.anchor9;t.pin_row_bound+=r.pin_row_bound;
@@ -327,5 +413,14 @@ pub(super) fn summary()->String{
     for (i,name) in COARSE_LABELS.iter().enumerate(){
         let _=write!(s," cg_{name}={}/{}",c.strip_pass[i],c.warp_pass[i]);
     }
+    let e=&t.native_envelope;
+    let _=write!(s," native_env_v1 scope16x8=strip scope16x32=warp cap_y2={} env_strips={}/{} env_warps={}/{} env_stripes_per_warp={:?} env_peak_pair_y2={} env_cauchy_abs_sum_strips={}/{} env_cauchy_abs_sum_warps={}/{} env_cta=unobserved",
+        NATIVE_Y_CAP,e.strip_pass,e.strips,e.warp_pass,e.warps,e.stripe_hist,e.peak_pair,
+        e.cauchy_strips,e.strips,e.cauchy_warps,e.warps);
+    let _=write!(s," env_sum_cap_y2={} env_half_abs_sum_strips={}/{} env_half_abs_sum_warps={}/{} env_union_abs_sum_strips={}/{} env_union_abs_sum_warps={}/{}",
+        NATIVE_Y_SUM_CAP,e.half_strips,e.strips,e.half_warps,e.warps,
+        e.union_strips,e.strips,e.union_warps,e.warps);
+    let _=write!(s," env_direct_raw_strips={}/{} env_direct_raw_warps={}/{} env_direct_raw_stripes_per_warp={:?} env_direct_raw_union_strips={}/{} env_direct_raw_union_warps={}/{}",
+        e.raw_strips,e.strips,e.raw_warps,e.warps,e.raw_hist,e.raw_union_strips,e.strips,e.raw_union_warps,e.warps);
     s
 }
