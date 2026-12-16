@@ -22,3 +22,4 @@
 - [R240 EventNotify](../docs/algorithm-proposals/V-R240-Q64-EventNotify.md): E05 Windows-only hot Q wait variant, no change to the proof contract or device instruction stream; pending static and real-job gates.
 
 - [319 total production census](../docs/algorithm-proposals/ADA-319-total-census.md): A09/E03 observation only, same random tile for replay/anchor/native/projection candidates; no candidate executes.
+- [319 native FP8 envelope census](../docs/algorithm-proposals/ADA-319-native-envelope-census.md): A04/A10 observation only; distinct from prefix-dependent pin/coarse-grid; direct-input coverage is an extra sufficient condition.
