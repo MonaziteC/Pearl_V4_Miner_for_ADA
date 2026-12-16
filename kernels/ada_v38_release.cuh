@@ -169,6 +169,11 @@ static void pure_v82_resource(const void* fn,bool scan,size_t expected_smem=3276
 }
 
 #if defined(ADA_A1_W96)
+#if defined(ADA_A1_W96_PHASE)
+static constexpr const char* w96_kernel="ADA_A1_W96_PHASE_319";
+#else
+static constexpr const char* w96_kernel="ADA_A1_W96_319";
+#endif
 static constexpr int w96_threads=384,w96_blocks=17*(pure_n/64);
 static_assert(w96_blocks==2720);
 static void w96_resource(const void* fn){
@@ -220,7 +225,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
     cudaDeviceProp prop{};ck(cudaGetDeviceProperties(&prop,dev));
     if(prop.major!=8||prop.minor!=9)throw std::runtime_error("V82 pure requires Ada SM89");
 #if defined(ADA_A1_W96)
-    const void* fn=scan_ref32("ADA_A1_W96_319");
+    const void* fn=scan_ref32(w96_kernel);
     w96_resource(fn);
     const void* unchanged319=scan_ref32(ADA_V79_FN);
     if(!unchanged319||unchanged319==fn)throw std::runtime_error("W96 frozen arm319 control missing");
@@ -306,7 +311,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
     out.close();if(!out)throw std::runtime_error("V82 pure admission output write failed");
     std::printf("[ADA_V82_RTZ_BUILD] variant=TRI-R240-S1-FOLD13 candidate=S1-H4-B5-ZH-NRTN base_709=3c1025499d5ae1fd3f905820050e6126cf8b433bd44c56a8a9f128bc4f368d6d reference=ce460ddab8195f63 all_tiles=32000 digest_words=256000 untimed=1 credit=0 no_fallback=1 PASS\n");
 #if defined(ADA_A1_W96)
-    std::printf("[ADA_A1_W96_319] tiles=32000 threads=384 blocks=2720 ABI=1 NEXT_UNCHANGED official_admission=PASS\n");
+    std::printf("[%s] tiles=32000 threads=384 blocks=2720 ABI=1 NEXT_UNCHANGED official_admission=PASS\n",w96_kernel);
 #endif
     std::printf("[ADA_CUDA_ADMISSION] device=%d sm=89 backend=%s all_tiles=%d official_samples=16 exact_hit_sets=1 digest_disabled_hits=1 PASS\n",
         dev,ADA_V79_BACKEND,tiles);
@@ -544,7 +549,7 @@ int queue_batch28(const Batch28& batch,const std::map<unsigned,ResidentJob27>& j
         // no other scan can start before this one's receipt and P0.
         if(scan_stream)ck(cudaStreamWaitEvent(scan_stream,slot.split.a,0));
 #if defined(ADA_A1_W96)
-        scan_launch32_on(scan_ref32("ADA_A1_W96_319"),w96_blocks,w96_threads,scan_stream,ap,bp,
+        scan_launch32_on(scan_ref32(w96_kernel),w96_blocks,w96_threads,scan_stream,ap,bp,
 #else
         scan_launch32_on(scan_ref32(ADA_V79_FN),(m/64)*(n/64),256,scan_stream,ap,bp,
 #endif

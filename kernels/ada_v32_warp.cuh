@@ -474,6 +474,17 @@ template<> struct SharedMeta32<true>{ExpPlanes p;};
 #include "ada_scan32_kernel.inc"
 #undef ADA_SCAN32_W96_BODY
 #endif
+#if defined(ADA_A1_W96_PHASE)
+#undef ADA_SCAN32_ATTRIBUTE
+#undef ADA_SCAN32_NAME
+#define ADA_SCAN32_ATTRIBUTE __launch_bounds__(384,2)
+#define ADA_SCAN32_NAME ada_scan32_v79_w96_phase
+#define ADA_SCAN32_W96_BODY 1
+#define ADA_SCAN32_W96_PHASE_BODY 1
+#include "ada_scan32_kernel.inc"
+#undef ADA_SCAN32_W96_PHASE_BODY
+#undef ADA_SCAN32_W96_BODY
+#endif
 #undef ADA_SCAN32_V75_BODY
 #undef ADA_SCAN32_V74_BODY
 #undef ADA_SCAN32_V73_BODY

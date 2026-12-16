@@ -66,7 +66,14 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
 #else
     __shared__ __align__(64) uint16_t tags[ROWS][32];
 #endif
-#ifdef ADA_SCAN32_W96_BODY
+#ifdef ADA_SCAN32_W96_PHASE_BODY
+    // Phase-major shared layout: each phase has [A64, B64, A32]
+    // in identical 4160-byte swizzles. W also houses existing M at +32.
+    constexpr unsigned phase_side=4160u, phase_extra=2u*phase_side;
+    constexpr unsigned phase_w=3u*phase_side, phase_tag=6u*phase_side;
+    __shared__ __align__(128) uint8_t phase_arena[9u*phase_side];
+    const unsigned phase_home=v75_shared(phase_arena);
+#elif defined(ADA_SCAN32_W96_BODY)
     __shared__ __align__(128) uint8_t ext_enc[8320];
     __shared__ __align__(128) uint8_t ext_tag[4160];
 #endif
@@ -165,13 +172,21 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
     if constexpr(V79_ARM==319){
 #ifdef ADA_SCAN32_W96_BODY
         const unsigned row0=(wr&3)*16+g,col0=64+wc*32+2*t;
+#ifdef ADA_SCAN32_W96_PHASE_BODY
+        const unsigned a_tag_home=phase_home+phase_tag+(wr>=4?phase_extra:0u);
+#else
         const unsigned a_tag_home=wr>=4?v75_shared(ext_tag):v75_shared(tags);
+#endif
         const unsigned rA=16u*row0+1024u*(row0&3u)+a_tag_home;
 #else
         const unsigned row0=wr*16+g,col0=64+wc*32+2*t;
         const unsigned rA=16u*row0+1024u*(row0&3u)+v75_shared(tags);
 #endif
+#ifdef ADA_SCAN32_W96_PHASE_BODY
+        const unsigned rB=16u*col0+1024u*(col0&3u)+phase_home+phase_tag+3136u;
+#else
         const unsigned rB=16u*col0+1024u*(col0&3u)+v75_shared(tags)+3136u;
+#endif
         asm volatile("mov.u32 %0,%1;" : "=r"(da0):"r"(rA));
         asm volatile("mov.u32 %0,%1;" : "=r"(db0):"r"(rB));
           // Three-plane integer projection and fused tags: 11264 B/side/window. Each half CTA owns one entire side.
@@ -187,12 +202,23 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
           const unsigned panel=slot==5u?0u:(side?tile.col:(half>>1));
           const unsigned src=panel*128u*11264u+16u*srcq;
           const unsigned kline=16u*dstq;
-          const unsigned line=kline+((kline&1024u)>>6),xy=line+unsigned(side)*4160u;
+          const unsigned line=kline+((kline&1024u)>>6);
+#ifdef ADA_SCAN32_W96_PHASE_BODY
+          // Move the producer side selection out of the K32 body. The
+          // same side offset is reused by V/U, W/M and tag destinations.
+          const unsigned xy=line+(slot==2u?phase_extra:unsigned(side)*phase_side);
+#else
+          const unsigned xy=line+unsigned(side)*4160u;
+#endif
           const unsigned ww=xy+1024u*(dstq&2u);
           const unsigned qa=16u*(((tx>>6)&3u)*16u+v70::a_row(tx&31u))+1024u*(tx&3u)+16u*v70::a_half(tx&31u);
           const unsigned qb=16u*(wc*32+(tx&7u))+1024u*(tx&3u)+16u*((tx>>3)&1u);
           const unsigned stage=slot<5u&&!(slot==2u&&w96_tail);
+#ifdef ADA_SCAN32_W96_PHASE_BODY
+          const unsigned px=src|(unsigned(side)<<31)|(stage<<29);
+#else
           const unsigned px=src|(unsigned(side)<<31)|(unsigned(slot==2u)<<30)|(stage<<29);
+#endif
 #else
           const unsigned tx=threadIdx.x,kline=(tx&127u)*16u,side=(tx>>7);
           unsigned ct=blockIdx.x;
@@ -228,11 +254,16 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
           const unsigned ws=ww+64u*(pc319&16u);
 #ifdef ADA_SCAN32_W96_BODY
           if(pc319&0x20000000u){
+#ifdef ADA_SCAN32_W96_PHASE_BODY
+              const unsigned de=phase_home+xy,dt=de+phase_tag;
+              const unsigned dw=phase_home+phase_w;
+#else
               const bool ext=(pc319&0x40000000u)!=0u;
               const unsigned home=ext?v75_shared(ext_enc):v75_shared(enc);
               const unsigned tag_home=ext?v75_shared(ext_tag):v75_shared(tags);
               const unsigned de=home+xy,dt=tag_home+xy;
               const unsigned dw=home+(ext?4160u:8320u);
+#endif
 #else
           const unsigned de=v75_shared(enc)+xy,dt=v75_shared(tags)+xy;
           const unsigned dw=v75_shared(enc)+8320u;
@@ -481,6 +512,12 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
             const unsigned qa=(pd319>>19)&0x1ff0u,qb=(pd319>>10)&4080u;
 #ifdef ADA_SCAN32_W96_BODY
             if(!w96_tail||wr<4){
+#ifdef ADA_SCAN32_W96_PHASE_BODY
+            const unsigned av=phase_home+(wr>=4?phase_extra:0u)+qa;
+            const unsigned bv=phase_home+phase_side+qb;
+            const unsigned tag_a=av+phase_tag,tag_b=bv+phase_tag;
+            const unsigned aw=av+phase_w,bw=bv+phase_w;
+#else
             const bool use_ext=wr>=4;
             const unsigned a_enc=use_ext?v75_shared(ext_enc):v75_shared(enc);
             const unsigned a_tags=use_ext?v75_shared(ext_tag):v75_shared(tags);
@@ -489,6 +526,7 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
             const unsigned av=a_enc+qa,bv=v75_shared(enc)+4160u+qb;
             const unsigned aw=a_w+qa,bw=v75_shared(enc)+12480u+qb;
             const unsigned delta_a=a_w+32u-a_tags;
+#endif
 #else
             const unsigned tag_a=v75_shared(tags)+qa, tag_b=v75_shared(tags)+4160u+qb;
             const unsigned av=v75_shared(enc)+qa,bv=v75_shared(enc)+4160u+qb;
@@ -501,9 +539,14 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                     : "=r"(meta.b[0]),"=r"(meta.b[1]),"=r"(meta.b[2]),"=r"(meta.b[3]) : "r"(addr) : "memory");
                 meta.nz=0;return meta;
             };
+#ifdef ADA_SCAN32_W96_PHASE_BODY
+            constexpr unsigned delta=phase_w+32u-phase_tag;
+            constexpr unsigned delta_a=delta;
+#else
             const unsigned delta=v75_shared(enc)+8352u-v75_shared(tags);
 #ifndef ADA_SCAN32_W96_BODY
             const unsigned delta_a=delta;
+#endif
 #endif
             // Keep each of the five A fragments once across j=0..3.
             // The low and high B masks below stay live for both q pairs.

@@ -1,0 +1,3 @@
+# W96 Phase: phase-major shared memory
+
+E03 addressing variant of W96 16e785ac, not new arithmetic. Preserve logical copy sizes, both barriers, all tile coordinates, K32 order and host/NEXT. Arrange V/U, W and tags in 3×4,160 B per phase, with a single fixed metadata displacement. Separate kernel symbol and unchanged old W96 and arm319. Local SM89 compile paired with original machine code: hot-loop slots 865→846, slots before first barrier 49→38, unchanged 80 registers and 37,440 bytes shared, zero stack and spilling. This is a static check, not GPU timing. Check Windows equivalents, both control hashes and existing full production admission. Only build a clean DLL; no host or engine changes.
