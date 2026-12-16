@@ -402,10 +402,11 @@ __device__ __forceinline__ uint32_t a2_tri_end(int32_t low,int32_t high,int32_t 
     // zero / 256*clip if no term was removed. Thus Q<=q<Q+rc
     // and |q| <= 256*4096*229376^2 + 2^30 < 2^56. rc divides
     // 2^32, so even for negative Q the high word cannot change.
-    // Restore Q before both exact I2Fs and the original FFMA.RZ.
-    const int32_t u=int32_t(q>>32);
-    const uint32_t v=uint32_t(q)&uint32_t(nrc);
-    return __float_as_uint(__fmaf_rz(__uint2float_rn(v),0x1p-32f,__int2float_rn(u)));
+    // Restore Q before the single signed RTZ conversion.
+    // Align the low word before signed RTZ; powers-of-two scale
+    // exactly in the finite normal-or-zero range of this recurrence.
+    const long long aligned=(q&-0x100000000ll)|(uint32_t(q)&uint32_t(nrc));
+    return __float_as_uint(__ll2float_rz(aligned)*0x1p-32f);
 
 }
 #endif

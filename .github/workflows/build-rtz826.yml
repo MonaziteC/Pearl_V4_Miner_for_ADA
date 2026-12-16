@@ -1,0 +1,94 @@
+name: Ada 319 RTZ 826 Windows DLL
+on:
+  workflow_dispatch:
+  push:
+    branches: ['probe/319-rtz826']
+    paths: ['ci/requests/rtz826.txt']
+permissions:
+  contents: read
+concurrency:
+  group: ada-319-rtz826
+  cancel-in-progress: false
+jobs:
+  dll:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
+        with:
+          cuda: '12.8.1'
+          method: 'network'
+          sub-packages: '["nvcc","cudart","cuobjdump","nvdisasm","nvprune"]'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Compile exact control and RTZ 826 Windows DLL
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          if (Test-Path build) {throw 'Unexpected existing build directory'}
+          New-Item -ItemType Directory build/audit,build/release -Force | Out-Null
+          python experiments/fp8/gen_scan_common32.py
+          if ($LASTEXITCODE -ne 0) { throw 'Canonical helpers failed' }
+          $arch=@('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89')
+          $common=$arch+@('-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1')
+          $rtz=@('-DADA_A3_RTZ_LOWACC=1','-DADA_A3_REPLAY_ALU=1')
+          function Build([string[]]$Arguments,[string]$Log) {
+            & nvcc @Arguments 2>&1 | ForEach-Object ToString | Tee-Object "build/audit/$Log"
+            if ($LASTEXITCODE -ne 0) { throw "nvcc failed: $Log" }
+          }
+          $root=(Get-Location).Path
+          $control=Join-Path $env:RUNNER_TEMP 'ada319-rtz826-control'
+          $parent=(git rev-parse 'HEAD^').Trim()
+          if ($parent -ne 'c6dbcbb4f589f867472821c2f1202c8b65442295') {throw 'Incorrect 319 control source'}
+          git worktree add --detach "$control" "$parent"
+          if ($LASTEXITCODE -ne 0) {throw 'Could not check out the 319 control'}
+          $reference=Join-Path $root 'build/reference.cubin'
+          $audit=Join-Path $root 'build/audit'
+          Push-Location "$control"
+          try {
+            python experiments/fp8/gen_scan_common32.py
+            if ($LASTEXITCODE -ne 0) {throw 'Control helper generation failed'}
+            $ControlArgs=$common+$rtz+@('-cubin','kernels/scan_fallback38.cu','-o',"$reference")
+            & nvcc @ControlArgs 2>&1 |
+              ForEach-Object ToString | Tee-Object (Join-Path $audit 'reference-ptxas.txt')
+            if ($LASTEXITCODE -ne 0) {throw 'Control build failed'}
+          } finally { Pop-Location }
+          Build ($common+$rtz+@('-cubin','kernels/scan_fallback38.cu','-o','build/candidate.cubin')) 'candidate-ptxas.txt'
+          python scripts/audit_rtz826.py prelink
+          if ($LASTEXITCODE -ne 0) {throw 'Candidate missed the 826 gate'}
+          Build ($common+$rtz+@('-c','kernels/scan_fallback38.cu','-o','build/fallback.obj')) 'candidate-object-ptxas.txt'
+          Build ($common+@('-c','kernels/scan_driver38.cu','-o','build/driver.obj')) 'driver-ptxas.txt'
+          Build ($common+$rtz+@('-gencode','arch=compute_120,code=sm_120','-DADA_V91_SCAN_WAIT=1','-c','kernels/scan_dispatch38.cu','-o','build/dispatch.obj')) 'dispatch-ptxas.txt'
+          Build ($arch+@('-c','kernels/scan_native38.cu','-o','build/native.obj')) 'native-ptxas.txt'
+          Build @('-O3','-std=c++20','-cudart','static','-gencode','arch=compute_120,code=sm_120','-c','kernels/f780.cu','-o','build/f780.obj') 'f780-ptxas.txt'
+          foreach($obj in @('dispatch','f780')) {
+            & nvprune -arch sm_89 -o "build/$obj-sm89.obj" "build/$obj.obj"
+            if($LASTEXITCODE -ne 0 -or !(Test-Path "build/$obj-sm89.obj")) {throw "SM89 prune failed: $obj"}
+          }
+          Build @('-shared','-cudart','static','-gencode','arch=compute_89,code=sm_89','build/driver.obj','build/dispatch-sm89.obj','build/fallback.obj','build/native.obj','build/f780-sm89.obj','-o','build/release/fp8-payload.dll') 'link.txt'
+          git rev-parse HEAD | Set-Content build/audit/source-commit.txt -Encoding ascii
+      - name: Gate fixed control, candidate SASS, and ABI
+        run: |
+          python scripts/audit_rtz826.py final
+          if ($LASTEXITCODE -ne 0) { throw '826 DLL failed static verification' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pearl-Ada-319-RTZ826-Windows-DLL
+          path: build/release/
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Pearl-Ada-319-RTZ826-Audit
+          path: build/audit/
+          if-no-files-found: ignore
+          retention-days: 3
