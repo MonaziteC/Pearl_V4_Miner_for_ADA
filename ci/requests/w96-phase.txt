@@ -1,1 +1,1 @@
-W96-Phase Windows DLL: existing W96 control plus variant, address layout only; no NEXT changes, no offline or GPU performance run.
+W96-Phase Windows DLL: use literal runtime identity marker for final ABI audit; preserve both controls and all original checks. Retry 2.
