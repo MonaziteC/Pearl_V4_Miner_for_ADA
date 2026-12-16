@@ -18,14 +18,20 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
  const Meta15* am,const Meta15* bm,const uint64_t* lut,int m,int n,int k,
  const uint32_t* key,const uint32_t* bound,uint32_t* count,uint32_t* hits,uint32_t* digests,WarpStats32* stats,uint32_t* pipeline_diag){
     constexpr int B=64;
+#ifdef ADA_SCAN32_W96_BODY
+    static_assert(R==6 && C==2 && V79_ARM==319);
+    constexpr bool W96=true;
+#else
+    constexpr bool W96=false;
+#endif
 #if defined(ADA_SCAN32_MATRIX_BODY)
-    static_assert(R==4&&C==2&&MODE==18&&CONFIG==6&&SPLIT33&&XPLANE64
+    static_assert((R==4||W96)&&C==2&&MODE==18&&CONFIG==6&&SPLIT33&&XPLANE64
         && !PROFILE&&!PIPELINE_DIAG&&REPLAY_DIAG_STAGE<0&&!GRID_DIAG&&!V66_PREFETCH&&!V69_B_DMA,
         "V70 changes only the exact XPlane Toom fragment storage/loads");
 #endif
     static_assert(!V66_PREFETCH||XPLANE64,"Prefetch admission requires the exact XPlane shape");
     static_assert(!V69_B_DMA||(XPLANE64&&!V66_PREFETCH),"V69 requires the exact original XPlane layout and both asynchronous B copies");
-    static_assert(!XPLANE64||(SPLIT33&&R==4&&C==2),"V64 layout requires 64-row tiles and Split33");
+    static_assert(!XPLANE64||(SPLIT33&&(R==4||W96)&&C==2),"V64 layout requires 64-row tiles and Split33");
     static_assert(!SPLIT33||(MODE==18&&!PROFILE&&CONFIG==6&&!PIPELINE_DIAG&&REPLAY_DIAG_STAGE<0&&!GRID_DIAG),
         "V62 is the production MODE18 dataflow with a separate exact split carry");
     constexpr int RESOURCE_CONFIG=(CONFIG<0)?(MODE>=16?1:6):CONFIG;
@@ -43,8 +49,8 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
     WarpStats32 local_stats{};
     uint32_t diag_cycles[13]={},diag_clock=0;
     uint32_t replay_diag_cycles[2]={};
-    constexpr int W=R*C,AR=16*R,BR=32*C,ROWS=AR+BR;
-    static_assert(W<=8,"CTA warp count");
+    constexpr int W=R*C,AR=16*R,BR=32*C,ROWS=W96?128:AR+BR;
+    static_assert(W<=8 || W96,"CTA warp count");
 #if defined(ADA_SCAN32_V79_BODY)
     __shared__ __align__(16) uint8_t enc[(V79_ARM==319)?4:5][ROWS+(V79_ARM==319?2:0)][32];
 #else
@@ -59,6 +65,10 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
     alignas((V79_ARM&8)?128:64) __shared__ uint16_t tags[(V79_ARM==319?ROWS+2:ROWS)][32];
 #else
     __shared__ __align__(64) uint16_t tags[ROWS][32];
+#endif
+#ifdef ADA_SCAN32_W96_BODY
+    __shared__ __align__(128) uint8_t ext_enc[8320];
+    __shared__ __align__(128) uint8_t ext_tag[4160];
 #endif
     __shared__ __align__(16) uint8_t src[1][32]; // ignored by the V73 leaf
 #else
@@ -80,7 +90,7 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
 #endif
     if constexpr(FIXED_OUTPUT)if(m!=1600||n!=10240||k!=4096)return;
 #if defined(ADA_SCAN32_V75_BODY)
-    if(blockIdx.x>=v75::blocks)return;
+    if(blockIdx.x>=(W96?2720u:v75::blocks))return;
     constexpr int rb=0,cb=0,nc=v75::nc; // fixed-shape dead generic paths only
 #if defined(ADA_SCAN32_V79_BODY)
     // arm319 only: first 13 A panels traverse B forward; last 12
@@ -97,7 +107,15 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
         return v75::Tile{24u-(rev-12u*c),c};
     };
 #endif
-    static_assert(AR==64&&BR==64&&W==8,"V75 prepacked A and grouped output sizes");
+#ifdef ADA_SCAN32_W96_BODY
+    auto w96_tile=[](unsigned cta) {
+        if(cta<1440u)return v75::Tile{(cta%9u)*96u,cta/9u};
+        const unsigned rev=2719u-cta;
+        return v75::Tile{832u+(7u-rev%8u)*96u,rev/8u};
+    };
+    const bool w96_tail=w96_tile(blockIdx.x).row==768u;
+#endif
+    static_assert((AR==64&&BR==64&&W==8)||W96,"V75 prepacked A and grouped output sizes");
 #else
     int nr=FIXED_OUTPUT?25:m/AR,nc=FIXED_OUTPUT?160:n/BR;
     int rb=blockIdx.x%nr,cb=blockIdx.x/nr;
@@ -145,12 +163,37 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
     // B column +8 is +128, and an even column's neighbour is +1040.
     uint32_t da0=0, db0=0, pc319=0, pd319=0;
     if constexpr(V79_ARM==319){
+#ifdef ADA_SCAN32_W96_BODY
+        const unsigned row0=(wr&3)*16+g,col0=64+wc*32+2*t;
+        const unsigned a_tag_home=wr>=4?v75_shared(ext_tag):v75_shared(tags);
+        const unsigned rA=16u*row0+1024u*(row0&3u)+a_tag_home;
+#else
         const unsigned row0=wr*16+g,col0=64+wc*32+2*t;
         const unsigned rA=16u*row0+1024u*(row0&3u)+v75_shared(tags);
+#endif
         const unsigned rB=16u*col0+1024u*(col0&3u)+v75_shared(tags)+3136u;
         asm volatile("mov.u32 %0,%1;" : "=r"(da0):"r"(rA));
         asm volatile("mov.u32 %0,%1;" : "=r"(db0):"r"(rB));
           // Three-plane integer projection and fused tags: 11264 B/side/window. Each half CTA owns one entire side.
+#ifdef ADA_SCAN32_W96_BODY
+          const auto tile=w96_tile(blockIdx.x);
+          const unsigned tx=threadIdx.x,slot=tx>>6,part=tx&63u;
+          const bool side=slot>=3u;
+          const unsigned half=(tile.row>>5)+slot;
+          // q bit 5 selects the A half in V/U, W, tags and metadata.
+          const unsigned q=side?tx-192u:((part&31u)|((part&32u)<<1));
+          const unsigned srcq=q|(!side?((half&1u)<<5):0u);
+          const unsigned dstq=q|(!side?((slot&1u)<<5):0u);
+          const unsigned panel=slot==5u?0u:(side?tile.col:(half>>1));
+          const unsigned src=panel*128u*11264u+16u*srcq;
+          const unsigned kline=16u*dstq;
+          const unsigned line=kline+((kline&1024u)>>6),xy=line+unsigned(side)*4160u;
+          const unsigned ww=xy+1024u*(dstq&2u);
+          const unsigned qa=16u*(((tx>>6)&3u)*16u+v70::a_row(tx&31u))+1024u*(tx&3u)+16u*v70::a_half(tx&31u);
+          const unsigned qb=16u*(wc*32+(tx&7u))+1024u*(tx&3u)+16u*((tx>>3)&1u);
+          const unsigned stage=slot<5u&&!(slot==2u&&w96_tail);
+          const unsigned px=src|(unsigned(side)<<31)|(unsigned(slot==2u)<<30)|(stage<<29);
+#else
           const unsigned tx=threadIdx.x,kline=(tx&127u)*16u,side=(tx>>7);
           unsigned ct=blockIdx.x;
           const auto tc=folded_tile(ct);
@@ -163,6 +206,7 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
           const unsigned ww=xy+1024u*(tx&2u);
           const unsigned src=tile*(128u*11264u)+kline;
           const unsigned px=src|(side<<31);
+#endif
           const unsigned py=(qa<<19)|(qb<<10)|ww;
           asm volatile("mov.u32 %0,%1;" : "=r"(pc319): "r"(px));
           asm volatile("mov.u32 %0,%1;" : "=r"(pd319): "r"(py));
@@ -182,12 +226,24 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
           const unsigned ww=pd319&0x3fffu;
           const unsigned xy=ww-64u*(pc319&32u);
           const unsigned ws=ww+64u*(pc319&16u);
+#ifdef ADA_SCAN32_W96_BODY
+          if(pc319&0x20000000u){
+              const bool ext=(pc319&0x40000000u)!=0u;
+              const unsigned home=ext?v75_shared(ext_enc):v75_shared(enc);
+              const unsigned tag_home=ext?v75_shared(ext_tag):v75_shared(tags);
+              const unsigned de=home+xy,dt=tag_home+xy;
+              const unsigned dw=home+(ext?4160u:8320u);
+#else
           const unsigned de=v75_shared(enc)+xy,dt=v75_shared(tags)+xy;
           const unsigned dw=v75_shared(enc)+8320u;
+#endif
           v75_copy(de,base);v75_copy(de+2080u,base+2048u);
           v75_copy(dw+ww,base+4096u);
           v75_copy(dt,base+6144u);v75_copy(dt+2080u,base+8192u);
           if(!(pc319&1024u)) v75_copy(dw+ws+32u,base+10240u);
+#ifdef ADA_SCAN32_W96_BODY
+          }
+#endif
           asm volatile("cp.async.commit_group;":::"memory");
         }else {
 #endif
@@ -423,9 +479,21 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
             // One logical 16x32 warp, four natural 16x8 strips; same
             // ordered K32 prefix and warp-held state, no scratch matrix.
             const unsigned qa=(pd319>>19)&0x1ff0u,qb=(pd319>>10)&4080u;
+#ifdef ADA_SCAN32_W96_BODY
+            if(!w96_tail||wr<4){
+            const bool use_ext=wr>=4;
+            const unsigned a_enc=use_ext?v75_shared(ext_enc):v75_shared(enc);
+            const unsigned a_tags=use_ext?v75_shared(ext_tag):v75_shared(tags);
+            const unsigned a_w=a_enc+(use_ext?4160u:8320u);
+            const unsigned tag_a=a_tags+qa,tag_b=v75_shared(tags)+4160u+qb;
+            const unsigned av=a_enc+qa,bv=v75_shared(enc)+4160u+qb;
+            const unsigned aw=a_w+qa,bw=v75_shared(enc)+12480u+qb;
+            const unsigned delta_a=a_w+32u-a_tags;
+#else
             const unsigned tag_a=v75_shared(tags)+qa, tag_b=v75_shared(tags)+4160u+qb;
             const unsigned av=v75_shared(enc)+qa,bv=v75_shared(enc)+4160u+qb;
             const unsigned aw=v75_shared(enc)+8320u+qa,bw=v75_shared(enc)+12480u+qb;
+#endif
 
             auto a2p=[](uint32_t addr){
                 ExpPlanes meta;
@@ -434,6 +502,9 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                 meta.nz=0;return meta;
             };
             const unsigned delta=v75_shared(enc)+8352u-v75_shared(tags);
+#ifndef ADA_SCAN32_W96_BODY
+            const unsigned delta_a=delta;
+#endif
             // Keep each of the five A fragments once across j=0..3.
             // The low and high B masks below stay live for both q pairs.
             // HMMA K16+K16, VV, UU, VV-WW and both correction queues
@@ -473,10 +544,13 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                     uint32_t x0=use_xh?__float_as_uint(anchors[q]):(__float_as_uint(anchors[q])>>3)|(1u<<30);
                     uint32_t x1=use_xh?__float_as_uint(anchors[q+1]):(__float_as_uint(anchors[q+1])>>3)|(1u<<30);
                     a2_tri(use_xh,j==0&&q==2,da0,db0,q*64u,j*128u,
-                           a2p(da0+q*64u+delta),bp0,bp1,x0,x1,
+                           a2p(da0+q*64u+delta_a),bp0,bp1,x0,x1,
                            prev[j][q],prev[j][q+1],64*vv[q],mm[q],64*vv[q+1],mm[q+1]);
                 }
             }
+#ifdef ADA_SCAN32_W96_BODY
+            }
+#endif
         }else
 #endif
 
@@ -916,8 +990,14 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
 #if defined(ADA_SCAN32_V79_BODY)
                 if constexpr(V79_ARM==319){
                     // Do not carry the panel coordinates across the hot loop.
+#ifdef ADA_SCAN32_W96_BODY
+                    const auto tile=w96_tile(cta);
+                    if(tile.row==768u && tid>=256u)return;
+                    out_r=int(tile.row)/16+int(tid/64u);
+#else
                     const auto tile=folded_tile(cta);
                     out_r=int(tile.row)*4+int(tid/64u);
+#endif
                     out_c=int(tile.col)*2+int((tid/32u)&1u);
                 } else
 #endif

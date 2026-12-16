@@ -116,6 +116,10 @@ const void* scan_lookup_32(const char* name){
 #if defined(ADA_V82_B_PACK) && defined(ADA_A3_RTZ_LOWACC)
     if(!std::strcmp(name,"tri_z0_pack_a"))return reinterpret_cast<const void*>(tri_pack<1600,true>);
     if(!std::strcmp(name,"tri_z0_pack_b"))return reinterpret_cast<const void*>(tri_pack<10240,true>);
+#if defined(ADA_A1_W96)
+    if(!std::strcmp(name,"ADA_A1_W96_319"))
+        return reinterpret_cast<const void*>(ada_scan32_v79_w96<6,2,18,false,6,false,-1,false,true,true,false,false,true,true,true,319>);
+#endif
     if(!std::strcmp(name,"A3_RTZ_V82_REFERENCE"))
         return reinterpret_cast<const void*>(ada_scan32_v79<4,2,18,false,6,false,-1,false,true,true,false,false,true,true,true,63>);
 #endif

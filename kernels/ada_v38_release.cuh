@@ -168,6 +168,22 @@ static void pure_v82_resource(const void* fn,bool scan,size_t expected_smem=3276
     }
 }
 
+#if defined(ADA_A1_W96)
+static constexpr int w96_threads=384,w96_blocks=17*(pure_n/64);
+static_assert(w96_blocks==2720);
+static void w96_resource(const void* fn){
+    if(!fn)throw std::runtime_error("W96 SM89 kernel was not linked");
+    cudaFuncAttributes a{};
+    ck(cudaFuncGetAttributes(&a,fn));
+    int active=0;
+    ck(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&active,fn,w96_threads,0));
+    if(a.binaryVersion!=89||a.maxThreadsPerBlock!=w96_threads||
+       a.numRegs<=0||a.numRegs>80||a.localSizeBytes||
+       !a.sharedSizeBytes||a.sharedSizeBytes>40960u||active<2)
+        throw std::runtime_error("W96 SM89 resource gate failed");
+}
+#endif
+
 int production_scan21(const std::string& dir,bool cpu,const std::string& results,int dev,const std::string& mode,const ResidentJob27* job){
     if(cpu||mode!="ADA_ONLINE18_ADMIT"||dev<0||!job||!job->a||!job->b)
         throw std::runtime_error("V82 pure admission requires an online resident job");
@@ -203,12 +219,20 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
     ck(cudaSetDevice(dev));
     cudaDeviceProp prop{};ck(cudaGetDeviceProperties(&prop,dev));
     if(prop.major!=8||prop.minor!=9)throw std::runtime_error("V82 pure requires Ada SM89");
+#if defined(ADA_A1_W96)
+    const void* fn=scan_ref32("ADA_A1_W96_319");
+    w96_resource(fn);
+    const void* unchanged319=scan_ref32(ADA_V79_FN);
+    if(!unchanged319||unchanged319==fn)throw std::runtime_error("W96 frozen arm319 control missing");
+    pure_v82_resource(unchanged319,true,24960u);
+#else
     const void* fn=scan_ref32(ADA_V79_FN);
     pure_v82_resource(fn,true,24960u);
+#endif
     pure_v82_resource(scan_ref32("tri_z0_pack_a"),false,0,true);
     pure_v82_resource(scan_ref32("tri_z0_pack_b"),false,0,true);
     // Exact original V82 is reachable only as an uncredited, untimed oracle.
-    // Steady queue28 resolves ADA_V79_FN exclusively and cannot select it.
+    // Steady queue28 resolves only the selected production kernel, never this oracle.
     const void* ref=scan_ref32("A3_RTZ_V82_REFERENCE");
     if(!ref||ref==fn)throw std::runtime_error("Ada RTZ independent V82 reference missing");
     pure_v82_resource(ref,true);
@@ -229,7 +253,13 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
     const auto* lut=z.r15_lut();
     auto run=[&](const void* kernel,uint32_t* digest){
         ck(cudaMemsetAsync(z.count.p,0,4));
-        scan_launch32(kernel,(m/64)*(n/64),256,job->a->p,job->b->p,
+#if defined(ADA_A1_W96)
+        const int blocks=kernel==fn?w96_blocks:(m/64)*(n/64);
+        const int threads=kernel==fn?w96_threads:256;
+#else
+        const int blocks=(m/64)*(n/64),threads=256;
+#endif
+        scan_launch32(kernel,blocks,threads,job->a->p,job->b->p,
             reinterpret_cast<const uint8_t*>(xp.a.p),reinterpret_cast<const uint8_t*>(xp.b.p),
             kernel==fn?arg_a:ar,kernel==fn?arg_b:z.bm.p,lut,m,n,k,z.dk.p,z.dt.p,z.count.p,z.hits.p,digest,nullptr,nullptr);
         ck(cudaGetLastError());ck(cudaDeviceSynchronize());
@@ -275,6 +305,9 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
     }
     out.close();if(!out)throw std::runtime_error("V82 pure admission output write failed");
     std::printf("[ADA_V82_RTZ_BUILD] variant=TRI-R240-S1-FOLD13 candidate=S1-H4-B5-ZH-NRTN base_709=3c1025499d5ae1fd3f905820050e6126cf8b433bd44c56a8a9f128bc4f368d6d reference=ce460ddab8195f63 all_tiles=32000 digest_words=256000 untimed=1 credit=0 no_fallback=1 PASS\n");
+#if defined(ADA_A1_W96)
+    std::printf("[ADA_A1_W96_319] tiles=32000 threads=384 blocks=2720 ABI=1 NEXT_UNCHANGED official_admission=PASS\n");
+#endif
     std::printf("[ADA_CUDA_ADMISSION] device=%d sm=89 backend=%s all_tiles=%d official_samples=16 exact_hit_sets=1 digest_disabled_hits=1 PASS\n",
         dev,ADA_V79_BACKEND,tiles);
     return 0;
@@ -510,7 +543,11 @@ int queue_batch28(const Batch28& batch,const std::map<unsigned,ResidentJob27>& j
         // split event publishes params/count/A pack and any B rebuild;
         // no other scan can start before this one's receipt and P0.
         if(scan_stream)ck(cudaStreamWaitEvent(scan_stream,slot.split.a,0));
+#if defined(ADA_A1_W96)
+        scan_launch32_on(scan_ref32("ADA_A1_W96_319"),w96_blocks,w96_threads,scan_stream,ap,bp,
+#else
         scan_launch32_on(scan_ref32(ADA_V79_FN),(m/64)*(n/64),256,scan_stream,ap,bp,
+#endif
             reinterpret_cast<const uint8_t*>(xp.a.p),reinterpret_cast<const uint8_t*>(xp.b.p),
             arg_a,arg_b,live_lut,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr,nullptr);
         ck(cudaGetLastError());
