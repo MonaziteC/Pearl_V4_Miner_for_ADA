@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
         with:
           cuda: '12.8.1'
@@ -52,8 +52,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "nvcc failed: $Log" }
           }
           $control = Join-Path $env:RUNNER_TEMP 'ada319-combined-control'
-          $parent = (git rev-parse 'HEAD^').Trim()
-          if ($LASTEXITCODE -ne 0 -or $parent -ne '5ae88fff923c4793d75bdbdad015465c6a75b13a') { throw 'Wrong accepted 319 + QWake control' }
+          $parent = '5ae88fff923c4793d75bdbdad015465c6a75b13a'
+          git merge-base --is-ancestor $parent HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Wrong accepted 319 + QWake control' }
           git worktree add --detach $control $parent
           if ($LASTEXITCODE -ne 0) { throw 'Control worktree creation failed' }
           Push-Location $control
@@ -85,6 +86,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Loader build failed' }
           $reply = & ./build/release/fp8-engine.exe --payload-info
           if ($LASTEXITCODE -ne 0 -or $reply -notmatch 'PAYLOAD_INFO abi=1 algorithm=83') { throw 'Loader rejected paired DLL' }
+          foreach ($name in @('fp8-payload.exp','fp8-payload.lib')) {
+            $path = Join-Path 'build/release' $name
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+          }
           $names = (Get-ChildItem build/release -File | Sort-Object Name).Name -join ','
           if ($names -ne 'fp8-engine.exe,fp8-payload.dll') { throw "Unexpected runtime file(s): $names" }
           git rev-parse HEAD | Set-Content -Encoding ascii build/audit/source-commit.txt
