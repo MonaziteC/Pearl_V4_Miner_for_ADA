@@ -1,2 +1,1 @@
-Build 319/J3K4 + OracleAhead exact reviewed candidate for Windows; separate clean EXE, loader, and DLL only.
-Remove exact linker intermediates before upload.
+Build matched-QWake QStream DLL only; exact prior EXE/loader remain unchanged; arm319 scan is restored and locked.

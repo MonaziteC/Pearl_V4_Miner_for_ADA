@@ -21,3 +21,4 @@
 - [EcoSplit + QTrace](../docs/algorithm-proposals/V-R240-EcoSplit-QTrace.md): E03/E05 thread-scheduling variant and passive Q diagnostic, pending source review; no claimed power or throughput result.
 - [R240 EventNotify](../docs/algorithm-proposals/V-R240-Q64-EventNotify.md): E05 Windows-only hot Q wait variant, no change to the proof contract or device instruction stream; pending static and real-job gates.
 - [319 J3K4 + OracleAhead](../docs/algorithm-proposals/ADA-319-OracleAhead.md): COMBINATION E02/E04/E05; isolated source on exact QWake/FlatA-E32 base, static-only machine-code gates, not promoted or production measured.
+- [319 QStream](../docs/algorithm-proposals/ADA-319-QStream.md): COMBINATION E04/E05, restores original 319 while keeping OracleAhead and exact retained-F range reuse. Two changes versus the combined build; not a single-variable performance result.

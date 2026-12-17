@@ -402,6 +402,8 @@ static int gpu_loop26(int dev){
     Buffer<Meta15> am(maxm),bm(n);Buffer<uint32_t> out(size_t(maxm)*n);
     auto table=toom_table14<64>();ck(cudaMemcpy(lut.p,table.data(),table.size(),cudaMemcpyHostToDevice));
     std::vector<uint8_t> ea(maxm*32),fb(n*32),last_f;
+    enum class FRange : uint8_t { Unknown, Inside, Outside };
+    FRange last_f_range=FRange::Unknown;
     std::vector<uint8_t> hr(size_t(maxm)*n),hq(size_t(maxm)*n);std::vector<uint32_t> meta(size_t(maxm)*3);
     std::string mode="ADA_ONLINE18_ADMIT";char cmd[32768];
     std::map<unsigned,ResidentJob27> jobs;
@@ -451,9 +453,14 @@ static int gpu_loop26(int dev){
         if(std::fread(e_host,1,m*32,stdin)!=m*32||std::fread(fb.data(),1,n*32,stdin)!=n*32)throw std::runtime_error("noise input truncated");
         // E and F have arrived; the authenticated noise tensor depends only on
         // E/F and their metadata, never on the raw plane or quantization scales.
-        bool cached=last_f==fb;
-        const bool narrow=nested&&cached&&m==next_rank::rows&&n==next_rank::cols&&
-            next_rank_range(e_host,next_rank::ea_len)&&next_rank_range(fb.data(),next_rank::fb_len);
+        const bool cached=last_f==fb;
+        const bool e_inside=nested&&cached&&m==next_rank::rows&&n==next_rank::cols&&
+            next_rank_range(e_host,next_rank::ea_len);
+        // Exact retained-byte equality makes the pure F range predicate reusable.
+        // Lazy fill keeps the original cold and E-outside paths scan-free.
+        if(e_inside&&last_f_range==FRange::Unknown)
+            last_f_range=next_rank_range(fb.data(),next_rank::fb_len)?FRange::Inside:FRange::Outside;
+        const bool narrow=e_inside&&last_f_range==FRange::Inside;
         // The host only offers a successor of the same epoch, generation,
         // Job and resident B. Require the prior exact successor as current
         // parent, plus current full F equality and both byte-range scans.
@@ -477,7 +484,11 @@ static int gpu_loop26(int dev){
                 ck(cudaGetLastError());
                 return;
             }
-            if(!cached){ck(cudaMemcpy(b.p,fb.data(),n*32,cudaMemcpyHostToDevice));last_f=fb;}
+            if(!cached){
+                ck(cudaMemcpy(b.p,fb.data(),n*32,cudaMemcpyHostToDevice));
+                last_f=fb;
+                last_f_range=FRange::Unknown;
+            }
             scan_encode15<5,2,16><<<(m*32+127)/128,128>>>(a.p,lut.p,ad.p,am.p,m,32);
             if(!cached)scan_encode15<5,2,8><<<(n*32+127)/128,128>>>(b.p,lut.p,bd.p,bm.p,n,32);
             noise38_exact<<<((m/16)*(n/8)+3)/4,128>>>(a.p,b.p,ad.p,bd.p,am.p,bm.p,out.p,m,n);

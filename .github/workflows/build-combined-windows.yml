@@ -1,4 +1,4 @@
-name: Ada FP8 Windows combined
+name: Ada FP8 Windows QStream DLL
 on:
   workflow_dispatch:
   push:
@@ -10,9 +10,6 @@ concurrency:
   group: ada-fp8-windows-combined
   cancel-in-progress: false
 jobs:
-  host:
-    if: github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.ref == 'refs/heads/ci/ada-fp8-windows'
-    uses: ./.github/workflows/build-host.yml
   payload:
     if: github.repository == 'MonaziteC/pearl_miner_for_ada_fp8' && github.ref == 'refs/heads/ci/ada-fp8-windows'
     runs-on: windows-2022
@@ -25,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
         with:
           cuda: '12.8.1'
@@ -77,33 +74,36 @@ jobs:
           }
           Build @('-shared','-cudart','static','-gencode','arch=compute_89,code=sm_89','build/driver.obj','build/dispatch-sm89.obj','build/fallback.obj','build/native.obj','build/f780-sm89.obj','-o','build/release/fp8-payload.dll') 'link.txt'
           nvcc --version | Set-Content -Encoding utf8 build/audit/cuda-version.txt
-      - name: Verify SASS and ABI; build matching local loader
+      - name: Verify SASS, PE64, ABI and loader
         run: |
           $ErrorActionPreference = 'Stop'
           python scripts/audit_combined_windows.py
           if ($LASTEXITCODE -ne 0) { throw 'Static PE64, ABI, register, or SASS gate failed' }
-          cl /nologo /O2 /MT /EHsc /std:c++17 kernels/payload_host.cpp /Fe:build/release/fp8-engine.exe
-          if ($LASTEXITCODE -ne 0) { throw 'Loader build failed' }
-          $reply = & ./build/release/fp8-engine.exe --payload-info
-          if ($LASTEXITCODE -ne 0 -or $reply -notmatch 'PAYLOAD_INFO abi=1 algorithm=83') { throw 'Loader rejected paired DLL' }
+          # Exercise the original loader with the newly built DLL, away from the upload directory.
+          New-Item -ItemType Directory build/smoke -Force | Out-Null
+          cl /nologo /O2 /MT /EHsc /std:c++17 kernels/payload_host.cpp /Fo:build/smoke/payload_host.obj /Fe:build/smoke/fp8-engine.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Smoke loader build failed' }
+          Copy-Item -LiteralPath build/release/fp8-payload.dll -Destination build/smoke/fp8-payload.dll
+          $reply = & ./build/smoke/fp8-engine.exe --payload-info
+          if ($LASTEXITCODE -ne 0 -or $reply -notmatch 'PAYLOAD_INFO abi=1 algorithm=83') { throw 'Original loader rejected candidate DLL' }
           foreach ($name in @('fp8-payload.exp','fp8-payload.lib')) {
             $path = Join-Path 'build/release' $name
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
           }
           $names = (Get-ChildItem build/release -File | Sort-Object Name).Name -join ','
-          if ($names -ne 'fp8-engine.exe,fp8-payload.dll') { throw "Unexpected runtime file(s): $names" }
+          if ($names -ne 'fp8-payload.dll') { throw "Unexpected runtime file(s): $names" }
           git rev-parse HEAD | Set-Content -Encoding ascii build/audit/source-commit.txt
-          Get-FileHash build/release/fp8-engine.exe,build/release/fp8-payload.dll -Algorithm SHA256
+          Get-FileHash build/release/fp8-payload.dll -Algorithm SHA256
           Write-Output 'WINDOWS_LOAD_PASS abi=1 algorithm=83 no_gpu=1 no_pool=1'
       - uses: actions/upload-artifact@v4
         with:
-          name: Ada-FP8-Combined-Payload-${{ github.sha }}
+          name: Ada-FP8-QStream-Payload-${{ github.sha }}
           path: build/release/
           if-no-files-found: error
           retention-days: 3
       - uses: actions/upload-artifact@v4
         with:
-          name: Ada-FP8-Combined-Assembly-Audit-${{ github.sha }}
+          name: Ada-FP8-QStream-Assembly-Audit-${{ github.sha }}
           path: |
             build/audit/combined.json
             build/audit/combined-319.sass
@@ -111,37 +111,5 @@ jobs:
             build/audit/driver-ptxas.txt
             build/audit/source-commit.txt
             build/audit/cuda-version.txt
-          if-no-files-found: error
-          retention-days: 3
-  bundle:
-    needs: [host, payload]
-    runs-on: windows-2022
-    timeout-minutes: 8
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: Pearl-Ada-Windows-EXE-${{ github.sha }}
-          path: release
-      - uses: actions/download-artifact@v4
-        with:
-          name: Ada-FP8-Combined-Payload-${{ github.sha }}
-          path: release
-      - name: Check exact clean file set and matched loader
-        run: |
-          $names = (Get-ChildItem release -File | Sort-Object Name).Name -join ','
-          if ($names -ne 'fp8-engine.exe,fp8-payload.dll,Pearl-Ada.exe') { throw "Unexpected bundle file(s): $names" }
-          if (@(Get-ChildItem release -Directory).Count) { throw 'Unexpected runtime subdirectories' }
-          $loader = & ./release/fp8-engine.exe --payload-info
-          if ($LASTEXITCODE -ne 0 -or $loader -notmatch 'PAYLOAD_INFO abi=1 algorithm=83') { throw 'Bundle DLL load gate failed' }
-          $hostIdentity = & ./release/Pearl-Ada.exe --version
-          if ($LASTEXITCODE -ne 0 -or $hostIdentity -notmatch 'host=V92') { throw 'Bundle host identity gate failed' }
-          Get-FileHash release/*.exe,release/*.dll -Algorithm SHA256
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Pearl-Ada-319-J3K4-OracleAhead-Windows
-          path: release/
           if-no-files-found: error
           retention-days: 3

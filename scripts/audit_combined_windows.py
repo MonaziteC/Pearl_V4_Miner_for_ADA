@@ -1,4 +1,4 @@
-"""Static Windows gate for the 319 + J3K4/OracleAhead candidate."""
+"""Static Windows gate for original 319 with OracleAhead and F range reuse."""
 import ctypes
 import hashlib
 import json
@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 SCAN0 = "dddf4d9046a9f315267d3ad76131db15e7ca7f629b89973cfc26b08b339f1a5f"
-SCAN1 = "728e100b886cd02d640a138d8d795cc3e3b395c76ed040c116d132fa2237e367"
+SCAN1 = SCAN0
 
 
 def run(*args, **kwargs):
@@ -55,8 +55,10 @@ def main():
                 linked[k] = v
     reference = scan | driver
     altered = [k for k, v in reference.items() if linked.get(k) != v]
-    assert len(altered) == 1 and "ELi319EEv" in altered[0], altered
-    key = altered[0]
+    assert not altered, altered
+    keys = [k for k in scan if "ELi319EEv" in k]
+    assert len(keys) == 1, keys
+    key = keys[0]
     function = key.removeprefix(".text.")
     assert sha(scan[key][1]) == SCAN0 and sha(linked[key][1]) == SCAN1
     regs, candidate = linked[key]
@@ -72,7 +74,7 @@ def main():
     assert struct.unpack_from("<H", data, pe + 4)[0] == 0x8664
     assert struct.unpack_from("<H", data, pe + 22)[0] & 0x2000
     assert struct.unpack_from("<H", data, pe + 24)[0] == 0x20b
-    for tag in (b"NRTN-J3K4-OracleAhead base_709=", b"[ADA_CUDA_ADMISSION]", b"A3_RTZ_V82_REFERENCE", b"[ADA_QWAKE]", b"[ADA_Q64]", b"[ADA_NEXT_ACK1]"):
+    for tag in (b"NRTN-OracleAhead-FRange base_709=", b"[ADA_CUDA_ADMISSION]", b"A3_RTZ_V82_REFERENCE", b"[ADA_QWAKE]", b"[ADA_Q64]", b"[ADA_NEXT_ACK1]"):
         assert tag in data, tag
     for tag in (b"[ADA_V75_ABBA]", b"[ADA_V82_ABBA]", b"[ADA_V83_Q_WINDOW]", b"[ADA_SAMPLE_ABBA_BEGIN]", b"split_upload=1"):
         assert tag not in data, tag
@@ -83,10 +85,10 @@ def main():
         f.restype = ctypes.c_uint
         assert f() == value, key
     assert lib.pm_payload_run
-    info = {"dll_sha256": sha(data), "base319_text": SCAN0, "candidate319_text": SCAN1, "untouched_scan_sections": 20, "untouched_driver_sections": 7, "registers": 80, "stack_bytes": 0, "spill_bytes": 0, "shared_bytes": 24960, "GPU_or_pool_run": False}
+    info = {"dll_sha256": sha(data), "base319_text": SCAN0, "candidate319_text": SCAN1, "untouched_scan_sections": 21, "untouched_driver_sections": 7, "registers": 80, "stack_bytes": 0, "spill_bytes": 0, "shared_bytes": 24960, "GPU_or_pool_run": False}
     (root / "audit/combined-319.sass").write_text(sass, encoding="utf-8")
     (root / "audit/combined.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
-    print("ADA319_J3K4_ORACLEAHEAD_WINDOWS_PASS", json.dumps(info, sort_keys=True))
+    print("ADA319_QSTREAM_ORACLEAHEAD_FRANGE_WINDOWS_PASS", json.dumps(info, sort_keys=True))
 
 
 if __name__ == "__main__":

@@ -157,9 +157,7 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
           const unsigned tile=side?tc.col:tc.row;
             const unsigned vl=threadIdx.x&31;
             const unsigned qa=16u*((threadIdx.x>>6)*16+v70::a_row(vl))+1024u*(vl&3u)+16u*v70::a_half(vl);
-            // J3K4: x2 uses only lanes 0..15 for row addresses. For x4,
-            // lanes 16..31 supply the same rows at K+16 (+32 bytes).
-            const unsigned qb=16u*(wc*32+(vl&7u))+1024u*(vl&3u)+16u*((vl>>3)&3u);
+            const unsigned qb=16u*(wc*32+(vl&7u))+1024u*(vl&3u)+16u*((vl>>3)&1u);
 
           const unsigned line=kline+((kline&1024u)>>6),xy=line+side*4160u;
           const unsigned ww=xy+1024u*(tx&2u);
@@ -457,18 +455,7 @@ __global__ ADA_SCAN32_ATTRIBUTE void ADA_SCAN32_NAME(const uint8_t* a,const uint
                     const BFrag f=v73_bsingle(tag_b+128*j+32*k);
                     v73_hmma(aq[k+3],f,anchors);
                 };
-                if(j==3){
-                    // Fetch both B K16 halves together; the two HMMA steps
-                    // still use the same A fragments and the same K order.
-                    BFrag b0,b1;
-                    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
-                        : "=r"(b0.v[0]),"=r"(b0.v[1]),"=r"(b1.v[0]),"=r"(b1.v[1])
-                        : "r"(tag_b+384u) : "memory");
-                    v73_hmma(aq[3],b0,anchors);
-                    v73_hmma(aq[4],b1,anchors);
-                }else{
-                    anchor(V70Plane<0>{});anchor(V70Plane<1>{});
-                }
+                anchor(V70Plane<0>{});anchor(V70Plane<1>{});
                 project(V70Plane<0>{},vv);project(V70Plane<1>{},uu);
                 for (int i=0;i<4;i++)mm[i]=vv[i];
                 project(V70Plane<2>{},mm);
