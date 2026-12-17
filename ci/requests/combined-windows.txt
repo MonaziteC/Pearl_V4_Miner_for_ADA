@@ -1,0 +1,1 @@
+Build 319/J3K4 + OracleAhead exact reviewed candidate for Windows; separate clean EXE, loader, and DLL only.

@@ -251,7 +251,8 @@ class SampleWake final {
         (void)SetEvent(ready); // Last action. Failure leads to a bounded timeout.
     }
 public:
-    void wait(cudaEvent_t sampled,unsigned seq){
+    template<class Work>
+    void wait(cudaEvent_t sampled,unsigned seq,Work&& prepare){
         if(!idle){
             // Keep even a late callback's code alive until child exit. The
             // production loader already keeps this module for the whole run.
@@ -270,6 +271,8 @@ public:
         Ticket* t=idle.release();
         InterlockedExchange(&t->status,-1);
         ck(cudaStreamAddCallback(nullptr,notify,t,0));
+        // CPU-only oracle preparation may overlap the queued sample.
+        prepare();
         const DWORD result=WaitForSingleObject(t->event,10000u);
         if(result!=WAIT_OBJECT_0)
             throw std::runtime_error(result==WAIT_TIMEOUT?"QWake timed out":"QWake wait failed");
@@ -526,6 +529,23 @@ static int gpu_loop26(int dev){
             store=std::make_shared<Buffer<uint8_t>>(cells);
             ck(cudaMemcpyAsync(store->p,quant.p,cells,cudaMemcpyDeviceToDevice));
         }
+        // Build the same independent 64-cell oracle without reading the
+        // sampled device buffer; all host inputs are already stable.
+        uint8_t expected[64];
+        const auto for_each_expected=[&](auto&& use){
+            for(int z=0;z<16;++z){
+                size_t i=(size_t(z)*(cells/4-1)/15)*4,r=i/n;float av,bv;std::memcpy(&av,&meta_host[r*3],4);std::memcpy(&bv,&meta_host[r*3+1],4);
+                float f[4];for(int j=0;j<4;++j){uint32_t u=dot(e_host+r*32,fb.data()+((i+j)%n)*32,32);float v;std::memcpy(&v,&u,4);f[j]=std::fma(bv,v,av*float(int8_t(raw_host[i+j])));}
+                uint32_t cb;std::memcpy(&cb,&f[0],4);bool coin=((cb>>8)&127)<112;
+                for(int j=0;j<4;++j){uint32_t u;std::memcpy(&u,&f[j],4);uint8_t q=encode_fp8_host26(u);uint32_t mt=meta_host[r*3+2];
+                    const uint8_t want=(coin&&(q&127)<(mt&255))?uint8_t((q&128)|((mt>>8)<<3)|(q&7)|1):q;
+                    use(z*4+j,want);
+                }
+            }
+        };
+        const auto prepare_expected=[&](){
+            for_each_expected([&](int i,uint8_t want){expected[i]=want;});
+        };
         quant_samples27<<<1,64>>>(store->p,qsample.p,cells);ck(cudaGetLastError());
         uint8_t local_check[64];
         uint8_t* check=reuse_f?early.host+EarlyAProducer::check_offset:local_check;
@@ -536,8 +556,9 @@ static int gpu_loop26(int dev){
             ck(cudaEventRecord(early.sampled,nullptr));
             q64.mark(5);
 #ifdef _WIN32
-            wake.wait(early.sampled,seq);
+            wake.wait(early.sampled,seq,prepare_expected);
 #else
+            prepare_expected();
             ck(cudaEventSynchronize(early.sampled));
 #endif
             early.default_pending=false;
@@ -548,15 +569,12 @@ static int gpu_loop26(int dev){
         if(m==1600){if(jobs.count(seq))throw std::runtime_error("duplicate A");jobs[seq].a=store;}
         else if(m==10240){current_b=store;}
         else throw std::runtime_error("unexpected operand size");
-        // Check 64 cells against independent scalar exact noise and host FP8 rounding.
-        for(int z=0;z<16;++z){
-            size_t i=(size_t(z)*(cells/4-1)/15)*4,r=i/n;float av,bv;std::memcpy(&av,&meta_host[r*3],4);std::memcpy(&bv,&meta_host[r*3+1],4);
-            float f[4];for(int j=0;j<4;++j){uint32_t u=dot(e_host+r*32,fb.data()+((i+j)%n)*32,32);float v;std::memcpy(&v,&u,4);f[j]=std::fma(bv,v,av*float(int8_t(raw_host[i+j])));}
-            uint32_t cb;std::memcpy(&cb,&f[0],4);bool coin=((cb>>8)&127)<112;
-            for(int j=0;j<4;++j){uint32_t u;std::memcpy(&u,&f[j],4);uint8_t q=encode_fp8_host26(u);uint32_t mt=meta_host[r*3+2];
-                uint8_t want=(coin&&(q&127)<(mt&255))?uint8_t((q&128)|((mt>>8)<<3)|(q&7)|1):q;
-                if(want!=check[z*4+j])throw std::runtime_error("GPU quant26 exact sample mismatch");}
-        }
+        if(reuse_f){
+            if(std::memcmp(expected,check,sizeof(expected))!=0)
+                throw std::runtime_error("GPU quant26 exact sample mismatch");
+        }else for_each_expected([&](int i,uint8_t want){
+            if(want!=check[i])throw std::runtime_error("GPU quant26 exact sample mismatch");
+        });
         if(narrow&&!first_compact_checked){
             // Both vectors are idle here: a fast A uses early.host and
             // calibration is forbidden inside L. A byte mismatch aborts
