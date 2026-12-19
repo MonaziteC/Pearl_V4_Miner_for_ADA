@@ -1,0 +1,69 @@
+name: Standalone SM89 FP8 GEMM Windows build
+on:
+  push:
+    branches: [dev]
+    paths:
+      - 'docs/runtime-experiments/sm89-fp8-tiles/**'
+      - '.github/workflows/standalone-sm89-fp8-gemm.yml'
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - name: Checkout only the synthetic benchmark
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: docs/runtime-experiments/sm89-fp8-tiles
+      - name: Checkout public CUTLASS 3.9.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: NVIDIA/cutlass
+          ref: ad7b2f5e84fcfa124cb02b91d5bd26d238c0459e
+          path: cutlass-public
+          persist-credentials: false
+      - name: Install NVIDIA CUDA 12.8.1 compiler and inspection tools
+        uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
+        with:
+          cuda: '12.8.1'
+          method: network
+          sub-packages: '["nvcc","cudart","cuobjdump","nvdisasm"]'
+      - name: Select MSVC x64
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: x64
+      - name: Compile and verify Windows SM89 binary without running it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = 'docs/runtime-experiments/sm89-fp8-tiles/sm89_fp8_gemm.cu'
+          $dependency = (git -C cutlass-public rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $dependency -ne 'ad7b2f5e84fcfa124cb02b91d5bd26d238c0459e') { throw 'CUTLASS dependency mismatch' }
+          $dir = 'bench-output'
+          New-Item -ItemType Directory $dir | Out-Null
+          $exe = "$dir/sm89_fp8_gemm.exe"
+          & nvcc --version | Set-Content -Encoding utf8 "$dir/cuda-version.txt"
+          if ($LASTEXITCODE -ne 0) { throw 'nvcc not available' }
+          & nvcc -std=c++17 -O3 --expt-relaxed-constexpr -gencode arch=compute_89,code=sm_89 -Xptxas=-v -cudart static -Icutlass-public/include -Icutlass-public/tools/util/include $source -o $exe 2>&1 | ForEach-Object ToString | Tee-Object "$dir/compile.txt"
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path $exe)) { throw 'Standalone synthesis benchmark compilation failed' }
+          $list = (& cuobjdump --list-elf $exe | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $list -notmatch 'sm_89' -or $list -match 'sm_(?!89\b)\d+') { throw 'Expected native sm_89 only' }
+          $list.TrimEnd() | Set-Content -Encoding utf8 "$dir/device-images.txt"
+          $sass = (& cuobjdump --dump-sass $exe | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $sass -notmatch 'HMMA\.16832') { throw 'Expected native Tensor Core matrix instructions' }
+          $binary = [IO.File]::ReadAllBytes((Resolve-Path $exe))
+          $pe = [BitConverter]::ToInt32($binary, 0x3c)
+          if ($pe -le 0 -or $pe+6 -ge $binary.Length -or [BitConverter]::ToUInt32($binary, $pe) -ne 0x00004550 -or [BitConverter]::ToUInt16($binary, $pe+4) -ne 0x8664) { throw 'Expected Windows x64 executable' }
+          $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $srcSha = (Get-FileHash $source -Algorithm SHA256).Hash.ToLowerInvariant()
+          @("source_commit=$env:GITHUB_SHA", "source_sha256=$srcSha", "cutlass_commit=$dependency", "sha256=$sha", 'gpu_run=NOT_RUN') | Tee-Object "$dir/provenance.txt"
+          Copy-Item cutlass-public/LICENSE.txt "$dir/CUTLASS-LICENSE.txt"
+      - name: Upload the native Windows synthetic benchmark
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sm89-fp8-gemm-windows-x64
+          path: bench-output/*
+          if-no-files-found: error
+          retention-days: 14
