@@ -1,7 +1,7 @@
-name: Standalone SM89 FP8 GEMM Windows build
+name: Standalone SM89 FP8 GEMM CTA grouping
 on:
   push:
-    branches: [dev]
+    branches: [lab/sm89-fp8-cta-l2-group4]
     paths:
       - 'docs/runtime-experiments/sm89-fp8-tiles/**'
       - '.github/workflows/standalone-sm89-fp8-gemm.yml'
@@ -37,7 +37,7 @@ jobs:
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
         with:
           arch: x64
-      - name: Compile and verify Windows SM89 binary without running it
+      - name: Compile both schedules and run only the host index check
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -58,17 +58,22 @@ jobs:
           $sassExit = $LASTEXITCODE
           $qmmaCount = [regex]::Matches($sass, '\bQMMA\.').Count
           if ($sassExit -ne 0 -or $qmmaCount -le 0) { throw 'Expected native QMMA FP8 matrix instructions' }
+          $sections = [regex]::Matches($sass, '(?ms)^[ \t]*Function[ \t]*:[ \t]*(\S+)[^\r\n]*\r?\n(.*?)(?=^[ \t]*Function[ \t]*:|\z)')
+          foreach ($variant in @('GemmIdentityThreadblockSwizzle', 'GroupedRows4Swizzle')) {
+            $native = 0
+            foreach ($section in $sections) {
+              if ($section.Groups[1].Value.Contains($variant)) {
+                $native += [regex]::Matches($section.Groups[2].Value, '\bQMMA\.').Count
+              }
+            }
+            if ($native -le 0) { throw "No native SM89 FP8 QMMA found for $variant" }
+            Write-Output "schedule=$variant native_qmma_sites=$native"
+          }
+          & $exe --index-only
+          if ($LASTEXITCODE -ne 0) { throw 'Host CTA index check failed' }
           $binary = [IO.File]::ReadAllBytes((Resolve-Path $exe))
           $pe = [BitConverter]::ToInt32($binary, 0x3c)
           if ($pe -le 0 -or $pe+6 -ge $binary.Length -or [BitConverter]::ToUInt32($binary, $pe) -ne 0x00004550 -or [BitConverter]::ToUInt16($binary, $pe+4) -ne 0x8664) { throw 'Expected Windows x64 executable' }
           $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $srcSha = (Get-FileHash $source -Algorithm SHA256).Hash.ToLowerInvariant()
           @("source_commit=$env:GITHUB_SHA", "source_sha256=$srcSha", "cutlass_commit=$dependency", "sha256=$sha", "native_qmma_sites=$qmmaCount", 'gpu_run=NOT_RUN') | Tee-Object "$dir/provenance.txt"
-          Copy-Item cutlass-public/LICENSE.txt "$dir/CUTLASS-LICENSE.txt"
-      - name: Upload the native Windows synthetic benchmark
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: sm89-fp8-gemm-windows-x64
-          path: bench-output/*
-          if-no-files-found: error
-          retention-days: 14
