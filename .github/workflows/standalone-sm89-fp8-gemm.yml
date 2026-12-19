@@ -12,6 +12,9 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 25
     steps:
+      - name: Preserve LF source bytes
+        shell: pwsh
+        run: git config --global core.autocrlf false
       - name: Checkout only the synthetic benchmark
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -46,7 +49,7 @@ jobs:
           $exe = "$dir/sm89_fp8_gemm.exe"
           & nvcc --version | Set-Content -Encoding utf8 "$dir/cuda-version.txt"
           if ($LASTEXITCODE -ne 0) { throw 'nvcc not available' }
-          & nvcc -std=c++17 -O3 --expt-relaxed-constexpr -gencode arch=compute_89,code=sm_89 -Xptxas=-v -cudart static -Icutlass-public/include -Icutlass-public/tools/util/include $source -o $exe 2>&1 | ForEach-Object ToString | Tee-Object "$dir/compile.txt"
+          & nvcc -std=c++17 -O3 --expt-relaxed-constexpr -Xcompiler=/Zc:__cplusplus -Xcompiler=/bigobj -gencode arch=compute_89,code=sm_89 -Xptxas=-v -cudart static -Icutlass-public/include -Icutlass-public/tools/util/include $source -o $exe 2>&1 | ForEach-Object ToString | Tee-Object "$dir/compile.txt"
           if ($LASTEXITCODE -ne 0 -or !(Test-Path $exe)) { throw 'Standalone synthesis benchmark compilation failed' }
           $list = (& cuobjdump --list-elf $exe | Out-String)
           if ($LASTEXITCODE -ne 0 -or $list -notmatch 'sm_89' -or $list -match 'sm_(?!89\b)\d+') { throw 'Expected native sm_89 only' }
