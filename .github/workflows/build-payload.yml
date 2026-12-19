@@ -288,7 +288,7 @@ jobs:
           git diff --exit-code -- kernels experiments
           if ($LASTEXITCODE -ne 0) { throw 'Unexpected candidate source drift' }
           $fingerprints=@{'ada_scan32_kernel.inc'='b96ac5fd6317358a39fa32004453ecfd091495d58dee5fa17413fd925934d511';'ada_v79_pairs.cuh'='af0e47a1ab018e5b92ec2afed1574d518c334aaae0cc2bc4a9407b2503159c89';'scan_fallback38.cu'='a121cf649d63b57fdb823a8fb6562abefffd9bd698dc361c09a51891c2bec582';'ada_v38_release.cuh'='2b36e43217eb4d4ce34bf0c91b231a9abc17938f8004f690a40558a26b2a0e79'}
-          $fingerprints['scan_driver38.cu']='aeccf77899d4cd20fec154b61c9a02291b840b4ae25ed2008c9330e04e5d08a2'
+          $fingerprints['scan_driver38.cu']='8c601e95ae9f0f2cdd1031c99b40c02824e566421342d4f944adb7d31cf1d2bb'
           foreach ($f in $fingerprints.Keys) {
             if ((Get-FileHash "kernels/$f" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $fingerprints[$f]) { throw "S1 source fingerprint mismatch $f" }
           }
@@ -503,7 +503,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Pearl-Ada-Windows-DLL-${{ github.sha }}
-          path: frozen/build/v91/dist/A3-RTZ/fp8-payload.dll
+          path: frozen/build/engine/
           if-no-files-found: error
           retention-days: 1
       - uses: actions/upload-artifact@v4
