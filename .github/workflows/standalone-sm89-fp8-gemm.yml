@@ -55,13 +55,15 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $list -notmatch 'sm_89' -or $list -match 'sm_(?!89\b)\d+') { throw 'Expected native sm_89 only' }
           $list.TrimEnd() | Set-Content -Encoding utf8 "$dir/device-images.txt"
           $sass = (& cuobjdump --dump-sass $exe | Out-String)
-          if ($LASTEXITCODE -ne 0 -or $sass -notmatch 'HMMA\.16832') { throw 'Expected native Tensor Core matrix instructions' }
+          $sassExit = $LASTEXITCODE
+          $qmmaCount = [regex]::Matches($sass, '\bQMMA\.').Count
+          if ($sassExit -ne 0 -or $qmmaCount -le 0) { throw 'Expected native QMMA FP8 matrix instructions' }
           $binary = [IO.File]::ReadAllBytes((Resolve-Path $exe))
           $pe = [BitConverter]::ToInt32($binary, 0x3c)
           if ($pe -le 0 -or $pe+6 -ge $binary.Length -or [BitConverter]::ToUInt32($binary, $pe) -ne 0x00004550 -or [BitConverter]::ToUInt16($binary, $pe+4) -ne 0x8664) { throw 'Expected Windows x64 executable' }
           $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           $srcSha = (Get-FileHash $source -Algorithm SHA256).Hash.ToLowerInvariant()
-          @("source_commit=$env:GITHUB_SHA", "source_sha256=$srcSha", "cutlass_commit=$dependency", "sha256=$sha", 'gpu_run=NOT_RUN') | Tee-Object "$dir/provenance.txt"
+          @("source_commit=$env:GITHUB_SHA", "source_sha256=$srcSha", "cutlass_commit=$dependency", "sha256=$sha", "native_qmma_sites=$qmmaCount", 'gpu_run=NOT_RUN') | Tee-Object "$dir/provenance.txt"
           Copy-Item cutlass-public/LICENSE.txt "$dir/CUTLASS-LICENSE.txt"
       - name: Upload the native Windows synthetic benchmark
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
