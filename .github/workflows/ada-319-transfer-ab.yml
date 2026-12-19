@@ -1,0 +1,70 @@
+name: Ada 319 transfer scheduling Windows test pair
+on:
+  push:
+    branches: ['probe/319-transfer-ab']
+    paths:
+      - '.github/workflows/ada-319-transfer-ab.yml'
+      - 'docs/runtime-experiments/319-transfer/windows-ab/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compile:
+    timeout-minutes: 28
+    runs-on: windows-2022
+    steps:
+      - name: Preserve reviewed LF bytes
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - name: Checkout scoped test harness
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: source
+          persist-credentials: false
+          sparse-checkout: docs/runtime-experiments/319-transfer
+      - name: Checkout exact Windows payload source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: frozen
+          ref: 5c9f34bb8b03a7972053eeb83f6ea90b1d13d441
+          persist-credentials: false
+      - name: Retrieve exact previous host EXE from GitHub Actions
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: '50505899096'
+          name: Pearl-Ada-Windows-EXE-ad2d98c780a5960d3ca43df9600c8d04dda57e1b
+          path: reference-host
+      - name: Retrieve exact previous payload and engine from GitHub Actions
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: '50506241774'
+          name: Pearl-Ada-Windows-DLL-5c9f34bb8b03a7972053eeb83f6ea90b1d13d441
+          path: reference-payload
+      - uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
+        with:
+          cuda: '12.8.1'
+          method: network
+          sub-packages: '["nvcc","cudart","cuobjdump","nvdisasm","nvprune"]'
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: x64
+      - name: Compile reviewed transfer-only candidate
+        shell: pwsh
+        run: |
+          $dir='source/docs/runtime-experiments/319-transfer'
+          & "$dir/windows-ab/build.ps1" -SourceRoot frozen -PatchPath "$dir/combined-early-cold.patch"
+      - name: Verify exact host EXEs, device images, SASS, resources and loader ABI
+        shell: pwsh
+        run: |
+          $dir='source/docs/runtime-experiments/319-transfer'
+          python "$dir/windows-ab/audit.py" reference-host reference-payload frozen/build/transfer/fp8-payload.dll out "$env:GITHUB_SHA" "$dir/combined-early-cold.patch"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows A/B identity audit failed' }
+          Copy-Item "$dir/windows-ab/README.md" out/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Ada-319-transfer-Windows-AB
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
