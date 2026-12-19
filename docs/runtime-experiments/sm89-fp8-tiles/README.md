@@ -1,7 +1,7 @@
 # Standalone SM89 FP8 GEMM tiling benchmark
 
 This is an isolated synthetic matrix benchmark, not part of the application or its build.
-The GitHub Actions job compiles and inspects the Windows x64 executable; it does not run it or use a GPU.
+The GitHub Actions job compiles the Windows x64 executable and inspects its SM89 binary image for native QMMA FP8 instructions. It does not run the executable or use a GPU.
 
 Fixed library: [NVIDIA CUTLASS 3.9.2](https://github.com/NVIDIA/cutlass/tree/ad7b2f5e84fcfa124cb02b91d5bd26d238c0459e).
 The runner uses CUDA 12.8.1 and native SM89 code. The three tiling arms share the
