@@ -287,7 +287,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Cannot restore tracked QEarly F inputs" }
           git diff --exit-code -- kernels experiments
           if ($LASTEXITCODE -ne 0) { throw 'Unexpected candidate source drift' }
-          $fingerprints=@{'ada_scan32_kernel.inc'='b96ac5fd6317358a39fa32004453ecfd091495d58dee5fa17413fd925934d511';'ada_v79_pairs.cuh'='af0e47a1ab018e5b92ec2afed1574d518c334aaae0cc2bc4a9407b2503159c89';'scan_fallback38.cu'='a121cf649d63b57fdb823a8fb6562abefffd9bd698dc361c09a51891c2bec582';'ada_v38_release.cuh'='2b36e43217eb4d4ce34bf0c91b231a9abc17938f8004f690a40558a26b2a0e79'}
+          $fingerprints=@{'ada_scan32_kernel.inc'='30c35334762a9e21cc4a0eb2ffab14cc7cf1910938286ba545b7100db5a5bf12';'ada_v79_pairs.cuh'='2aaa0ab0154fa69575d41cf47247d1ca5c30ad1f5dc04d796ad639fa9b718d19';'scan_fallback38.cu'='a121cf649d63b57fdb823a8fb6562abefffd9bd698dc361c09a51891c2bec582';'ada_v38_release.cuh'='2b36e43217eb4d4ce34bf0c91b231a9abc17938f8004f690a40558a26b2a0e79'}
           $fingerprints['scan_driver38.cu']='8c601e95ae9f0f2cdd1031c99b40c02824e566421342d4f944adb7d31cf1d2bb'
           foreach ($f in $fingerprints.Keys) {
             if ((Get-FileHash "kernels/$f" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $fingerprints[$f]) { throw "S1 source fingerprint mismatch $f" }
