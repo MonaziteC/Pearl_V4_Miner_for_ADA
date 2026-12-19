@@ -27,4 +27,4 @@ synthetic cases is not evidence of a speed change in another workload.
 
 Local compile with CUDA and MSVC on PATH, from this directory:
 
-    nvcc -std=c++17 -O3 --expt-relaxed-constexpr -gencode arch=compute_89,code=sm_89 -Xptxas=-v -cudart static -I C:\path\to\cutlass\include sm89_fp8_gemm.cu -o sm89_fp8_gemm.exe
+    nvcc -std=c++17 -O3 --expt-relaxed-constexpr -Xcompiler=/Zc:__cplusplus -Xcompiler=/bigobj -gencode arch=compute_89,code=sm_89 -Xptxas=-v -cudart static -I C:\path\to\cutlass\include sm89_fp8_gemm.cu -o sm89_fp8_gemm.exe
