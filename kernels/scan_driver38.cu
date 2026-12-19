@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "scan_common.cuh"
 #include "scan_runtime.cuh"
 #include "scan_host_api.cuh"
@@ -385,6 +386,22 @@ struct Q64 final {
 #endif
 
 static constexpr unsigned payload_algorithm_version=83u;
+// CUDA 12.8 allows updating the selected primary context after cudaSetDevice.
+// Explicit event waits keep their own policy. Only the online child opts in.
+static void configure_context_wait(const char* mode){
+    if(!mode || !*mode || std::string(mode)=="0")return;
+    if(std::string(mode)!="1")
+        throw std::runtime_error("ADA_CONTEXT_BLOCKING must be 0 or 1");
+    unsigned before=0,after=0;
+    ck(cudaGetDeviceFlags(&before));
+    const unsigned desired=(before & ~unsigned(cudaDeviceScheduleMask)) |
+                           cudaDeviceScheduleBlockingSync;
+    ck(cudaSetDeviceFlags(desired));
+    ck(cudaGetDeviceFlags(&after));
+    if((after & cudaDeviceScheduleMask)!=cudaDeviceScheduleBlockingSync)
+        throw std::runtime_error("CUDA blocking schedule not applied");
+    std::fprintf(stderr,"[ADA_CONTEXT_BLOCKING] flags=%u->%u\n",before,after);
+}
 static int gpu_loop26(int dev){
 #ifdef _WIN32
     if(_setmode(_fileno(stdin),_O_BINARY)==-1 || _setmode(_fileno(stdout),_O_BINARY)==-1)
@@ -392,6 +409,7 @@ static int gpu_loop26(int dev){
 #endif
     ck(cudaSetDevice(dev));cudaDeviceProp prop{};ck(cudaGetDeviceProperties(&prop,dev));
     if(prop.major!=8||prop.minor!=9)throw std::runtime_error("V82 pure requires Ada SM89");
+    configure_context_wait(std::getenv("ADA_CONTEXT_BLOCKING"));
     const int maxm=10240,n=4096;
     static_assert(next_rank::stride*3<=maxm*32*5);
     Buffer<uint8_t> a(maxm*32),b(n*32),ad(maxm*32*5),bd(n*32*5),lut(256*5);

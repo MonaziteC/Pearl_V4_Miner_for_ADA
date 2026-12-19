@@ -102,3 +102,6 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 - [R240 OS16](algorithm-proposals/V-R240-A1-OS16.md): E03/E05 host producer variant; isolated raw A random-source candidate on the APool2+O3 control, no power result yet.
 - [EcoSplit + QTrace](algorithm-proposals/V-R240-EcoSplit-QTrace.md): E03/E05 thread-scheduling variant and passive Q diagnostic, pending source review; no claimed power or throughput result.
 - [R240 EventNotify](algorithm-proposals/V-R240-Q64-EventNotify.md): E05 Windows-only hot Q wait variant, no change to the proof contract or device instruction stream; pending static and real-job gates.
+
+- [R240 ContextWait](algorithm-proposals/V-R240-ContextWait.md) E05 opt-in context scheduling control, no device arithmetic delta. GPU results pending.
+  Host stub test passed for option parsing and flag preservation. CUDA build pending.
