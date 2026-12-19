@@ -1,0 +1,23 @@
+diff --git a/kernels/scan_driver38.cu b/kernels/scan_driver38.cu
+--- a/kernels/scan_driver38.cu
++++ b/kernels/scan_driver38.cu
+@@ -413,7 +413,7 @@
+     const int maxm=10240,n=4096;
+     static_assert(next_rank::stride*3<=maxm*32*5);
+     Buffer<uint8_t> a(maxm*32),b(n*32),ad(maxm*32*5),bd(n*32*5),lut(256*5);
+-    Buffer<uint8_t> raw(size_t(maxm)*n),quant(size_t(maxm)*n);Buffer<uint32_t> rows(size_t(maxm)*3);
++    Buffer<uint8_t> raw(size_t(maxm)*n),quant(EarlyAProducer::cells);Buffer<uint32_t> rows(size_t(maxm)*3);
+     Buffer<Meta15> am(maxm),bm(n);Buffer<uint32_t> out(size_t(maxm)*n);
+     auto table=toom_table14<64>();ck(cudaMemcpy(lut.p,table.data(),table.size(),cudaMemcpyHostToDevice));
+     std::vector<uint8_t> ea(maxm*32),fb(n*32),last_f;
+@@ -540,9 +540,8 @@
+             ck(cudaMemcpy(raw.p,raw_host,cells,cudaMemcpyHostToDevice));
+             ck(cudaMemcpy(rows.p,meta_host,m*12,cudaMemcpyHostToDevice));
+             produce_noise();
+-            quant26<<<(cells/4+255)/256,256>>>(raw.p,rows.p,out.p,quant.p,m,n);ck(cudaGetLastError());
+             store=std::make_shared<Buffer<uint8_t>>(cells);
+-            ck(cudaMemcpyAsync(store->p,quant.p,cells,cudaMemcpyDeviceToDevice));
++            quant26<<<(cells/4+255)/256,256>>>(raw.p,rows.p,out.p,store->p,m,n);ck(cudaGetLastError());
+         }
+         quant_samples27<<<1,64>>>(store->p,qsample.p,cells);ck(cudaGetLastError());
+         uint8_t local_check[64];

@@ -1,0 +1,24 @@
+diff --git a/kernels/scan_driver38.cu b/kernels/scan_driver38.cu
+--- a/kernels/scan_driver38.cu
++++ b/kernels/scan_driver38.cu
+@@ -478,11 +478,15 @@
+             std::memcpy(ea.data(),e_host,m*32);
+             e_host=ea.data(); // Cold or out-of-range: original synchronous path.
+         }
+-        auto produce_noise=[&](){
+-            if(reuse_f){
+-                early.default_pending=true;
+-                ck(cudaMemcpyAsync(a.p,e_host,m*32,cudaMemcpyHostToDevice,nullptr));
+-            }else ck(cudaMemcpy(a.p,e_host,m*32,cudaMemcpyHostToDevice));
++        // The retained E slice is already complete and is disjoint from
++        // the pinned raw and row slices. Submit only its existing copy
++        // before reading raw; pack still launches in its original order.
++        if(reuse_f){
++            early.default_pending=true;
++            ck(cudaMemcpyAsync(a.p,e_host,m*32,cudaMemcpyHostToDevice,nullptr));
++        }
++        auto produce_noise=[&](){
++            if(!reuse_f) ck(cudaMemcpy(a.p,e_host,m*32,cudaMemcpyHostToDevice));
+             if(narrow&&first_compact_checked){
+                 // In each plane E is the prefix. On a hit keep only the
+                 // already packed F suffix; the full stride does not change.
