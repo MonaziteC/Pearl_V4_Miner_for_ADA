@@ -1,6 +1,6 @@
 # Pearl Miner for Ada FP8 | Research
 
-[Stable baseline](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/main) · [Development](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/develop) · [Research](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/research)
+[Reference source](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/main) · [Development](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/develop) · [Research](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/research)
 
 This branch is a documentation index, not a runnable build. It records the reference environment, source provenance, and what was or was not validated. The Windows reference device is the RTX 4070 SUPER (Ada, SM89).
 
@@ -8,7 +8,8 @@ This branch is a documentation index, not a runnable build. It records the refer
 
 | Reference | Contents |
 | --- | --- |
-| [Baseline and measurements](research/BASELINE.md) | Original observation, source reconstruction, and validation limits |
+| [319 reference provenance](research/319-PROVENANCE.md) | Original host and payload build records and verification limits |
+| [Historical 709 reconstruction](research/BASELINE.md) | Original observation and source reconstruction |
 | [Hardware and toolchain](research/HARDWARE.md) | Reference device, driver and build environment |
 | [Benchmark notes](benchmarks/README.md) | How measurements were recorded |
 | [Branch migration snapshot](BRANCH_ARCHIVE.md) | Exact commit of each pre-migration branch |
