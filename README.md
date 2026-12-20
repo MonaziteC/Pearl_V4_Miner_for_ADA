@@ -1,27 +1,11 @@
-# Pearl Miner for Ada FP8 | Development
+# Pearl Miner for Ada FP8: Development
 
-[Stable baseline](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/main) · [Development](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/develop) · [Research](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/research)
+`develop` is for experiments and integration. See [`main`](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/main) for the 319 reference source and [`research`](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/research) for project records.
 
-`develop` is the integration branch for experimental changes. Start with `main` for the stable source baseline. A successful CI build on `develop` is not a release or evidence of higher performance.
+## Contributing
 
-## Working on an experiment
+1. Base changes on `develop` and target it with a focused pull request. Identify the reference commit.
+2. Link the [CI run](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions) for the tested commit. State what passed and what was not tested.
+3. For performance comparisons, report both build IDs, hardware, metric and test conditions. A successful build is not a benchmark.
 
-1. Start from `develop` and identify the reference commit. Keep changes isolated so results can be attributed and reverted.
-2. Record the exact test commit, CI run, GPU and driver, measurement window, metric, and units. Keep short peaks separate from sustained measurements. Label missing evidence **not tested**.
-3. Update the documentation with positive and negative outcomes. Do not publish raw logs, pool configuration, credentials, or private test data.
-
-| Status | What it establishes |
-| --- | --- |
-| Compiled | An artifact exists for the specified source commit. |
-| Offline checked | The named reproducibility or correctness checks passed. |
-| Device tested | The named test passed on the documented hardware. |
-| Comparable benchmark | Both revisions ran under equivalent conditions with the same metric. |
-
-## Project records
-
-- [Baseline notes](research/BASELINE.md)
-- [Benchmark records](benchmarks/README.md)
-- [Branch archive](BRANCH_ARCHIVE.md)
-- [License](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md)
-
-Archived branch tips are retained for reproducibility. Their inclusion in history does not merge their source into the active experiment.
+[Repository handoff](research/HANDOFF.md) · [License](LICENSE)
