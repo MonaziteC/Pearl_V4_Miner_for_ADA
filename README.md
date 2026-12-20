@@ -8,4 +8,4 @@
 2. Link the [CI run](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions) for the tested commit. State what passed and what was not tested.
 3. For performance comparisons, report both build IDs, hardware, metric and test conditions. A successful build is not a benchmark.
 
-[Repository handoff](research/HANDOFF.md) · [License](LICENSE)
+[License](LICENSE)

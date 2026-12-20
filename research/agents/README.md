@@ -1,6 +1,6 @@
 # 历史工作区索引
 
-下表保留归档时的分工记录。现行工作流程见[接手指南](../HANDOFF.md)。
+下表保留归档时的分工记录。旧分支与提交见[分支归档](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/blob/research/BRANCH_ARCHIVE.md)。
 
 | 分支 | 建议核对范围 |
 |---|---|
