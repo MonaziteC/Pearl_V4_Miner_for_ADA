@@ -1,6 +1,6 @@
 # 线上日志口径
 
-在 [`main` 源码](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/main)的根目录执行 `python scripts/steady.py PATH_TO_LOG`。输入是解压后的单次 K2 日志。脚本拒绝混合会话、错误几何和不连续的 credit_index。对最后一条 KC2 记录向前取 5、10、20 秒窗口。取窗口内首尾记录的组数差乘以 1600 × 10240 × 4096，再除以实际时间差。计量单位为 TMAC/s，每个 MAC 计一次。
+在 [`main` 源码](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/tree/main)的根目录执行 `python scripts/steady.py PATH_TO_LOG`。输入是解压后的单次 K2 日志。脚本拒绝混合会话、错误几何和不连续的 credit_index。对最后一条 KC2 记录向前取 5、10、20 秒窗口。取窗口内首尾记录的组数差乘以 1600 × 10240 × 4096，再除以实际时间差。计量单位为 TMAC/s，每个 MAC 计一次。
 
 | 709 历史样本末段 | 计入组数差 | 实际秒数 | TMAC/s |
 |---|---:|---:|---:|
