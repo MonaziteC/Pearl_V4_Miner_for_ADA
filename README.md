@@ -1,27 +1,23 @@
-# Pearl Ada FP8 · RTX 4070 SUPER
+# Pearl Miner for Ada FP8 | Research
 
-**当前源码基线为 R240 QEarly F，709 Fold13，K2，cert-v4 测试网。** 首次接手请读 [Dots 交接说明](research/HANDOFF.md)、[实验规则](AGENTS.md) 和 [基线与实测](research/BASELINE.md)。上游 Blackwell 项目的说明已[单独保留](README.blackwell.md)。
+[Stable baseline](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/main) · [Development](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/develop) · [Research](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/research)
 
-| 工作 | 入口 |
-|---|---|
-| 查当前代码和构建依据 | [CUDA](kernels/) · [Rust 主程序与验证器适配](experiments/v4bridge/) · [机器可读基线](research/baseline.json) |
-| 继续实验 | [分工与状态](research/agents/) · [研究计划](research/ROADMAP.md) · [算法登记](docs/ALGORITHM_REGISTRY.md) |
-| 核对旧版本 | [分支和提交对照](research/archive/INDEX.md) · [失败与待证实项](research/FAILED_DESIGNS.md) |
-| 比较实测 | [K2 计时](benchmarks/README.md) · [SM89 审计](research/SASS.md) · [硬件与工具链](research/HARDWARE.md) |
+This branch is a documentation index, not a runnable build. It records the reference environment, source provenance, and what was or was not validated. The Windows reference device is the RTX 4070 SUPER (Ada, SM89).
 
-## 检查源码
+## Documentation
 
-在全新检出目录执行。Python 3.10+ 可完成基本检查，完整离线测试另需 g++ 支持 C++20。
+| Reference | Contents |
+| --- | --- |
+| [Baseline and measurements](research/BASELINE.md) | Original observation, source reconstruction, and validation limits |
+| [Hardware and toolchain](research/HARDWARE.md) | Reference device, driver and build environment |
+| [Benchmark notes](benchmarks/README.md) | How measurements were recorded |
+| [Branch migration snapshot](BRANCH_ARCHIVE.md) | Exact commit of each pre-migration branch |
+| [Earlier archive index](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/blob/51351312d66476462ee69d59fc9f201794fe5900/research/archive/INDEX.md) | Historical tag inventory |
 
-```sh
-python scripts/check.py --baseline --portable
-python scripts/archive.py
-```
+## Evidence standards
 
-修改算法后运行 `python scripts/check.py --portable`。仅在核对原基线时加 `--baseline`。这两项检查不联网挖矿。归档核对会访问 GitHub。
+Separate **CI build**, **offline check**, **on-device measurement**, and **live validation**. Include the source commit, run link, hardware, driver, duration and metric. Label peak and sustained results separately. Keep unreproduced observations distinct from measurements and report negative results as well as positive ones.
 
-## 构建和运行
+Keep public records sanitized. Do not publish raw user logs, pool settings, credentials, or private inputs.
 
-在 Actions 选择对应分支，按需运行 [主程序](.github/workflows/build-host.yml)、[载荷与汇编审计](.github/workflows/build-payload.yml) 或 [同一提交的整套基线打包](.github/workflows/release.yml)。打包只生成临时产物，不自动发布。Windows x64 需要支持 AVX2 的 CPU 和兼容 CUDA 12.8 的驱动。
-
-将 `Pearl-Ada.exe`、`fp8-engine.exe`、`fp8-payload.dll` 放在同一目录。先运行 `./fp8-engine.exe --payload-info` 和 `./Pearl-Ada.exe --version`。基线应报告 ABI 1、algorithm 83。实机测试需自行配置测试网账户并确认运行授权。不要提交原始日志、账户、密钥、完整任务和证明数据。
+[License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
