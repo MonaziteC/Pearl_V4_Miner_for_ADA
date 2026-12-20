@@ -1,7 +1,7 @@
 name: Standalone SM89 FP8 GEMM Windows build
 on:
   push:
-    branches: [dev]
+    branches: [develop]
     paths:
       - 'docs/runtime-experiments/sm89-fp8-tiles/**'
       - '.github/workflows/standalone-sm89-fp8-gemm.yml'

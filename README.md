@@ -1,27 +1,27 @@
-# Pearl Ada FP8 · RTX 4070 SUPER
+# Pearl Miner for Ada FP8 | Development
 
-**当前源码基线为 R240 QEarly F，709 Fold13，K2，cert-v4 测试网。** 首次接手请读 [Dots 交接说明](research/HANDOFF.md)、[实验规则](AGENTS.md) 和 [基线与实测](research/BASELINE.md)。上游 Blackwell 项目的说明已[单独保留](README.blackwell.md)。
+[Stable baseline](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/main) · [Development](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/develop) · [Research](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/f2724f3c4ce9372a6c7a27c39523a5c3e6b2d3a4)
 
-| 工作 | 入口 |
-|---|---|
-| 查当前代码和构建依据 | [CUDA](kernels/) · [Rust 主程序与验证器适配](experiments/v4bridge/) · [机器可读基线](research/baseline.json) |
-| 继续实验 | [分工与状态](research/agents/) · [研究计划](research/ROADMAP.md) · [算法登记](docs/ALGORITHM_REGISTRY.md) |
-| 核对旧版本 | [分支和提交对照](research/archive/INDEX.md) · [失败与待证实项](research/FAILED_DESIGNS.md) |
-| 比较实测 | [K2 计时](benchmarks/README.md) · [SM89 审计](research/SASS.md) · [硬件与工具链](research/HARDWARE.md) |
+`develop` is the integration branch for experimental changes. Start with `main` for the stable source baseline. A successful CI build on `develop` is not a release or evidence of higher performance.
 
-## 检查源码
+## Working on an experiment
 
-在全新检出目录执行。Python 3.10+ 可完成基本检查，完整离线测试另需 g++ 支持 C++20。
+1. Start from `develop` and identify the reference commit. Keep changes isolated so results can be attributed and reverted.
+2. Record the exact test commit, CI run, GPU and driver, measurement window, metric, and units. Keep short peaks separate from sustained measurements. Label missing evidence **not tested**.
+3. Update the documentation with positive and negative outcomes. Do not publish raw logs, pool configuration, credentials, or private test data.
 
-```sh
-python scripts/check.py --baseline --portable
-python scripts/archive.py
-```
+| Status | What it establishes |
+| --- | --- |
+| Compiled | An artifact exists for the specified source commit. |
+| Offline checked | The named reproducibility or correctness checks passed. |
+| Device tested | The named test passed on the documented hardware. |
+| Comparable benchmark | Both revisions ran under equivalent conditions with the same metric. |
 
-修改算法后运行 `python scripts/check.py --portable`。仅在核对原基线时加 `--baseline`。这两项检查不联网挖矿。归档核对会访问 GitHub。
+## Project records
 
-## 构建和运行
+- [Baseline notes](research/BASELINE.md)
+- [Benchmark records](benchmarks/README.md)
+- [Branch archive](BRANCH_ARCHIVE.md)
+- [License](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md)
 
-在 Actions 选择对应分支，按需运行 [主程序](.github/workflows/build-host.yml)、[载荷与汇编审计](.github/workflows/build-payload.yml) 或 [同一提交的整套基线打包](.github/workflows/release.yml)。打包只生成临时产物，不自动发布。Windows x64 需要支持 AVX2 的 CPU 和兼容 CUDA 12.8 的驱动。
-
-将 `Pearl-Ada.exe`、`fp8-engine.exe`、`fp8-payload.dll` 放在同一目录。先运行 `./fp8-engine.exe --payload-info` 和 `./Pearl-Ada.exe --version`。基线应报告 ABI 1、algorithm 83。实机测试需自行配置测试网账户并确认运行授权。不要提交原始日志、账户、密钥、完整任务和证明数据。
+Archived branch tips are retained for reproducibility. Their inclusion in history does not merge their source into the active experiment.

@@ -2,7 +2,7 @@ name: Ada Packed Tops Windows DLL
 on:
   workflow_dispatch:
   push:
-    branches: [dev]
+    branches: [develop]
     paths: ['ci/requests/packed-ahead.txt']
 permissions:
   contents: read
