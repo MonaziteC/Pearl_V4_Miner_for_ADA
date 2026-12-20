@@ -1,41 +1,57 @@
 # Pearl Miner for Ada FP8
 
-A native Windows port of the Pearl testnet miner for NVIDIA Ada GPUs. The **319 reference build reached 6.53 TMAC/s in a recorded benchmark window on a GeForce RTX 4070 SUPER**.
+A Windows miner for the Pearl testnet, based on [Blackwell Pearl Miner](https://github.com/pushsoftnow/blackwell_pearl_miner). This port runs FP8 on NVIDIA Ada GPUs (SM89) and ships the Windows host, engine, and GPU payload as separate files. The reference GPU is the **GeForce RTX 4070 SUPER**.
 
-- **Ada-native FP8:** The GPU payload targets Ada’s SM89 architecture.
-- **Matched Windows package:** The host, engine, and GPU payload are packaged together.
-- **Offline build checks:** Confirm the host and payload versions from PowerShell without connecting to the testnet.
+## Quickstart: Windows
 
-## Recorded 319 benchmarks
+Open [Assemble Windows reference package](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions/workflows/release.yml) and download the artifact from a successful run while it’s available. These downloads expire; there is no published GitHub Release.
 
-Configuration: **FlatA + E32Lut host / QWake payload**, tested on the RTX 4070 SUPER.
+Extract the package and keep `Pearl-Ada.exe`, `fp8-engine.exe`, and `fp8-payload.dll` together. A source ZIP or a DLL-only artifact is not a runnable package.
 
-| Recorded window | Compute throughput |
-| --- | ---: |
-| Trailing 704-group window | 6.447 TMAC/s |
-| Separate comparison window | 6.527 TMAC/s |
-
-These are measured windows, not full-run averages or a guarantee for a new build. TMAC/s measures compute throughput, not hashes per second or accepted shares.
-
-## Requirements
-
-- 64-bit Windows and an AVX2-capable CPU
-- NVIDIA Ada GPU (SM89); other models have not been validated here
-- NVIDIA driver compatible with CUDA 12.8
-
-## Get the Windows package
-
-There is no published GitHub Release yet. A successful [Assemble Windows reference package](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions/workflows/release.yml) run provides a temporary download on its Actions run page.
-
-Extract the archive and keep its `Pearl-Ada.exe`, `fp8-engine.exe`, and `fp8-payload.dll` in the same folder. A source ZIP or a DLL-only artifact is not a runnable package.
-
-From PowerShell in that folder, check the components:
+Open PowerShell in the extracted folder. These commands identify the host and payload without connecting to the testnet:
 
 ```powershell
 .\Pearl-Ada.exe --version
 .\fp8-engine.exe --payload-info
 ```
 
+## 319 benchmark
+
+The [319 reference build](research/BASELINE.md) combines the FlatA + E32Lut host with the QWake payload. Two recorded windows on the **RTX 4070 SUPER** reached:
+
+| Measurement window | Compute throughput |
+| --- | ---: |
+| Trailing 704 groups | 6.447 TMAC/s |
+| Separate comparison window | 6.527 TMAC/s |
+
+TMAC/s is compute throughput, not hash rate or accepted shares. These are window measurements, not full-run averages or a promise of the same speed from a new build.
+
+## Requirements
+
+- 64-bit Windows on an AVX2-capable CPU
+- NVIDIA Ada GPU with compute capability 8.9 (SM89)
+- NVIDIA driver compatible with CUDA 12.8
+
+The RTX 4070 SUPER is the reference card. Other Ada models have not been validated here.
+
+## Build
+
+Run [Assemble Windows reference package](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions/workflows/release.yml) in GitHub Actions for a matched package from one source revision. For component builds, use [Ada Windows host](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions/workflows/build-host.yml) or [Ada SM89 payload](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions/workflows/build-payload.yml).
+
+### Portable checks
+
+From the repository checkout, with Python 3 and a C++20-capable `g++` on `PATH`:
+
+```powershell
+python scripts/check.py --portable
+```
+
+These are source checks, not a GPU benchmark or a testnet validation.
+
+## Project links
+
 [319 build records](research/BASELINE.md) · [Development](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/develop) · [Research](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/research)
 
-Based on [Blackwell Pearl Miner](https://github.com/pushsoftnow/blackwell_pearl_miner). [ISC license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md).
+## License
+
+[ISC license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
