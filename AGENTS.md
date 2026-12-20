@@ -14,6 +14,6 @@ Follow the required pre-proposal comparison template in the registry. If EXACT_D
 
 These instructions also apply to AI coding assistants and future branches. The registry is the persistent source of truth; keep it up to date.
 
-## Ada branch handoff
+## Branch roles
 
-Read [repository handoff](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/blob/develop/research/HANDOFF.md) and the [319 reference build records](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/blob/main/research/319-PROVENANCE.md) before touching a worktree. Preserve local-only work and compare it to the archived tip before migration. Use `main` for the accepted reference, `develop` for experiments and integration, and `research` for documentation. Keep the ABI loader, Windows host, and CUDA payload separate. All archived references and original arithmetic gates remain controls. A successful build alone does not qualify a new mining baseline.
+Read the [319 reference baseline](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/blob/main/research/BASELINE.md) before touching a worktree. Preserve local-only work and compare it to the archived tip before migration. Use `main` for the accepted reference, `develop` for experiments and integration, and `research` for documentation. Keep the ABI loader, Windows host, and CUDA payload separate. All archived references and original arithmetic gates remain controls. A successful build alone does not qualify a new mining baseline.

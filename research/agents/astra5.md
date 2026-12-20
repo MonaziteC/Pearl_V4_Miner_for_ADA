@@ -1,6 +1,6 @@
 # Astra5 · astra5
 
-状态为待接管。共享参考为 [QEarly F](../BASELINE.md)。尚未导入旧工作区中未推送的实验。
+状态为待接管。当时的参考为 [QEarly F](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/blob/research/research/BASELINE.md)。尚未导入旧工作区中未推送的实验。
 
 ## 首次接管与每次交接
 

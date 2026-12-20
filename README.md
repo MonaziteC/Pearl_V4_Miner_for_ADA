@@ -2,7 +2,7 @@
 
 A Windows port of the Pearl testnet miner for NVIDIA Ada GPUs, based on [Blackwell Pearl Miner](https://github.com/pushsoftnow/blackwell_pearl_miner).
 
-**319 reference:** FlatA + E32Lut host and QWake GPU payload. [Build records](research/319-PROVENANCE.md) · [Development](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/develop) · [Research](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/research)
+**319 reference:** FlatA + E32Lut host and QWake GPU payload. [Build records](research/BASELINE.md) · [Development](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/develop) · [Research](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/research)
 
 ## Requirements
 
