@@ -1,6 +1,6 @@
 # Pearl Miner for Ada FP8
 
-[Stable baseline](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/main) · [Development](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/develop) · [Research](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/f2724f3c4ce9372a6c7a27c39523a5c3e6b2d3a4)
+[Stable baseline](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/main) · [Development](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/develop) · [Research](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/research)
 
 This repository maintains a Windows port of the Pearl testnet miner for NVIDIA Ada GPUs. It is based on [Blackwell Pearl Miner](https://github.com/pushsoftnow/blackwell_pearl_miner). The Blackwell build and its results are not part of the Ada validation.
 
