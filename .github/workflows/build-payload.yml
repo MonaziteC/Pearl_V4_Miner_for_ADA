@@ -287,6 +287,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Cannot restore tracked QEarly F inputs" }
           git diff --exit-code -- kernels experiments
           if ($LASTEXITCODE -ne 0) { throw 'Unexpected candidate source drift' }
+          $fingerprints=@{'ada_scan32_kernel.inc'='b96ac5fd6317358a39fa32004453ecfd091495d58dee5fa17413fd925934d511';'ada_v79_pairs.cuh'='af0e47a1ab018e5b92ec2afed1574d518c334aaae0cc2bc4a9407b2503159c89';'scan_fallback38.cu'='a121cf649d63b57fdb823a8fb6562abefffd9bd698dc361c09a51891c2bec582';'ada_v38_release.cuh'='2b36e43217eb4d4ce34bf0c91b231a9abc17938f8004f690a40558a26b2a0e79'}
+          $fingerprints['scan_driver38.cu']='aeccf77899d4cd20fec154b61c9a02291b840b4ae25ed2008c9330e04e5d08a2'
+          foreach ($f in $fingerprints.Keys) {
+            if ((Get-FileHash "kernels/$f" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $fingerprints[$f]) { throw "S1 source fingerprint mismatch $f" }
+          }
           $PSNativeCommandUseErrorActionPreference = $false
           $opt=@('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1')
           & nvcc @opt -c kernels/scan_driver38.cu -o build/v91/jfs-driver.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/jfs-driver-ptxas.txt
@@ -300,6 +305,8 @@ jobs:
           New-Item -ItemType Directory -Force build/v91/dist/A3-RTZ | Out-Null
           & nvcc @argsCommon -DADA_A3_REPLAY_ALU=1 -c kernels/scan_fallback38.cu -o build/v91/rtz-fallback.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/rtz-fallback-ptxas.txt
           if ($LASTEXITCODE -ne 0 -or !(Test-Path build/v91/rtz-fallback.obj)) { throw 'Exact RTZ GPU object failed' }
+          & nvcc @argsCommon -DADA_A3_REPLAY_ALU=1 -cubin kernels/scan_fallback38.cu -o build/v91/main3-control.cubin 2>&1 | ForEach-Object ToString | Tee-Object build/audit/main3-control-ptxas.txt
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path build/v91/main3-control.cubin)) { throw 'Independent Main3 SM89 compilation failed' }
           & nvcc @argsCommon -DADA_A3_REPLAY_ALU=1 -gencode arch=compute_120,code=sm_120 -DADA_V91_SCAN_WAIT=1 -c kernels/scan_dispatch38.cu -o build/v91/rtz-dispatch.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/rtz-dispatch-ptxas.txt
           if ($LASTEXITCODE -ne 0 -or !(Test-Path build/v91/rtz-dispatch.obj)) { throw 'RTZ Windows dispatcher failed' }
           & nvprune -arch sm_89 -o build/v91/rtz-dispatch-sm89.obj build/v91/rtz-dispatch.obj
@@ -341,6 +348,21 @@ jobs:
                               assert len(part)==z[5] and len(part)%16==0 and label not in out,label
                               out[label]=part,z[7]>>24
               return out
+          def standalone(path):
+              d=path.read_bytes()
+              assert d[:7]==b"\x7fELF\x02\x01\x01"
+              e=struct.unpack_from("<16sHHIQQQIHHHHHH",d)
+              assert e[2]==190 and e[7]&255==89 and e[11]==64
+              sections=[struct.unpack_from("<IIQQQQIIQQ",d,e[6]+64*i) for i in range(e[12])]
+              n=sections[e[13]];ns=d[n[4]:n[4]+n[5]]
+              out={}
+              for z in sections:
+                  label=ns[z[0]:].split(b"\0",1)[0].decode("ascii")
+                  if label.startswith(".text.") and z[5] and z[2]&4:
+                      part=d[z[4]:z[4]+z[5]]
+                      assert len(part)==z[5] and len(part)%16==0 and label not in out
+                      out[label]=part,z[7]>>24
+              return out
           def stats_nomove_local(raw):
               return sum(q&4095 in (0x983,0x387) for q,c in struct.iter_unpack("<QQ",raw))
           def stats(raw):
@@ -368,27 +390,73 @@ jobs:
           for name,(digest,regs) in next_arms.items():
               blob,nregs=new[name]
               assert sha(blob)==digest and nregs==regs and stats_nomove_local(blob)==0,name
+          independent=standalone(P("build/v91/main3-control.cubin"))
+          actual_packs={}
           for name, digest in packs.items():
               blob,nregs=new[name]
-              assert sha(blob)==digest and nregs==33 and stats_nomove_local(blob)==0, name
+              assert independent.get(name)==(blob,nregs),name
+              assert sha(blob)!=digest and 0<nregs<=36 and stats_nomove_local(blob)==0,(name,nregs)
+              actual_packs[name]=(sha(blob),nregs)
           a=(only-set(packs)-set(next_arms)).pop()
           candidates=[n for n in base if n.startswith(".text._Z14ada_scan32_v79") and "ELi63EEv" in n]
           assert len(candidates)==1 and a==candidates[0].replace("ELi63EEv","ELi319EEv"),(a,candidates)
           raw0,reg0=base[candidates[0]];raw1,reg1=new[a]
           assert sha(raw0)=="ce460ddab8195f6362866f068b73c79a18d30f4ad4ed9acae8898e331f326bd0"
-          assert sha(raw1)=="3c1025499d5ae1fd3f905820050e6126cf8b433bd44c56a8a9f128bc4f368d6d"
-          assert sha(raw1[72*16:781*16])=="00509f064078834fb29ded94a1164a1cdfcad544014125d3b0100d107df7c0be"
+          assert sha(raw1)=="dddf4d9046a9f315267d3ad76131db15e7ca7f629b89973cfc26b08b339f1a5f","NQBlock changed the NR+TN GPU main kernel"
+          assert independent.get(a)==(raw1,reg1),"S1 main kernel differs from independent SM89 build"
           st0,st1=stats(raw0),stats(raw1)
-          assert reg0==reg1==80 and st0=={"all_sites":3056,"k32_sites":1808,"branches":51,"local":0,"tensor":[20,8,28]} and st1=={"all_sites":1960,"k32_sites":709,"branches":17,"local":0,"tensor":[12,8,5]},(reg0,reg1,st0,st1)
+          if st1['local']:
+              try:
+                  lab=run('cuobjdump','--dump-sass','--function',a.removeprefix('.text.'),str(fresh)).splitlines()
+                  sites=[i for i,l in enumerate(lab) if re.search(r'\b(?:LDL|STL)\b',l)]
+                  print('S1_ZH_SPILL_DIAGNOSTIC',len(sites),st1)
+                  for l in lab:
+                      if re.search(r'\b(?:BRA(?:\.U)?|BAR|LDGSTS)\b',l): print('H4_FLOW',l.split(';',1)[0])
+                  for k in sorted({k for i in sites[:20] for k in range(max(0,i-24),min(len(lab),i+25))}): print(lab[k])
+              except Exception as err: print('S1_ZH_SPILL_DIAGNOSTIC_UNAVAILABLE',str(err)[:200])
+          assert reg0==80 and 0<reg1<=80 and st0=={"all_sites":3056,"k32_sites":1808,"branches":51,"local":0,"tensor":[20,8,28]} and st1["local"]==0 and st1["tensor"]==[12,8,5],(reg0,reg1,st0,st1)
           log=P("build/audit/rtz-fallback-ptxas.txt").read_text(encoding="utf-8-sig",errors="strict")
-          match=re.search(r"Function properties for .*ELi319EEv[^\r\n]*[\r\n]+\s*0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads[\r\n]+[^\r\n]*Used 80 registers[^\r\n]*24960 bytes smem",log)
+          match=re.search(r"Function properties for .*ELi319EEv[^\r\n]*[\r\n]+\s*0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads[\r\n]+[^\r\n]*Used "+str(reg1)+r" registers[^\r\n]*24960 bytes smem",log)
           assert match,"No exact 80-reg/24960-byte/zero-spill Windows ptxas evidence"
           for name in packs:
-              assert re.search(r"Function properties for "+re.escape(name.removeprefix(".text."))+r"[^\r\n]*[\r\n]+\s*0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads[\r\n]+[^\r\n]*Used 33 registers",log),name
-          identity={"dll_sha256":sha(fresh.read_bytes()),"original_v82_text":sha(raw0),"candidate_text":sha(raw1),"unchanged_device_symbols":len(base),"new_packers":packs,"next_a":next_arms,"baseline":st0,"candidate":st1,"runtime_gpu":"not run by CI"}
+              assert re.search(r"Function properties for "+re.escape(name.removeprefix(".text."))+r"[^\r\n]*[\r\n]+\s*0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads[\r\n]+[^\r\n]*Used "+str(actual_packs[name][1])+r" registers",log),name
+          identity={"dll_sha256":sha(fresh.read_bytes()),"original_v82_text":sha(raw0),"candidate_text":sha(raw1),"unchanged_device_symbols":len(base),"new_packers":actual_packs,"old_packers":packs,"next_a":next_arms,"baseline":st0,"candidate":st1,"candidate_registers":reg1,"candidate_independent_sm89_match":True,"runtime_gpu":"not run by CI"}
           P("build/audit/rtz-final.json").write_text(json.dumps(identity,indent=2),encoding="utf-8")
           disasm=run("cuobjdump","--dump-sass","--function",a.removeprefix(".text."),str(fresh))
           assert "ELi319EEv" in disasm and "IMMA" in disasm
+          edges=[tuple(int(v,16) for v in m.groups()) for m in re.finditer(r'/\*([0-9a-f]+)\*/[^\r\n;]*?\bBRA(?:\.U)?\s+0x([0-9a-f]+)\b',disasm,re.I)]
+          back=[(a,b) for a,b in edges if b<a]
+          assert back,"Cannot reconstruct B5 outer-loop edge"
+          end,begin=max(back,key=lambda a:a[0]-a[1])
+          outer=[(a,b) for a,b in edges if begin<=a<=end]
+          queues=[(b,a) for a,b in outer if b<a and a!=end]
+          entries=[]
+          for lo,hi in sorted(queues):
+              assert (hi-lo)//16+1==26,(lo,hi,"replay body shape")
+              heads=[a for a,b in outer if b==hi+16 and a<lo]
+              assert len(heads)==1,(lo,hi,heads)
+              entries.append((lo-heads[0]-16)//16)
+          fixed=(end-begin)//16+1-26*len(queues)-sum(entries)
+          print("S1_ZH_FIXED_SASS",fixed,entries,len(outer),hex(begin),hex(end))
+          assert len(queues)==8 and len(outer)==17 and all(e>=0 for e in entries),"Unexpected replay branching"
+          h4_entries=[0,1,0,1,0,1,0,0]
+          assert fixed+sum(max(0,e-h) for e,h in zip(entries,h4_entries))<717,"B5 gave no reliable fixed-path reduction"
+          assert fixed+sum(max(0,e-h) for e,h in zip(entries,h4_entries))<=676,"ZH lost B5 fixed-path savings"
+          from collections import Counter
+          instructions={int(m[1],16):m[2].strip() for m in re.finditer(r'/\*([0-9a-f]+)\*/\s*([^\r\n;]+);',disasm,re.I)}
+          print("NR_VS_ZH",fixed,entries,"ZH_reference",661,h4_entries)
+          for k,((lo,hi),n) in enumerate(zip(sorted(queues),entries)):
+              assert n>=0
+              print("NR_REPLAY_ENTRY",k,[(hex(i),instructions.get(i,"?")) for i in range(lo-16*(n+2),lo+16,16)])
+          hot=[v for i,v in instructions.items() if begin<=i<=end]
+          print("NR_HOT_OPS",dict(sorted(Counter(re.sub(r'^@!?P\d+\s+','',line).split()[0] for line in hot if line.split()).items())))
+          assert fixed+sum(max(0,e-h) for e,h in zip(entries,h4_entries))<661,"NR did not shrink the fixed hot path versus ZH"
+          nr_entries=[0,1,0,0,0,1,0,0]
+          print("NRTN_VS_NR",fixed,entries,"NR_reference",648,nr_entries)
+          assert fixed+sum(max(0,e-h) for e,h in zip(entries,nr_entries))<=640,"TN did not deliver >=8 conservative hot instructions over NR alone"
+          assert actual_packs=={".text._Z8tri_packILi10240ELb1EEvPKhPh":("fdfff1cb88bd3c1715f78f4e97a6f47d2a7bd7d0126ed65933500851f552a15d",34),".text._Z8tri_packILi1600ELb1EEvPKhPh":("66002afcde69e336bf4bd326ae5a85452c2b82afadc7d1b49ccdbe88bc201747",34)},"B5 touched packers"
+          identity["h4_comparison"]={"fixed":fixed,"queue_active":entries,"replay_round":26,"branches":len(outer),"h4_fixed":717,"h4_queue_active":h4_entries}
+          P("build/audit/rtz-final.json").write_text(json.dumps(identity,indent=2),encoding="utf-8")
           P("build/audit/ada763-jfs-arm319.sass").write_text(disasm,encoding="utf-8")
           print("V82_RTZ_NATIVE PASS",json.dumps(identity,sort_keys=True))
           '@ | python -
@@ -398,12 +466,14 @@ jobs:
           $file=(Resolve-Path 'build/v91/dist/A3-RTZ/fp8-payload.dll').Path
           $bytes=[IO.File]::ReadAllBytes($file)
           $strings=[Text.Encoding]::ASCII.GetString($bytes)
-          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_C09] seq=','c091_split=1','[ADA_NEXT_ACK1]','[ADA_%s_END1]','CUDA child requires binary pipes','K2 summary format failed','incomplete K2 result frames','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-709-FOLD13 v82_native=3c1025499d5ae1fd3f905820050e6126cf8b433bd44c56a8a9f128bc4f368d6d','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
+          foreach ($tag in @('[ADA_CUDA_ADMISSION]','[ADA_V82_RTZ_BUILD]','[ADA_C09] seq=','c091_split=1','[ADA_NEXT_ACK1]','[ADA_%s_END1]','CUDA child requires binary pipes','K2 summary format failed','incomplete K2 result frames','[ADA_A5_EARLY_Q] first_live_A=1','variant=TRI-R240-S1-FOLD13 candidate=S1-H4-B5-ZH-NRTN base_709=','A3_RTZ_V82_REFERENCE','Ada RTZ admission differs from independent original V82 full digest/hit set','V82 pure requires one admitted production group')) {
             if (!$strings.Contains($tag)) { throw "Missing RTZ route marker $tag" }
           }
           foreach ($tag in @('[ADA_V75_ABBA]','[ADA_V82_ABBA]','[ADA_V83_Q_WINDOW]','[ADA_SAMPLE_ABBA_BEGIN]','[ADA_V97_POPC_','split_upload=1')) {
             if ($strings.Contains($tag)) { throw "Unexpected experiment or timed qualification $tag" }
           }
+          if (!$strings.Contains('[ADA_Q64]')) { throw 'Missing Q64 diagnostic identity' }
+          if (!$strings.Contains('[ADA_QWAKE]')) { throw 'Missing QWake native candidate identity' }
           $pe=[BitConverter]::ToInt32($bytes,0x3c)
           if ($bytes[0] -ne 0x4d -or $bytes[1] -ne 0x5a -or $pe -lt 64 -or $pe+26 -gt $bytes.Length -or [BitConverter]::ToUInt32($bytes,$pe) -ne 0x4550 -or [BitConverter]::ToUInt16($bytes,$pe+4) -ne 0x8664 -or [BitConverter]::ToUInt16($bytes,$pe+24) -ne 0x20b -or (([BitConverter]::ToUInt16($bytes,$pe+22) -band 0x2000) -eq 0)) { throw 'Invalid Windows x64 RTZ DLL' }
           @'
@@ -432,12 +502,6 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $reply -notmatch 'PAYLOAD_INFO abi=1 algorithm=83') { throw 'Loader rejected DLL' }
       - uses: actions/upload-artifact@v4
         with:
-          name: Pearl-Ada-Windows-Engine-${{ github.sha }}
-          path: frozen/build/engine/fp8-engine.exe
-          if-no-files-found: error
-          retention-days: 1
-      - uses: actions/upload-artifact@v4
-        with:
           name: Pearl-Ada-Windows-DLL-${{ github.sha }}
           path: frozen/build/v91/dist/A3-RTZ/fp8-payload.dll
           if-no-files-found: error
@@ -451,5 +515,6 @@ jobs:
             frozen/build/audit/jfs-driver-ptxas.txt
             frozen/build/audit/cuda-version.txt
             frozen/build/audit/ada763-jfs-arm319.sass
+            frozen/build/audit/main3-control-ptxas.txt
           if-no-files-found: error
           retention-days: 1

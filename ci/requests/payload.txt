@@ -1,1 +1,1 @@
-Restore original Windows working path for SM89 image identity, build ABI loader
+QWake Windows-only next-A notification on Q64: require exact SM89 main text, zero spill, 64-cell/ACK/P0 contract and QWake marker; ready pair uses existing APool2+O3 EXE.

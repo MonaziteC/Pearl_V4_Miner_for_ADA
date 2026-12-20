@@ -28,6 +28,8 @@ use crate::v4::api::{
 pub const M: usize = 1600;
 pub const N: usize = 10240;
 pub const K: usize = 4096;
+#[path = "ada_pair8.rs"]
+mod pair8;
 #[path = "ada_v84_verify.rs"]
 mod v84_verify;
 pub use v84_verify::{SampleMemo,SampleTimes,V88PairPhases,V89SampleBuffers};
@@ -44,12 +46,36 @@ const HASH: HashId = HashId::Blake3Chunk1024;
 pub const TILES: usize = (M / H) * (N / W);
 pub const MACS: u64 = (M as u64) * (N as u64) * (K as u64);
 type Tree = Arc<MerkleTree>;
+// Session-owned executors only; no Work, witness or result is cached here.
+// A synchronous install from the ordinary host thread keeps c205's four
+// indexed leaf passes on ONE local worker instead of the global Rayon pool.
+struct OpeningLanes {
+    bind: plonky2_maybe_rayon::rayon::ThreadPool,
+    verify: [plonky2_maybe_rayon::rayon::ThreadPool;2],
+}
+impl OpeningLanes {
+    fn new()->Result<Self>{
+        let one=|name:&'static str|plonky2_maybe_rayon::rayon::ThreadPoolBuilder::new()
+            .num_threads(1).thread_name(move |_|name.to_owned()).build()
+            .context("creating K2 opening lane");
+        Ok(Self{bind:one("ada-open-bind")?,verify:[one("ada-open-zero")?,one("ada-open-random")?]})
+    }
+}
 #[derive(Default)]
 pub struct Resident {
     parent: Option<[u8; 32]>,
     raw_b: Arc<Vec<u8>>,
     trees: Option<(Tree, Tree)>,
     device_seed: Option<[u8; 32]>,
+    // Set only after a live all-opening comparison. Once is telemetry, not a witness.
+    flat_a: Option<Arc<std::sync::Once>>,
+    // None = legacy; Some(false) = K2 requested but not qualified.
+    // This certifies a CPU implementation, never a strip or work result.
+    pair8: Option<bool>,
+    // Owned by the single bound prepare worker, not by any Work or proof.
+    prepare_pool: Option<plonky2_maybe_rayon::rayon::ThreadPool>,
+    opening_lanes: Option<Arc<OpeningLanes>>,
+    e32: Option<Arc<E32Lut>>,
 }
 #[derive(Clone)]
 pub struct DeviceBIdentity{parent:[u8;32],seed:[u8;32],raw:Arc<Vec<u8>>}
@@ -59,6 +85,18 @@ impl DeviceBIdentity{
     }
 }
 impl Resident {
+    // Synchronous local dispatch. Keep the caller's TLS, proof and RNG outside;
+    // never install a global pool or transfer a lease to the compute workers.
+    fn prepare_a2<T:Send>(&mut self,hot_k2:bool,f:impl FnOnce()->Result<T>+Send)->Result<T>{
+        if !hot_k2{return f();}
+        if self.prepare_pool.is_none(){
+            self.prepare_pool=Some(plonky2_maybe_rayon::rayon::ThreadPoolBuilder::new()
+                .num_threads(2).build().context("creating K2 A preparation pool")?);
+        }
+        let pool=self.prepare_pool.as_ref().context("missing K2 A preparation pool")?;
+        pool.install(f)
+    }
+    pub fn request_pair8(&mut self){self.pair8=Some(false);self.flat_a=None;}
     pub fn take_pipeline_b(&mut self)->Option<DeviceBIdentity>{
         Some(DeviceBIdentity{parent:self.parent?,seed:self.device_seed.take()?,raw:self.raw_b.clone()})
     }
@@ -66,7 +104,7 @@ impl Resident {
 pub struct Work {
     header: IncompleteBlockHeader,
     job: JobParams,
-    av: Tree,
+    av: AValues,
     av_scale: Tree,
     bv: Tree,
     bv_scale: Tree,
@@ -75,6 +113,7 @@ pub struct Work {
     ids: Vec<usize>,
     // Only an explicitly bound K2 plan can carry these bytes through Q/F.
     k2: Option<Box<(u32,[u8;157])>>,
+    opening_lanes: Option<Arc<OpeningLanes>>,
 }
 fn random_plane(rows: usize) -> Result<Vec<u8>> {
     random_plane_while(rows,||true).context("infallible live random A source unexpectedly cancelled")
@@ -106,6 +145,88 @@ fn opening(t: &MerkleTree, rows: usize, width: usize, start: usize, count: usize
     let row_indices: Vec<_> = (start..(start+count)).collect();
     let leaves = MerkleTree::compute_leaf_indices_from_rows(&row_indices, (rows,width), HASH.chunk_len())?;
     Ok(MatrixMerkleProof{proof:t.get_multileaf_proof(&leaves),row_indices})
+}
+// Every K2 A opening is one aligned 16-row subtree. Preserve the entire
+// original plane, but only materialize CVs from level 6 upwards.
+struct FlatLevels {
+    levels: Vec<Vec<[u8;32]>>,
+    root: [u8;32],
+}
+impl FlatLevels {
+    fn build(raw:&[u8],key:[u8;32])->Result<Self>{
+        const _:()=assert!(M==1600 && H==16 && K==4096 && H*K==64*1024);
+        ensure!(raw.len()==M*K && HASH.chunk_len()==1024 &&
+            HASH.padded_len(raw.len())==raw.len(),"FlatA layout");
+        let h=pearl_blake3::Blake3Hasher::with_key(key);
+        // Absolute BLAKE3 chunk indices; these are NOT 100 standalone roots.
+        let bottom:Vec<[u8;32]>=(0..M/H).into_par_iter().map(|r|{
+            h.chunk_cv(&raw[r*H*K..(r+1)*H*K],(64*r) as u64)
+        }).collect();
+        let mut levels=Vec::with_capacity(7);
+        levels.push(bottom);
+        loop{
+            let prev=levels.last().context("missing FlatA layer")?;
+            if prev.len()==2{
+                let root=h.root_cv(&prev[0],&prev[1]);
+                return Ok(Self{levels,root});
+            }
+            ensure!(prev.len()>2,"bad FlatA layer");
+            // 100,50,25,13,7,4,2. Promote an odd tail unchanged.
+            let next=prev.chunks(2).map(|v|if v.len()==2{
+                h.parent_cv(&v[0],&v[1])
+            }else{v[0]}).collect();
+            levels.push(next);
+        }
+    }
+    fn open(&self,raw:&[u8],start:usize)->Result<MatrixMerkleProof>{
+        ensure!(start<=M-H && start%H==0 && raw.len()==M*K,"FlatA row range");
+        let mut i=start/H;
+        let first=64*i;
+        let mut siblings=Vec::with_capacity(7);
+        for level in &self.levels{
+            if let Some(&s)=level.get(i^1){siblings.push(s);}
+            i>>=1;
+        }
+        // Fresh owned bytes for each bind, each verifier and each share.
+        let proof=pearl_blake3::MerkleProof{
+            leaf_data:raw[start*K..(start+H)*K].chunks_exact(1024).map(|x|x.to_vec()).collect(),
+            leaf_indices:(first..first+64).collect(),total_leaves:M*K/1024,
+            root:self.root,siblings,
+        };
+        Ok(MatrixMerkleProof{proof,row_indices:(start..start+H).collect()})
+    }
+    fn qualify(av:&AValues,raw:&[u8],key:[u8;32])->Result<()>{
+        let AValues::Full(old)=av else{anyhow::bail!("expected canonical A");};
+        let candidate=Self::build(raw,key)?;
+        ensure!(old.key()==key && old.root()==candidate.root,"FlatA root");
+        for start in (0..M).step_by(H){
+            let a=candidate.open(raw,start)?;
+            let b=opening(old,M,K,start,H)?;
+            ensure!(a.row_indices==b.row_indices && a.proof.root==b.proof.root &&
+                a.proof.total_leaves==b.proof.total_leaves && a.proof.leaf_indices==b.proof.leaf_indices &&
+                a.proof.leaf_data==b.proof.leaf_data && a.proof.siblings==b.proof.siblings,"FlatA opening");
+        }
+        Ok(())
+    }
+}
+struct FlatA {
+    levels:FlatLevels,raw:Vec<u8>,recycle:Option<RawReturn>,reported:Arc<std::sync::Once>,
+}
+impl Drop for FlatA {
+    fn drop(&mut self){
+        // Armed only by a successful resident-B K2 Q. Keep raw until
+        // the last Work owner (including verification/share) is gone.
+        if let Some(tx)=self.recycle.take(){let _=tx.try_send(std::mem::take(&mut self.raw));}
+    }
+}
+enum AValues { Full(Tree), Flat(Box<FlatA>) }
+impl AValues {
+    fn raw<'a>(&'a self,full:&'a [u8])->&'a [u8]{
+        match self{Self::Full(_)=>full,Self::Flat(f)=>&f.raw}
+    }
+    fn open(&self,start:usize)->Result<MatrixMerkleProof>{
+        match self{Self::Full(t)=>opening(t,M,K,start,H),Self::Flat(f)=>f.levels.open(&f.raw,start)}
+    }
 }
 fn bound(bits:u32) -> [u8;32] {
     let t = nbits_to_difficulty(bits);
@@ -144,11 +265,11 @@ fn metadata_norms(norms:impl Iterator<Item=(u16,u16)>)->Result<Vec<[u32;3]>>{
 fn commit_host(
     header:IncompleteBlockHeader,parent:BlockHeader,bits:u32,cache:&mut Resident,
 )->Result<(Work,Vec<u8>,Sides<[u8;32]>)>{
-    commit_host_a(header,parent,bits,cache,None,None)
+    commit_host_a(header,parent,bits,cache,None,None,false)
 }
 fn commit_host_a(
     header:IncompleteBlockHeader,parent:BlockHeader,bits:u32,cache:&mut Resident,raw_a:Option<Vec<u8>>,
-    retained_scale:Option<&mut Option<ScaleA>>,
+    retained_scale:Option<&mut Option<ScaleA>>,hot_k2:bool,
 )->Result<(Work,Vec<u8>,Sides<[u8;32]>)>{
     ensure!(header.prev_block==parent.block_hash(),"parent changed");
     let job=JobParams{ancestor_header:parent,common:CommonParams{k:K as u32,r:32,quant:Quant::Fp8E4M3Prequant,device:Device::B200},
@@ -164,13 +285,17 @@ fn commit_host_a(
     }
     let (bv,bv_scale)=cache.trees.as_ref().context("missing cached B commitments")?.clone();
     let ka=key_a(&header);
-    // J1 binding only. HashId::pad would clone the entire raw A and
-    // resize it to its existing length. Feed the exact same slice to
-    // the canonical keyed tree; its internal proof copy stays owned.
-    let av=if retained_scale.is_some() && a.len()==M*K && HASH.chunk_len()==1024 &&
-        HASH.padded_len(a.len())==a.len(){
-        Arc::new(MerkleTree::with_chunk_len(&a,ka,HASH.chunk_len())?)
-    }else{tree(&a,ka)?};
+    let (av,a)=if let Some(reported)=cache.flat_a.clone().filter(|_|hot_k2){
+        let levels=cache.prepare_a2(true,||FlatLevels::build(&a,ka))?;
+        // No second raw copy. The legacy plan slot is empty only in this arm.
+        (AValues::Flat(Box::new(FlatA{levels,raw:a,recycle:None,reported})),Vec::new())
+    }else{
+        let full=if retained_scale.is_some() && a.len()==M*K && HASH.chunk_len()==1024 &&
+            HASH.padded_len(a.len())==a.len(){
+            Arc::new(cache.prepare_a2(hot_k2,||MerkleTree::with_chunk_len(&a,ka,HASH.chunk_len()))?)
+        }else{tree(&a,ka)?};
+        (AValues::Full(full),a)
+    };
     // The A value tree above stays per-work. The fixed scale bytes are
     // LE16(0x3f80) repeated M*K/BLOCK_SIZE times. Open each proof anew;
     // only the immutable, canonically built source tree is shared.
@@ -184,8 +309,13 @@ fn commit_host_a(
             t
         }
     }else{scale_tree(M,ka)?};
-    let mut t=Work{header,job,av,av_scale,bv,bv_scale,bits,key:[0;32],ids:Vec::new(),k2:None};
-    let (_,pp)=t.proof(0)?.parse_proof(&header)?;
+    let opening_lanes=if hot_k2{
+        if cache.opening_lanes.is_none(){cache.opening_lanes=Some(Arc::new(OpeningLanes::new()?));}
+        Some(Arc::clone(cache.opening_lanes.as_ref().context("missing K2 opening lanes")?))
+    }else{None};
+    let mut t=Work{header,job,av,av_scale,bv,bv_scale,bits,key:[0;32],ids:Vec::new(),k2:None,opening_lanes};
+    let open=||t.proof(0)?.parse_proof(&header);
+    let (_,pp)=match &t.opening_lanes{Some(lanes)=>lanes.bind.install(open)?,None=>open()?};
     let seeds=pp.noise_seeds(&header);
     t.key=pp.jackpot_key(&header);
     Ok((t,a,seeds))
@@ -196,7 +326,10 @@ pub fn prepare(
     mut log:impl FnMut(&str),
 )->Result<Work>{
     let started=std::time::Instant::now();
+    let qualify_pair8=admission && cache.pair8.is_some();
+    if qualify_pair8 {cache.pair8=Some(false);cache.e32=None;}
     let (mut t,a,seeds)=commit_host(header,parent,bits,cache)?;
+    let seed_a=seeds.a;
     let seed_b=seeds.b;
     let reuse=cache.device_seed==Some(seed_b)&&!admission;
     let merkle_us=started.elapsed().as_micros();
@@ -234,7 +367,7 @@ pub fn prepare(
                 // admission samples run a bitwise Rank32 comparison. The
                 // hook returns canonical values; neither GPU work nor data
                 // selected by the protocol changes.
-                let (sample,r)=crate::v4::api::utils::v86_rank32::scoped(V86Mode::Qualify,||t.sample(id))?;
+                let (sample,r)=crate::v4::api::utils::v86_rank32::scoped(V86Mode::Qualify,||t.sample_core(id,qualify_pair8))?;
                 ensure!(!r.rejected&&r.calls==2&&r.fast==0&&r.qualified_a==1&&r.qualified_b==1,
                     "fixed V92: official AVX2 admission comparison failed on sample {}; no credit",sample_ix);
                 sample
@@ -248,6 +381,34 @@ pub fn prepare(
     fs::write(path.join("samples.bin"),req)?;
     cache.device_seed=Some(seed_b);
     if admission{log("[ADA_HOST_FIXED_RANK32] official_samples=2 exact_A=2 exact_B=2 timing_abba=0 credited=0 PASS");}
+    if qualify_pair8 {
+        ensure!(t.ids.len()==16,"Pair8 missing admission samples");
+        // Existing uncredited admission only. The current Q and all
+        // qualification checks consumed the canonical E_A, never this copy.
+        // Only the optional table is disabled on rejection; do not catch
+        // or override any failure from the original admission path.
+        match E32Lut::build(){
+            Err(_)=>log("[ADA_E32_LUT] hot=0 disabled=1 reason=build"),
+            Ok(lut)=>match cache.prepare_a2(true,||Ok(lut.draw(&seed_a,&ra))){
+                Ok(Some(check)) if check.len()==M*32 && check==noise.a.e=>{
+                    cache.e32=Some(Arc::new(lut));
+                }
+                Ok(Some(_))=>log("[ADA_E32_LUT] hot=0 disabled=1 reason=bytes"),
+                Ok(None)=>log("[ADA_E32_LUT] hot=0 disabled=1 reason=shape_or_range"),
+                Err(_)=>log("[ADA_E32_LUT] hot=0 disabled=1 reason=dispatch"),
+            },
+        }
+        cache.pair8=Some(true);
+        log("[ADA_PAIR8_QUALIFIED] c205=1 avx2=1 samples=2 cells=512 prefixes=128 credited=0 PASS");
+        // Once per uncredited admission, on the very same full canonical A.
+        if FlatLevels::qualify(&t.av,&a,key_a(&t.header)).is_ok(){
+            cache.flat_a=Some(Arc::new(std::sync::Once::new()));
+            log("[ADA_FLATA_GATE] openings=100 leaves=6400 credited=0 PASS");
+        }else{
+            cache.flat_a=None;
+            log("[ADA_FLATA_GATE] disabled=1 fallback=canonical");
+        }
+    }
     log(&format!("[ADA_PREP] merkle_rng_us={merkle_us} meta_us={metadata_us} quant_cuda_wire_us={gpu_quant_us} total_us={} reused_B={}",started.elapsed().as_micros(),u8::from(reuse)));
     Ok(t)
 }
@@ -256,10 +417,21 @@ pub fn prepare(
 pub struct PipelinePlan{
     work:Work,a:Vec<u8>,b:Arc<Vec<u8>>,seeds:Sides<[u8;32]>,
     noise_a:OperandNoise,meta_a:Vec<[u32;3]>,
+    recycle:Option<RawReturn>,
+    used_e32:Option<Arc<E32Lut>>,
     merkle_us:u128,meta_us:u128,cpu_us:u128,
 }
+// A single ahead producer owns the receiver for its thread lifetime.
+// At most four returned allocations, no worker, blocking operation or
+// fallback to old data. Neither a request nor a Work travels this way.
+type RawReturn=std::sync::mpsc::SyncSender<Vec<u8>>;
+std::thread_local! {
+    static RAW_A_SPARES:(RawReturn,std::sync::mpsc::Receiver<Vec<u8>>)=
+        std::sync::mpsc::sync_channel(4);
+}
 // Intentionally no header/parent/target, transcript key, nonce, lease or files.
-pub struct UnboundA { raw:Vec<u8>, meta:Vec<[u32;3]>, pub rng_us:u128, pub meta_us:u128, pub fused:bool }
+pub struct UnboundA { raw:Vec<u8>, meta:Vec<[u32;3]>, recycle:Option<RawReturn>,
+    pub rng_us:u128, pub meta_us:u128, pub fused:bool }
 pub fn prepare_unbound_a(keep:impl Fn()->bool)->Result<Option<UnboundA>>{
     let begin=Instant::now();
     let Some(raw)=random_plane_while(M,&keep) else{return Ok(None);};
@@ -269,7 +441,7 @@ pub fn prepare_unbound_a(keep:impl Fn()->bool)->Result<Option<UnboundA>>{
     let meta=metadata(&raw,M)?;
     let meta_us=begin.elapsed().as_micros();
     if !keep(){return Ok(None);}
-    Ok(Some(UnboundA{raw,meta,rng_us,meta_us,fused:false}))
+    Ok(Some(UnboundA{raw,meta,recycle:None,rng_us,meta_us,fused:false}))
 }
 // J-only unbound A. The two integer reductions piggyback on the triangular
 // conversion; no second traversal of the plane, extra draw, or new worker.
@@ -335,7 +507,13 @@ pub fn prepare_unbound_a_j1(keep:impl Fn()->bool)->Result<Option<UnboundA>>{
         const _:()=assert!(M==1600 && M%2==0 && 4*K==16384);
         let begin=Instant::now();
         if !keep(){return Ok(None);}
-        let mut raw=vec![0u8;M*K];
+        // Treat every byte as stale until ALL rows have been freshly
+        // generated. Every early exit drops this Vec instead of returning it.
+        let (mut raw,recycle)=RAW_A_SPARES.with(|(tx,rx)|{
+            let v=rx.try_recv().ok().filter(|v|v.len()==M*K)
+                .unwrap_or_else(||vec![0u8;M*K]);
+            (v,tx.clone())
+        });
         let mut rng=rand::rng();
         let mut entropy=[0u8;16384];
         let mut stats=Vec::with_capacity(M);
@@ -358,7 +536,7 @@ pub fn prepare_unbound_a_j1(keep:impl Fn()->bool)->Result<Option<UnboundA>>{
         let meta=metadata_norms(unit_a_norms(stats)?.into_iter())?;
         let meta_us=begin.elapsed().as_micros();
         if !keep(){return Ok(None);}
-        return Ok(Some(UnboundA{raw,meta,rng_us,meta_us,fused:true}));
+        return Ok(Some(UnboundA{raw,meta,recycle:Some(recycle),rng_us,meta_us,fused:true}));
     }
     // Does not relax session admission; directly use the canonical scalar
     // conversion and exact_norms if this helper is used without AVX2.
@@ -386,16 +564,30 @@ pub fn pipeline_prepare_with_basis(
     mut basis:Option<&mut PipelineBasis>,
 )->Result<PipelinePlan>{
     let start=Instant::now();
-    let (raw,retained_meta)=match ahead {Some(a)=>(Some(a.raw),Some(a.meta)),None=>(None,None)};
-    let (mut work,a,seeds)=commit_host_a(header,parent,bits,cache,raw,basis.as_deref_mut().map(|b|&mut b.scale))?;
+    let (raw,retained_meta,recycle)=match ahead {
+        Some(a)=>(Some(a.raw),Some(a.meta),a.recycle),
+        None=>(None,None,None),
+    };
+    let hot_k2=matches!(&target,RequestTarget::K2(_))&&cache.pair8==Some(true)&&basis.is_some();
+    let (mut work,a,seeds)=commit_host_a(header,parent,bits,cache,raw,basis.as_deref_mut().map(|b|&mut b.scale),hot_k2)?;
     let merkle_us=start.elapsed().as_micros();
     let mut sample_seed=[0;8];OsRng.try_fill_bytes(&mut sample_seed).context("OS entropy unavailable")?;
     work.ids=vec![0,1+(u64::from_le_bytes(sample_seed)%(TILES as u64-1)) as usize];
     let ra:Vec<_>=(0..M as u32).collect();
+    let mut used_e32=None;
     let noise_a=if let Some(slot)=basis{
         let identity=DeviceBIdentity{parent:work.header.prev_block,seed:seeds.b,raw:cache.raw_b.clone()};
         if let Some((_,f))=slot.f.as_ref().filter(|(owner,_)|owner.same(&identity)){
-            let a=sample_noise(0,32,seeds.clone(),&ra,&[]).a;
+            let lut=if hot_k2{cache.e32.clone()}else{None};
+            let (a,used)=cache.prepare_a2(hot_k2,||{
+                if let Some(e)=lut.as_ref().and_then(|t|t.draw(&seeds.a,&ra)){
+                    return Ok((OperandNoise{e,f:Vec::new()},true));
+                }
+                // No qualified table or rejected shape/range: discard any
+                // partial bytes and regenerate the whole E_A canonically.
+                Ok((sample_noise(0,32,seeds.clone(),&ra,&[]).a,false))
+            })?;
+            if used{used_e32=lut;}
             ensure!(a.e.len()==M*32 && a.f.is_empty() && f.len()==K*32,"bad A basis shape");
             // Keep the sender's original owned, full E/F contract.
             OperandNoise{e:a.e,f:f.clone()}
@@ -407,7 +599,7 @@ pub fn pipeline_prepare_with_basis(
         }
     }else{sample_noise(K,32,seeds.clone(),&ra,&[]).a};
     let t=Instant::now();
-    let meta_a=match retained_meta{Some(m)=>m,None=>metadata(&a,M)?};
+    let meta_a=match retained_meta{Some(m)=>m,None=>metadata(work.av.raw(&a),M)?};
     let meta_us=t.elapsed().as_micros();
     // Both routes use the original, single serialization of actual Work.
     let mut params=Vec::from(*b"PRLSCN01");
@@ -423,6 +615,7 @@ pub fn pipeline_prepare_with_basis(
             fs::write(path.join("samples.bin"),req)?;
         }
         RequestTarget::K2(seq)=>{
+            ensure!(cache.pair8==Some(true),"K2 requires prior Pair8 admission");
             ensure!(seq!=0 && params.len()==84 && req.len()==72 && work.ids.len()==2 &&
                 work.ids[0]==0 && (1..TILES).contains(&work.ids[1]),"invalid K2 request");
             let mut bytes=[0;157];
@@ -432,7 +625,7 @@ pub fn pipeline_prepare_with_basis(
             work.k2=Some(Box::new((seq,bytes)));
         }
     }
-    Ok(PipelinePlan{work,a,b:cache.raw_b.clone(),seeds,noise_a,meta_a,merkle_us,meta_us,cpu_us:start.elapsed().as_micros()})
+    Ok(PipelinePlan{work,a,b:cache.raw_b.clone(),seeds,noise_a,meta_a,recycle,used_e32,merkle_us,meta_us,cpu_us:start.elapsed().as_micros()})
 }
 impl PipelinePlan{
     // A nested transfer can neither cold-start nor replace the B owner.
@@ -440,7 +633,7 @@ impl PipelinePlan{
         b.same(&DeviceBIdentity{parent:self.work.header.prev_block,seed:self.seeds.b,raw:self.b.clone()})
     }
     pub fn quantize(
-        self,resident_b:Option<&DeviceBIdentity>,
+        mut self,resident_b:Option<&DeviceBIdentity>,
         mut quant:impl FnMut(usize,&[u8],&OperandNoise,&[[u32;3]])->Result<Vec<u8>>,
         mut log:impl FnMut(&str),
     )->Result<(Work,DeviceBIdentity)>{
@@ -448,7 +641,7 @@ impl PipelinePlan{
         let identity=DeviceBIdentity{parent:self.work.header.prev_block,seed:self.seeds.b,raw:self.b.clone()};
         let reuse=resident_b.is_some_and(|resident|resident.same(&identity));
         let t=Instant::now();
-        ensure!(quant(M,&self.a,&self.noise_a,&self.meta_a)?.is_empty(),"GPU resident quantization receipt");
+        ensure!(quant(M,self.work.av.raw(&self.a),&self.noise_a,&self.meta_a)?.is_empty(),"GPU resident quantization receipt");
         let mut quant_us=t.elapsed().as_micros();
         let mut meta_us=self.meta_us;
         if !reuse{
@@ -462,6 +655,19 @@ impl PipelinePlan{
             quant_us+=t.elapsed().as_micros();
         }
         log(&format!("[ADA_PREP] merkle_rng_us={} meta_us={meta_us} quant_cuda_wire_us={quant_us} total_us={} reused_B={}",self.merkle_us,self.cpu_us+started.elapsed().as_micros(),u8::from(reuse)));
+        // Only a successful resident-B K2 Q (including 0xa7) arms recycling.
+        if reuse && self.work.k2.is_some(){
+            if let Some(lut)=self.used_e32{
+                lut.reported.call_once(||log("[ADA_E32_LUT] admission_bytes=51200 hot=1 rows=1600 q_ack=1"));
+            }
+            match &mut self.work.av{
+                AValues::Full(_)=>{if let Some(tx)=self.recycle{let _=tx.try_send(self.a);}}
+                AValues::Flat(f)=>{
+                    f.recycle=self.recycle;
+                    f.reported.call_once(||log("[ADA_FLATA] k2=1 q_ack=1 raw_owner=work"));
+                }
+            }
+        }
         Ok((self.work,identity))
     }
 }
@@ -475,14 +681,19 @@ impl Work{
         ensure!(id<TILES,"tile out of range");
         let (r,c)=(id/(N/W)*H,id%(N/W)*W);
         Ok(PlainProofV4{job:self.job.clone(),ancestor_chain:vec![],
-            values:Sides{a:opening(&self.av,M,K,r,H)?,b:opening(&self.bv,N,K,c,W)?},
+            values:Sides{a:self.av.open(r)?,b:opening(&self.bv,N,K,c,W)?},
             scales:Sides{a:opening(&self.av_scale,M,2*K/BLOCK_SIZE,r,H)?,b:opening(&self.bv_scale,N,2*K/BLOCK_SIZE,c,W)?},
             moe_witness:None})
     }
     fn sample(&self,id:usize)->Result<(Vec<u8>,Vec<u8>,[u8;32])>{
+        self.sample_core(id,false)
+    }
+    fn sample_core(&self,id:usize,qualify:bool)->Result<(Vec<u8>,Vec<u8>,[u8;32])>{
         let (pp,a,b)=prepare_policy_inputs(&self.header,&self.proof(id)?)?;
         ensure!(pp.jackpot_key(&self.header)==self.key,"independent jackpot key mismatch");
-        let v=B200{}.matmul_fp8(&a.built.noised_part,&b.built.noised_part,None,H,W,K)?;
+        let v=if qualify {
+            pair8::qualify(&a.built.noised_part,&b.built.noised_part)?
+        }else{B200{}.matmul_fp8(&a.built.noised_part,&b.built.noised_part,None,H,W,K)?};
         let msg=xor_fold_extract(&v,&lane_assignment(H,W));
         let dig=compute_jackpot_ticket(&pp.noise_seeds(&self.header).a,&msg).jackpot;
         Ok((a.built.noised_part,b.built.noised_part,dig))
@@ -621,5 +832,69 @@ mod pipeline_verifier_tests{
         let out=official_pair(||{calls.fetch_add(1,Ordering::SeqCst);Ok(11u128)},
                               ||{calls.fetch_add(1,Ordering::SeqCst);Err::<u128,_>(anyhow::anyhow!("sample mismatch"))});
         assert!(out.is_err());assert_eq!(calls.load(Ordering::SeqCst),2);
+    }
+}
+
+// K2 E_A only. No keys, noise bytes, job/seed identities or proof data
+// are cached. One qualification and hot-use marker per Resident.
+struct E32Lut {
+    positive:Vec<[u8;128]>,
+    reported:std::sync::Once,
+}
+impl E32Lut {
+    // c205 noise::normalize_line at rank 32:
+    // 32 <= sumsq <= 524288, floor(sqrt(1024*sumsq)) = 181..23170.
+    // Its exact f32 cast rounds monotonically to BF16 0x4335..0x46b5.
+    const LO:u16=0x4335;
+    const HI:u16=0x46b5;
+    fn build()->Result<Self>{
+        use crate::v4::api::{compute::{bf16_div,bf16_mul},quantization::NOISE_TARGET_NORM};
+        let numer=f32_to_bf16((NOISE_TARGET_NORM*32.0) as f32)?;
+        let mut x=[0u16;128];
+        for (i,v) in x.iter_mut().enumerate(){*v=f32_to_bf16((i+1) as f32)?;}
+        let mut positive=Vec::with_capacity(usize::from(Self::HI-Self::LO)+1);
+        for denom in Self::LO..=Self::HI{
+            let scale=bf16_div(numer,denom)?;
+            let mut row=[0u8;128];
+            for (dst,&xi) in row.iter_mut().zip(&x){
+                *dst=f32_to_fp8_e4m3(bf16_to_f32(bf16_mul(xi,scale)?))?;
+                ensure!(*dst!=0 && *dst<=126,"E32 invalid finite magnitude");
+            }
+            positive.push(row);
+        }
+        Ok(Self{positive,reported:std::sync::Once::new()})
+    }
+    fn draw(&self,seed:&[u8;32],indices:&[u32])->Option<Vec<u8>>{
+        use crate::v4::api::{noise::{NoiseFactor,Side},transcript::{subkey,LABEL_NOISE_LINE}};
+        if indices.len()!=M||indices.iter().enumerate().any(|(i,&r)|r!=i as u32){return None;}
+        let key=subkey(LABEL_NOISE_LINE,Some(seed));
+        let mut e=vec![0u8;M*32];
+        e.par_chunks_mut(32).enumerate().try_for_each(|(i,line)|->Option<()>{
+            // Same keyed, zero-padded 64-byte address and first 32 XOF bytes
+            // as c205 sample_line. Never replace the two official samples.
+            let mut material=[0u8;64];
+            material[0]=Side::A as u8;
+            material[1]=NoiseFactor::E as u8;
+            material[2..6].copy_from_slice(&indices[i].to_le_bytes());
+            let mut h=blake3::Hasher::new_keyed(&key);
+            h.update(&material);
+            h.finalize_xof().fill(line);
+            let sumsq:u64=line.iter().map(|&b|{
+                let m=u64::from(b&127)+1;
+                m*m
+            }).sum();
+            let scaled=(sumsq*1024).isqrt();
+            if !(181..=23170).contains(&scaled){return None;}
+            let denom=f32_to_bf16(scaled as f32).ok()?;
+            let row=self.positive.get(usize::from(denom.checked_sub(Self::LO)?))?;
+            // xi is exactly representable. Positive scale, BF16 multiply
+            // and E4M3 round-even/saturation preserve its sign independently.
+            for b in line{
+                let v=*b;
+                *b=(v&128)|row[usize::from(v&127)];
+            }
+            Some(())
+        })?;
+        Some(e)
     }
 }

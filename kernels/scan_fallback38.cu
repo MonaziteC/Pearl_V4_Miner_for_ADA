@@ -74,15 +74,22 @@ template<int rows,bool Band> __global__ void __maxnreg__(36) tri_pack(const uint
         bits|=__shfl_xor_sync(0xffffffffu,bits,1,8);
         planes[p]=bits;
     }
+    // S1 sign plane: same 8-lane K32 order as the valuation planes.
+    // All lanes participate, including before the part==0 writer.
+    uint32_t signs=v74::local_plane(word,7u,part);
+    signs|=__shfl_xor_sync(0xffffffffu,signs,4,8);
+    signs|=__shfl_xor_sync(0xffffffffu,signs,2,8);
+    signs|=__shfl_xor_sync(0xffffffffu,signs,1,8);
     if(!part){
         if constexpr(Band){
             const uint32_t a=planes[0],b=planes[1],c=planes[2],d=planes[3];
-            const uint32_t nz=a|b|c|d;
-            // v74 stores min(ctz(X)+1,15) with 0 for zero.
-            planes[0]=nz&~(c|d);
-            planes[1]=nz&(~d|~(a|b|c)); // 1..8
-            planes[2]=(c^d)&((c|a)^b); // 4..5 or 9..10
-            planes[3]=nz&~(d&c&b&a); // 1..14
+            // v74 stores min(ctz(X)+1,15) with 0 for either zero.
+            const uint32_t tiny=(a|b)&~(c|d); // codes 1..3
+            const uint32_t cross=(c^d)&((c|a)^b); // 4,5,9,10
+            planes[0]=(c&~d)|(d&~(a|b|c)); // N: 4..8
+            planes[1]=(c|d)&~(a&b&c&d);    // D': 4..14
+            planes[2]=tiny|cross;           // Y
+            planes[3]=signs;                // S, irrelevant at either zero
         }
 #pragma unroll
         for(unsigned p=0;p<4;++p)*reinterpret_cast<uint32_t*>(line+vmeta+16*local+4*p)=planes[p];

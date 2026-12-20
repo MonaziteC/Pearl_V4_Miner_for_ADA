@@ -320,31 +320,52 @@ impl Work{
         let whole=Instant::now();
         let mut p=SampleTimes::default();
         let start=Instant::now();
-        let phase=v87_cpu::Sample::start(measure);
-        // Preserve the complete independent ancestry, shape and four Merkle
-        // opening checks even on a warm B strip; only reuse deterministic math.
-        let (privp,pp)=self.proof(id)?.parse_proof(&self.header)?;
-        shape(&pp)?;
-        p.proof_us=start.elapsed().as_micros();
-        p.phase_cpu[0]=phase.stop().map(|p|p.us());
+        let lane=self.opening_lanes.as_ref().map(|lanes|&lanes.verify[if id==0{0}else{1}]);
+        let pooled=lane.is_some();
+        // Do not capture the memo, the cold-split mailbox or Rank32 TLS.
+        // On a warm B this single submission covers both proof and tiny E_A.
+        let mut authenticate=||->Result<_>{
+            let phase=v87_cpu::Sample::start(measure);
+            // Preserve the complete independent ancestry, shape and four Merkle
+            // opening checks even on a warm B strip; only reuse deterministic math.
+            let (privp,pp)=self.proof(id)?.parse_proof(&self.header)?;
+            shape(&pp)?;
+            p.proof_us=start.elapsed().as_micros();
+            p.phase_cpu[0]=phase.stop().map(|p|p.us());
 
-        let start=Instant::now();
-        let seeds=pp.noise_seeds(&self.header);
-        ensure!(pp.jackpot_key(&self.header)==self.key,"independent jackpot key mismatch");
-        let as_=pp.a_rows_indices();
-        let bs=pp.b_rows_indices();
-        let first=(id%(N/W)*W) as u32;
-        ensure!(as_.len()==H && bs.iter().copied().eq(first..first+W as u32),"V84 sample row identity");
-        p.seed_us=start.elapsed().as_micros();
+            let start=Instant::now();
+            let seeds=pp.noise_seeds(&self.header);
+            ensure!(pp.jackpot_key(&self.header)==self.key,"independent jackpot key mismatch");
+            let as_=pp.a_rows_indices();
+            let bs=pp.b_rows_indices();
+            let first=(id%(N/W)*W) as u32;
+            ensure!(as_.len()==H && bs.iter().copied().eq(first..first+W as u32),"V84 sample row identity");
+            p.seed_us=start.elapsed().as_micros();
 
-        let start=Instant::now();
+            let factors_start=Instant::now();
+            let early=pooled.then(||sample_noise(0,32,seeds.clone(),&as_,&[]));
+            Ok((privp,seeds,as_,bs,first,early,factors_start))
+        };
+        let (privp,seeds,as_,bs,first,early,start)=match lane{
+            Some(pool)=>pool.install(authenticate)?,
+            None=>authenticate()?,
+        };
         let (basis,hit)=memo.bases(&seeds)?;
         p.basis_hit=hit;
         let (b_class,remembered)=memo.lookup_b(seeds.b,first)?;
         p.b_class=b_class;
         // In c205 only F depends on the first argument k. k=0 leaves
         // the original sample_line code on both E bases and emits no F.
-        let n=sample_noise(0,32,seeds.clone(),&as_,if remembered.is_some(){&[]}else{&bs});
+        let n=match (lane,early){
+            (Some(pool),Some(mut n))=>{
+                // Same B key, side, factor and row IDs as the unsplit call.
+                // Both memo locks are released before a cold E_B submission.
+                if remembered.is_none(){n.b=pool.install(||sample_noise(0,32,seeds.clone(),&[],&bs).b);}
+                n
+            }
+            (None,None)=>sample_noise(0,32,seeds.clone(),&as_,if remembered.is_some(){&[]}else{&bs}),
+            _=>anyhow::bail!("K2 opening lane mismatch"),
+        };
         p.factors_us=start.elapsed().as_micros();
 
         let quant=Fp8E4M3Quant::new(Device::B200);
@@ -408,7 +429,9 @@ impl Work{
         #[cfg(all(test,target_os="linux",target_arch="x86_64"))]
         let cpu=v92_clock(3);
         #[cfg(not(test))]
-        let v=B200{}.matmul_fp8(&a,b,None,H,W,K)?;
+        let v=if self.k2.is_some() {
+            super::pair8::replay(&a,b)?
+        }else{B200{}.matmul_fp8(&a,b,None,H,W,K)?};
         #[cfg(test)]
         let v=match memo.v92_candidate.then(||v92_replay::production(&a,b)).flatten() {
             Some(v)=>v,

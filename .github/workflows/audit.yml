@@ -6,7 +6,7 @@ on:
     branches: [develop, main]
   push:
     branches: [develop, main]
-    paths: ['kernels/**', 'experiments/**', 'ci/**', 'scripts/**', '.github/workflows/**', 'research/baseline.json']
+    paths: ['kernels/**', 'experiments/**', 'ci/**', 'scripts/**', '.github/workflows/**', 'research/baseline.json', '!ci/requests/host.txt']
 permissions:
   contents: read
 jobs:

@@ -274,7 +274,7 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
         put(id);for(int j=0;j<8;++j)put(dig[size_t(id)*8+j]);
     }
     out.close();if(!out)throw std::runtime_error("V82 pure admission output write failed");
-    std::printf("[ADA_V82_RTZ_BUILD] variant=TRI-R240-709-FOLD13 v82_native=3c1025499d5ae1fd3f905820050e6126cf8b433bd44c56a8a9f128bc4f368d6d reference=ce460ddab8195f63 all_tiles=32000 digest_words=256000 untimed=1 credit=0 no_fallback=1 PASS\n");
+    std::printf("[ADA_V82_RTZ_BUILD] variant=TRI-R240-S1-FOLD13 candidate=S1-H4-B5-ZH-NRTN base_709=3c1025499d5ae1fd3f905820050e6126cf8b433bd44c56a8a9f128bc4f368d6d reference=ce460ddab8195f63 all_tiles=32000 digest_words=256000 untimed=1 credit=0 no_fallback=1 PASS\n");
     std::printf("[ADA_CUDA_ADMISSION] device=%d sm=89 backend=%s all_tiles=%d official_samples=16 exact_hit_sets=1 digest_disabled_hits=1 PASS\n",
         dev,ADA_V79_BACKEND,tiles);
     return 0;

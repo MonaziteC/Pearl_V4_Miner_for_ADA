@@ -1264,6 +1264,7 @@ fn session(s:&Settings,engine:&Path,start:Instant,session_id:u64,stats:&mut Stat
             last_job=Instant::now();
             sequence=sequence.checked_add(1).context("worker sequence overflow")?;
             let dir=Scratch::create()?;
+            if s.host_flow.is_some_and(pipeline::HostFlow::k2){cache.request_pair8();}
             let _committed=work::prepare(job.header,job.parent,job.bits,&dir.0,true,&mut cache,
                 |m,raw,no,meta,cal|gpu.quant(sequence,m,raw,no,meta,cal),|message|trace!("{message}"))?;
             gpu.stage('F',sequence)?;

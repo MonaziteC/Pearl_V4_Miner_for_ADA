@@ -1,12 +1,12 @@
 # Pearl Miner for Ada FP8
 
-[Stable baseline](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/main) · [Development](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/develop) · [Research](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/research)
+[Reference source](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/main) · [Development](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/develop) · [Research](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/research)
 
 This repository maintains a Windows port of the Pearl testnet miner for NVIDIA Ada GPUs. It is based on [Blackwell Pearl Miner](https://github.com/pushsoftnow/blackwell_pearl_miner). The Blackwell build and its results are not part of the Ada validation.
 
-## Stable source baseline
+## 319 reference source
 
-`main` carries the reproducible Ada source baseline, **R240 QEarly F / 709 Fold13 / K2**, for the cert-v4 testnet. The [baseline record](research/BASELINE.md) describes the original hardware observation, the reconstructed build and the limits of the available evidence. A successful reconstruction is not evidence of a new GPU result or a sustained hashrate.
+`main` tracks the **319 reference configuration: FlatA + E32Lut host with the QWake GPU payload**. The two components came from separate CI builds. The [provenance record](research/319-PROVENANCE.md) identifies both source commits and explains what has and has not been verified. The older [709 reconstruction](research/BASELINE.md) is a historical reference, not the active performance baseline.
 
 | Component | Reference environment |
 | --- | --- |
