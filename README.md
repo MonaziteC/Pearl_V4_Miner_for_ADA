@@ -2,6 +2,7 @@
 
 Build records, benchmark notes, and archives for the Windows x64 reference system (RTX 4070 SUPER, Ada SM89). Source lives on [`main`](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/tree/main); experiments go to [`develop`](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/tree/develop).
 
+- [Research archive by commit](research/archive/README.md): changes, CI and verification evidence.
 - [319 build records](research/319-PROVENANCE.md): host and payload source commits and CI.
 - [Benchmark notes](benchmarks/README.md): measurement records and context.
 - [Hardware and toolchain](research/HARDWARE.md): reference environment.

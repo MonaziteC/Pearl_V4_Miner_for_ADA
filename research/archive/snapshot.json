@@ -1,0 +1,59 @@
+{
+  "as_of_utc": "2026-12-20T17:47:31+00:00",
+  "repository": "https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA",
+  "repository_id": 1477213105,
+  "participating_heads": {
+    "refs/heads/develop": "8002792ff5ae07c215fc791a5709269434671186",
+    "refs/heads/main": "d53e4eef426d16c148d36fccf2ebad904712076e",
+    "refs/heads/research": "4cfa6b9f762d5807255d77543a6f0255e4338093"
+  },
+  "upstream_main_sha": "fd42725368988a4674278f2d8bfb3ea4f3cb4eb3",
+  "advertised_public_refs": 120,
+  "archived_tags": 115,
+  "former_head_rows": 16,
+  "fork_commits": 521,
+  "ci_only_commits_added": 1,
+  "ci_runs": 309,
+  "ci_jobs": 470,
+  "retained_artifacts": 123,
+  "paths_vs_first_parent": 1782,
+  "tables": {
+    "commits": [
+      "commits-01.tsv",
+      "commits-02.tsv",
+      "commits-03.tsv",
+      "commits-04.tsv"
+    ],
+    "paths": [
+      "changed-paths-01.tsv",
+      "changed-paths-02.tsv",
+      "changed-paths-03.tsv",
+      "changed-paths-04.tsv",
+      "changed-paths-05.tsv"
+    ],
+    "refs": [
+      "refs-01.tsv"
+    ],
+    "runs": [
+      "actions-runs-01.tsv",
+      "actions-runs-02.tsv"
+    ],
+    "jobs": [
+      "actions-jobs-01.tsv",
+      "actions-jobs-02.tsv"
+    ],
+    "artifacts": [
+      "actions-artifacts-01.tsv"
+    ]
+  },
+  "commit_pages": [
+    "COMMITS-01.md",
+    "COMMITS-02.md",
+    "COMMITS-03.md",
+    "COMMITS-04.md",
+    "COMMITS-05.md",
+    "COMMITS-06.md",
+    "COMMITS-07.md",
+    "COMMITS-08.md"
+  ]
+}
