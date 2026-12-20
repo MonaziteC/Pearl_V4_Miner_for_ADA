@@ -11,8 +11,8 @@
 - [V17–V20](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/blob/e504e3657d196f0e63833755a3753cdc7a80cf05/experiments/v4bridge/README.md)
 - [V21–V22](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/blob/e504e3657d196f0e63833755a3753cdc7a80cf05/experiments/v4bridge/SCAN21.md)
 - [V23–V41](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/blob/e504e3657d196f0e63833755a3753cdc7a80cf05/experiments/v4bridge/LOCAL23.md)
-- [V43](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/blob/v43-adaptive-crt1/experiments/fp8/V43.md)
-- [V44](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/blob/v44-scan32/experiments/fp8/V44.md), [V45](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/blob/v45-scan32/experiments/fp8/V45.md)
+- [V43](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/blob/93fb9d200385cd7a5a3fde686df59c4a071f4c30/experiments/fp8/V43.md)
+- [V44](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/blob/14df0a64e17287201bcf5a0af0fee3d0abc3dcff/experiments/fp8/V44.md), [V45](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/blob/145c1494a9feb15c10f2a382935869e8e9e82ef9/experiments/fp8/V45.md)
 - [V50 SCAN32 implementation](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/blob/b4e5387b8f0c57f559866993fbca4f5be5ec0000/kernels/ada_v32_warp.cuh), [V39/41 native](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/blob/b4e5387b8f0c57f559866993fbca4f5be5ec0000/kernels/scan_native38.cu)
 - [V51](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/v51-lattice-crt), [V52](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/blob/e504e3657d196f0e63833755a3753cdc7a80cf05/kernels/scan_native38.cu), [V52 build](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions/runs/46933635501).
 - 用户提供的 pearl-v4-test(9).log（V50 SCAN32）和 pearl-v4-test(20261202-171141).log（V51）；以下为审计摘录，原始日志未上传仓库。

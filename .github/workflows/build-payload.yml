@@ -503,7 +503,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Pearl-Ada-Windows-DLL-${{ github.sha }}
-          path: frozen/build/v91/dist/A3-RTZ/fp8-payload.dll
+          path: |
+            frozen/build/engine/fp8-engine.exe
+            frozen/build/engine/fp8-payload.dll
           if-no-files-found: error
           retention-days: 1
       - uses: actions/upload-artifact@v4

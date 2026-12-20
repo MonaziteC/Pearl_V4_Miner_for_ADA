@@ -12,7 +12,7 @@ def verify():
         actual=git('rev-parse','HEAD:'+path)
         if actual!=expected or git('status','--porcelain','--',path):
             sys.exit('Not clean reference source: '+path)
-    print('QEarly F reference trees match',flush=True)
+    print('Reference source trees match',flush=True)
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--baseline',action='store_true',help='Require unchanged reference sources')
