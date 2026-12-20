@@ -1,27 +1,34 @@
-# Pearl Ada FP8 · RTX 4070 SUPER
+# Pearl Miner for Ada FP8
 
-**当前源码基线为 R240 QEarly F，709 Fold13，K2，cert-v4 测试网。** 首次接手请读 [Dots 交接说明](research/HANDOFF.md)、[实验规则](AGENTS.md) 和 [基线与实测](research/BASELINE.md)。上游 Blackwell 项目的说明已[单独保留](README.blackwell.md)。
+[Stable baseline](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/main) · [Development](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/develop) · [Research](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/f2724f3c4ce9372a6c7a27c39523a5c3e6b2d3a4)
 
-| 工作 | 入口 |
-|---|---|
-| 查当前代码和构建依据 | [CUDA](kernels/) · [Rust 主程序与验证器适配](experiments/v4bridge/) · [机器可读基线](research/baseline.json) |
-| 继续实验 | [分工与状态](research/agents/) · [研究计划](research/ROADMAP.md) · [算法登记](docs/ALGORITHM_REGISTRY.md) |
-| 核对旧版本 | [分支和提交对照](research/archive/INDEX.md) · [失败与待证实项](research/FAILED_DESIGNS.md) |
-| 比较实测 | [K2 计时](benchmarks/README.md) · [SM89 审计](research/SASS.md) · [硬件与工具链](research/HARDWARE.md) |
+This repository maintains a Windows port of the Pearl testnet miner for NVIDIA Ada GPUs. It is based on [Blackwell Pearl Miner](https://github.com/pushsoftnow/blackwell_pearl_miner). The Blackwell build and its results are not part of the Ada validation.
 
-## 检查源码
+## Stable source baseline
 
-在全新检出目录执行。Python 3.10+ 可完成基本检查，完整离线测试另需 g++ 支持 C++20。
+`main` carries the reproducible Ada source baseline, **R240 QEarly F / 709 Fold13 / K2**, for the cert-v4 testnet. The [baseline record](research/BASELINE.md) describes the original hardware observation, the reconstructed build and the limits of the available evidence. A successful reconstruction is not evidence of a new GPU result or a sustained hashrate.
 
-```sh
-python scripts/check.py --baseline --portable
-python scripts/archive.py
+| Component | Reference environment |
+| --- | --- |
+| GPU | NVIDIA GeForce RTX 4070 SUPER (Ada, compute capability 8.9) |
+| System | 64-bit Windows and an AVX2-capable CPU |
+| Driver | NVIDIA driver compatible with CUDA 12.8 |
+
+Other Ada GPUs are not covered by this validation. See the [hardware and toolchain notes](research/HARDWARE.md).
+
+## Build and verify
+
+Use the [GitHub Actions workflows](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions) for [host compilation](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions/workflows/build-host.yml), [payload compilation](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions/workflows/build-payload.yml), or [same-commit packaging](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions/workflows/release.yml). The packaging workflow produces temporary CI artifacts, not a GitHub Release.
+
+Keep `Pearl-Ada.exe`, `fp8-engine.exe`, and `fp8-payload.dll` from one build together. In PowerShell, inspect their identities without connecting to the testnet:
+
+```powershell
+.\Pearl-Ada.exe --version
+.\fp8-engine.exe --payload-info
 ```
 
-修改算法后运行 `python scripts/check.py --portable`。仅在核对原基线时加 `--baseline`。这两项检查不联网挖矿。归档核对会访问 GitHub。
+Report compatibility issues with the commit SHA, GPU model, driver version, and a sanitized error excerpt. Never share credentials, pool configuration, or raw personal logs.
 
-## 构建和运行
+## License and attribution
 
-在 Actions 选择对应分支，按需运行 [主程序](.github/workflows/build-host.yml)、[载荷与汇编审计](.github/workflows/build-payload.yml) 或 [同一提交的整套基线打包](.github/workflows/release.yml)。打包只生成临时产物，不自动发布。Windows x64 需要支持 AVX2 的 CPU 和兼容 CUDA 12.8 的驱动。
-
-将 `Pearl-Ada.exe`、`fp8-engine.exe`、`fp8-payload.dll` 放在同一目录。先运行 `./fp8-engine.exe --payload-info` 和 `./Pearl-Ada.exe --version`。基线应报告 ABI 1、algorithm 83。实机测试需自行配置测试网账户并确认运行授权。不要提交原始日志、账户、密钥、完整任务和证明数据。
+See [LICENSE](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md), and the [original upstream README](README.blackwell.md).

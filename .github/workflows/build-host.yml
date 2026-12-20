@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   workflow_call:
   push:
-    branches: [dev, astra1, astra2, astra3, astra4, astra5]
+    branches: [develop]
     paths: ['ci/requests/host.txt', 'ci/requests/pair.txt']
 permissions:
   contents: read
