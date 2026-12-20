@@ -6,7 +6,7 @@ This repository maintains a Windows port of the Pearl testnet miner for NVIDIA A
 
 ## 319 reference source
 
-`main` tracks the **319 reference configuration: FlatA + E32Lut host with the QWake GPU payload**. The two components came from separate CI builds. The [provenance record](research/319-PROVENANCE.md) identifies both source commits and explains what has and has not been verified. The older [709 reconstruction](research/BASELINE.md) is a historical reference, not the active performance baseline.
+`main` tracks the **319 reference configuration: FlatA + E32Lut host with the QWake GPU payload**. The two components came from separate CI builds. The [provenance record](research/319-PROVENANCE.md) identifies both source commits and explains what has and has not been verified.
 
 | Component | Reference environment |
 | --- | --- |
