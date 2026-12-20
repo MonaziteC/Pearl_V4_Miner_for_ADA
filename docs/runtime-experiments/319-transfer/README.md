@@ -1,6 +1,6 @@
 # Ada 319：两项传输调度实验
 
-基线 `5c9f34bb8b03a7972053eeb83f6ea90b1d13d441`。这是实验归档，不改变默认路径；当前未验证 Windows DLL、真实 CUDA 执行或端到端吞吐。
+[Windows CI](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions/runs/50512222043) 已完成构建和静态检查，未验证真机吞吐量。
 
 - [提前上传](early-e-upload.patch)：热路径只把已就绪的 50 KiB 上传提前，仍用原 CUDA 流和后续检查。
 - [冷 B 直写](cold-direct.patch)：输出直接写入新驻留缓冲，去掉 B 刷新时的一次 40 MiB 显存内复制，暂存申请从 40 MiB 降到 6.25 MiB。旧缓冲的所有权与发布点不变，不计为稳态算力提升。
