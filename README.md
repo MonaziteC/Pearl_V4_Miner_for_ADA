@@ -1,10 +1,10 @@
-# Pearl Miner for Ada FP8
+# Pearl_V4_Miner_for_ADA
 
 A Windows miner for the Pearl testnet, based on [Blackwell Pearl Miner](https://github.com/pushsoftnow/blackwell_pearl_miner). This port runs FP8 on NVIDIA Ada GPUs (SM89) and ships the Windows host, engine, and GPU payload as separate files. The reference GPU is the **GeForce RTX 4070 SUPER**.
 
 ## Quickstart: Windows
 
-Open [Assemble Windows reference package](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions/workflows/release.yml) and download the artifact from a successful run while it’s available. These downloads expire; there is no published GitHub Release.
+Open [Assemble Windows reference package](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/actions/workflows/release.yml) and download the artifact from a successful run while it’s available. These downloads expire; there is no published GitHub Release.
 
 Extract the package and keep `Pearl-Ada.exe`, `fp8-engine.exe`, and `fp8-payload.dll` together. A source ZIP or a DLL-only artifact is not a runnable package.
 
@@ -36,7 +36,7 @@ The RTX 4070 SUPER is the reference card. Other Ada models have not been validat
 
 ## Build
 
-Run [Assemble Windows reference package](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions/workflows/release.yml) in GitHub Actions for a matched package from one source revision. For component builds, use [Ada Windows host](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions/workflows/build-host.yml) or [Ada SM89 payload](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/actions/workflows/build-payload.yml).
+Run [Assemble Windows reference package](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/actions/workflows/release.yml) in GitHub Actions for a matched package from one source revision. For component builds, use [Ada Windows host](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/actions/workflows/build-host.yml) or [Ada SM89 payload](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/actions/workflows/build-payload.yml).
 
 ### Portable checks
 
@@ -50,7 +50,7 @@ These are source checks, not a GPU benchmark or a testnet validation.
 
 ## Project links
 
-[319 build records](research/BASELINE.md) · [Development](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/develop) · [Research](https://github.com/MonaziteC/pearl_miner_for_ada_fp8/tree/research)
+[319 build records](research/BASELINE.md) · [Development](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/tree/develop) · [Research](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/tree/research)
 
 ## License
 
