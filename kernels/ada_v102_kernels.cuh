@@ -177,6 +177,7 @@ __device__ __forceinline__ void a2_tri_319(
     const ExpPlanes& ap, const ExpPlanes& bp0, const ExpPlanes& bp1,
     uint32_t x0, uint32_t x1, uint32_t& p0, uint32_t& p1,
     int32_t lo0, int32_t hi0, int32_t lo1, int32_t hi1, uint32_t (&xc)[6]) {
+    if constexpr (FAST_END && !XRAY) __syncwarp();
     uint32_t ck0 = 0; (void)ck0;
     if constexpr (XRAY) ck0 = xclock();
     uint32_t pair;
@@ -258,6 +259,7 @@ __device__ __forceinline__ void a2_tri_319(
     if constexpr (FAST_END) {
         p0 = fast_tri_end(lo0, hi0, pre0, d01 & 31u);
         p1 = fast_tri_end(lo1, hi1, pre1, d01 >> 8);
+        if constexpr (!XRAY) __syncwarp();
     } else {
         p0 = tri_end_ctrl(lo0, hi0, pre0, clip0);
         p1 = tri_end_ctrl(lo1, hi1, pre1, clip1);
