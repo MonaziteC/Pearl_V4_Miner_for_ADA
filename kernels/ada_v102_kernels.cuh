@@ -428,11 +428,15 @@ __global__ __launch_bounds__(256, 3) void v102_scan_319(
         if constexpr (AHEAD) {
             struct AnchorTops { uint32_t pair0, pair1; };
             aq[3] = v70_a_matrix<0>(tag_a);
-            aq[4] = v70_a_matrix<32>(tag_a);
+            if constexpr (!FAST_END) aq[4] = v70_a_matrix<32>(tag_a);
             auto pack_anchor_tops = [&](int jj) {
                 float a[4] = {};
                 hmma_bf16(aq[3], bsingle(tag_b + 128u * unsigned(jj)), a);
-                hmma_bf16(aq[4], bsingle(tag_b + 128u * unsigned(jj) + 32u), a);
+                if constexpr (FAST_END) {
+                    hmma_bf16(v70_a_matrix<32>(tag_a), bsingle(tag_b + 128u * unsigned(jj) + 32u), a);
+                } else {
+                    hmma_bf16(aq[4], bsingle(tag_b + 128u * unsigned(jj) + 32u), a);
+                }
                 AnchorTops out;
                 asm volatile("prmt.b32 %0,%1,%2,0x7f3b;"
                     : "=r"(out.pair0) : "r"(__float_as_uint(a[0])), "r"(__float_as_uint(a[1])));
@@ -474,8 +478,12 @@ __global__ __launch_bounds__(256, 3) void v102_scan_319(
                 int vv[4] = {}, uu[4] = {}, mm[4] = {};
                 if (j == 0) aq[3] = v70_a_matrix<0>(tag_a);
                 hmma_bf16(aq[3], bsingle(tag_b + 128u * unsigned(j)), anchors);
-                if (j == 0) aq[4] = v70_a_matrix<32>(tag_a);
-                hmma_bf16(aq[4], bsingle(tag_b + 128u * unsigned(j) + 32u), anchors);
+                if constexpr (FAST_END) {
+                    hmma_bf16(v70_a_matrix<32>(tag_a), bsingle(tag_b + 128u * unsigned(j) + 32u), anchors);
+                } else {
+                    if (j == 0) aq[4] = v70_a_matrix<32>(tag_a);
+                    hmma_bf16(aq[4], bsingle(tag_b + 128u * unsigned(j) + 32u), anchors);
+                }
 
                 if (j == 0) aq[0] = v70_a_matrix<0>(av);
                 adj_mma8(aq[0], bsingle(bv + 128u * unsigned(j)), vv);
