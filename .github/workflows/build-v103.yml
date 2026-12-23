@@ -1,0 +1,213 @@
+name: Ada SM89 V103 Build & Static Audit
+on:
+  workflow_dispatch:
+  push:
+    branches: ['v103-*']
+permissions:
+  contents: read
+concurrency:
+  group: ada-v103-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  VERIFIER_PIN: 'c205b5e5737f4ba5a82b37464a9b46d1860519a9'
+  LOCK_SHA: '7d403b712a32218aec37327118a5cb851aa8d3a73da28d89c846d92a03d6ff41'
+  CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  v103-payload:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Generate canonical device helpers
+        run: python experiments/fp8/gen_scan_common32.py
+      - uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
+        with:
+          cuda: '12.8.1'
+          method: 'network'
+          sub-packages: '["nvcc","cudart","cuobjdump","nvdisasm","nvprune"]'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Compile SM89 V103 payload objects (preserving exact 319 control)
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          New-Item -ItemType Directory -Force build/v103,build/sm89,build/audit,build/dist | Out-Null
+          nvcc --version | Set-Content -Encoding utf8 build/audit/cuda-version.txt
+
+          & nvcc -O3 -std=c++20 -cudart static -gencode arch=compute_120,code=sm_120 -c kernels/f780.cu -o build/v103/f780.obj
+          if ($LASTEXITCODE -ne 0) { throw 'f780 compile failed' }
+          & nvprune -arch sm_89 -o build/sm89/f780.obj build/v103/f780.obj
+          if ($LASTEXITCODE -ne 0) { throw 'f780 prune failed' }
+
+          & nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_native38.cu -o build/v103/native38.obj
+          if ($LASTEXITCODE -ne 0) { throw 'native38 compile failed' }
+
+          $fbArgs = @('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1','-DADA_A3_RTZ_LOWACC=1','-DADA_A3_REPLAY_ALU=1')
+          & nvcc @fbArgs -c kernels/scan_fallback38.cu -o build/v103/fallback38.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/rtz-fallback-ptxas.txt
+          if ($LASTEXITCODE -ne 0) { throw 'fallback38 compile failed' }
+
+          & nvcc @fbArgs -DADA_V103_BUILD=1 -c kernels/scan_v103.cu -o build/v103/scan_v103.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/v103-ptxas.txt
+          if ($LASTEXITCODE -ne 0) { throw 'scan_v103 compile failed' }
+
+          $drvArgs = @('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1','-DADA_V103_BUILD=1')
+          & nvcc @drvArgs -c kernels/scan_driver38.cu -o build/v103/driver38.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/v103-driver-ptxas.txt
+          if ($LASTEXITCODE -ne 0) { throw 'driver38 compile failed' }
+
+          & nvcc @fbArgs -gencode arch=compute_120,code=sm_120 -DADA_V91_SCAN_WAIT=1 -DADA_V103_BUILD=1 -c kernels/scan_dispatch38.cu -o build/v103/dispatch38.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/v103-dispatch-ptxas.txt
+          if ($LASTEXITCODE -ne 0) { throw 'dispatch38 compile failed' }
+          & nvprune -arch sm_89 -o build/sm89/dispatch38.obj build/v103/dispatch38.obj
+          if ($LASTEXITCODE -ne 0) { throw 'dispatch38 prune failed' }
+
+          & nvcc -shared -cudart static -gencode arch=compute_89,code=sm_89 build/v103/driver38.obj build/sm89/dispatch38.obj build/v103/fallback38.obj build/v103/native38.obj build/v103/scan_v103.obj build/sm89/f780.obj -o build/dist/fp8-payload.dll
+          if ($LASTEXITCODE -ne 0) { throw 'DLL link failed' }
+          foreach ($x in @('build/dist/fp8-payload.lib','build/dist/fp8-payload.exp')) {
+            if (Test-Path -LiteralPath $x -PathType Leaf) { Remove-Item -LiteralPath $x }
+          }
+
+      - name: Build matching fp8-engine.exe loader and verify --payload-info
+        run: |
+          cl /nologo /O2 /MT /EHsc /std:c++17 kernels/payload_host.cpp /Fe:build/dist/fp8-engine.exe
+          if ($LASTEXITCODE -ne 0) { throw 'fp8-engine.exe compile failed' }
+          $info = & ./build/dist/fp8-engine.exe --payload-info
+          Write-Output $info
+          if ($LASTEXITCODE -ne 0 -or $info -notmatch 'PAYLOAD_INFO abi=1 algorithm=103') { throw "Unexpected payload info: $info" }
+
+      - name: Static ABI, Resource & SASS Audit
+        run: |
+          python scripts/audit_v103_dll.py `
+            --dll build/dist/fp8-payload.dll `
+            --v103-ptxas build/audit/v103-ptxas.txt `
+            --fallback-ptxas build/audit/rtz-fallback-ptxas.txt `
+            --out-json build/audit/v103-audit.json `
+            --out-sass build/audit/v103-sass.txt
+          if ($LASTEXITCODE -ne 0) { throw 'V103 static audit failed' }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v103-payload-and-audit-${{ github.sha }}
+          path: |
+            build/dist/fp8-payload.dll
+            build/dist/fp8-engine.exe
+            build/audit/v103-ptxas.txt
+            build/audit/rtz-fallback-ptxas.txt
+            build/audit/v103-audit.json
+            build/audit/v103-sass.txt
+            build/audit/cuda-version.txt
+          retention-days: 7
+
+  v103-host:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          path: repo
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: pearl-research-labs/pearl
+          ref: 'c205b5e5737f4ba5a82b37464a9b46d1860519a9'
+          path: official-v4
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.1'
+      - name: Isolate Cargo home & fetch locked deps
+        run: |
+          $homeDir = Join-Path $env:RUNNER_TEMP 'v103-cargo'
+          "CARGO_HOME=$homeDir" >> $env:GITHUB_ENV
+          $env:CARGO_HOME = $homeDir
+          $official = git -C official-v4 rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $official -ne $env:VERIFIER_PIN) { throw 'Wrong official Pearl pin' }
+          $lock = Get-Item official-v4/zk-pow/Cargo.lock
+          if ((Get-FileHash $lock.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:LOCK_SHA) { throw 'Wrong original Cargo.lock bytes' }
+          Push-Location official-v4/zk-pow
+          try {
+            cargo fetch --locked --target x86_64-pc-windows-msvc
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
+      - name: Prepare adapter & build V103-compatible Pearl-Ada.exe
+        run: |
+          python repo/experiments/v4bridge/prepare_ada_online.py official-v4
+          if ($LASTEXITCODE -ne 0) { throw 'Adapter setup failed' }
+          $drift = @(git -C official-v4 diff --name-only)
+          if ($LASTEXITCODE -ne 0 -or ($drift -join ',') -ne 'zk-pow/src/v4/api/quantization.rs,zk-pow/src/v4/api/utils.rs,zk-pow/src/v4/api/verify.rs') {
+            throw "Unexpected changes to official verifier: $($drift -join ',')"
+          }
+          Push-Location official-v4/zk-pow
+          try {
+            cargo build --locked --offline --release --example pearl_ada_online
+            if ($LASTEXITCODE -ne 0) { throw 'Pearl-Ada.exe build failed' }
+          } finally { Pop-Location }
+          New-Item -ItemType Directory -Force release-host | Out-Null
+          Copy-Item official-v4/zk-pow/target/release/examples/pearl_ada_online.exe release-host/Pearl-Ada.exe
+          $ver = & ./release-host/Pearl-Ada.exe --version
+          Write-Output $ver
+          if ($LASTEXITCODE -ne 0 -or $ver -notmatch 'host=V103') { throw "Unexpected host version: $ver" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v103-host-exe-${{ github.sha }}
+          path: release-host/Pearl-Ada.exe
+          retention-days: 7
+
+  v103-package:
+    needs: [v103-payload, v103-host]
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: v103-payload-and-audit-${{ github.sha }}
+          path: pkg
+      - uses: actions/download-artifact@v4
+        with:
+          name: v103-host-exe-${{ github.sha }}
+          path: pkg
+      - name: Verify runnable bundle & write SHA256SUMS
+        run: |
+          New-Item -ItemType Directory -Force bundle/V103-audit | Out-Null
+          Copy-Item pkg/Pearl-Ada.exe bundle/
+          Copy-Item pkg/dist/fp8-engine.exe bundle/
+          Copy-Item pkg/dist/fp8-payload.dll bundle/
+          Copy-Item pkg/audit/v103-ptxas.txt,pkg/audit/rtz-fallback-ptxas.txt,pkg/audit/v103-audit.json,pkg/audit/cuda-version.txt bundle/V103-audit/
+
+          $info = & ./bundle/fp8-engine.exe --payload-info
+          $ver = & ./bundle/Pearl-Ada.exe --version
+          Write-Output "ENGINE: $info"
+          Write-Output "HOST:   $ver"
+          if ($LASTEXITCODE -ne 0 -or $info -notmatch 'algorithm=103' -or $ver -notmatch 'host=V103') {
+            throw 'Bundle verification failed'
+          }
+
+          "commit=$env:GITHUB_SHA" | Set-Content -Encoding ascii bundle/COMMIT.txt
+          @(
+            'Pearl-Ada.exe',
+            'fp8-engine.exe',
+            'fp8-payload.dll'
+          ) | ForEach-Object {
+            $h = (Get-FileHash "bundle/$_" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $_"
+          } | Set-Content -Encoding ascii bundle/SHA256SUMS.txt
+          Get-Content bundle/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pearl-Ada-V103-Windows-${{ github.sha }}
+          path: bundle/
+          if-no-files-found: error
+          retention-days: 14
