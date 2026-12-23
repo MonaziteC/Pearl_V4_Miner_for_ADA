@@ -114,6 +114,9 @@ V100_HD int e4m3_eff_exp(uint8_t x) {
 
 V100_HD int scalar_pmax_32(const uint8_t* ar, const uint8_t* br) {
     int pmax = -139;
+#ifdef __CUDA_ARCH__
+#pragma unroll 1
+#endif
     for (int i = 0; i < 32; ++i) {
 #ifdef __CUDA_ARCH__
         const uint8_t xa = __ldg(ar + i);
@@ -868,8 +871,6 @@ __global__ __launch_bounds__(256, 3) void v100_scan_p2(
             }
 
             const uint4* s1b_ptr = s1_b + (size_t(tc) * 128u + size_t(s)) * 64u + c0_loc + unsigned(j) * 8u;
-            const uint4 bp0 = __ldg(s1b_ptr);
-            const uint4 bp1 = __ldg(s1b_ptr + 1u);
             const unsigned b_idx = 64u + c0_loc + unsigned(j) * 8u;
             const uint32_t smem_vb = st_base + b_idx * 32u;
 
@@ -893,32 +894,38 @@ __global__ __launch_bounds__(256, 3) void v100_scan_p2(
                 uint32_t e1 = (p1 & 0x7fffffffu) >> 23;
                 if (__builtin_expect(__any_sync(0xffffffffu, need_flags != 0u), 0)) {
                     const uint4 ea = smem[cur].etop[r0_loc + (q ? 8u : 0u)];
-                    auto resolve_z = [&](uint32_t p_u32, unsigned col_off) -> uint32_t {
-                        const uint4 eb = smem[cur].etop[b_idx + col_off];
-                        const uint32_t ap = p_u32 & 0x7fffffffu;
-                        const int carry_exp = ap ? (int(ap >> 23) - 121) : -139;
-                        const int ea_max = ea.x ? 15 : (ea.y ? 14 : (ea.z ? 13 : (ea.w ? 12 : 11)));
-                        const int eb_max = eb.x ? 15 : (eb.y ? 14 : (eb.z ? 13 : (eb.w ? 12 : 11)));
-                        int anchor = carry_exp;
-                        if (carry_exp < ea_max + eb_max - 14) {
-                            int pmax = -139;
-                            if (ea.x & eb.x) pmax = 16;
-                            else if ((ea.x & eb.y) | (ea.y & eb.x)) pmax = 15;
-                            else if ((ea.x & eb.z) | (ea.y & eb.y) | (ea.z & eb.x)) pmax = 14;
-                            else if ((ea.x & eb.w) | (ea.y & eb.z) | (ea.z & eb.y) | (ea.w & eb.x)) pmax = 13;
-                            else if ((ea.y & eb.w) | (ea.z & eb.z) | (ea.w & eb.y)) pmax = 12;
-                            else if ((ea.z & eb.w) | (ea.w & eb.z)) pmax = 11;
-                            else if (ea.w & eb.w) pmax = 10;
-                            if (pmax > anchor) anchor = pmax;
-                            const int max_missed = (ea_max > eb_max ? ea_max : eb_max) - 3;
-                            if (__builtin_expect(anchor < max_missed, 0)) {
-                                return fallback_e_for_cell(raw_a, raw_b, tr, tc, unsigned(s), q ? 8u : 0u, unsigned(j), col_off, p_u32, fb_count);
+                    const int ea_max = ea.x ? 15 : (ea.y ? 14 : (ea.z ? 13 : (ea.w ? 12 : 11)));
+#pragma unroll 1
+                    for (unsigned col_off = 0u; col_off < 2u; ++col_off) {
+                        if (need_flags & (1u << col_off)) {
+                            const uint32_t p_u32 = col_off ? p1 : p0;
+                            const uint4 eb = smem[cur].etop[b_idx + col_off];
+                            const uint32_t ap = p_u32 & 0x7fffffffu;
+                            const int carry_exp = ap ? (int(ap >> 23) - 121) : -139;
+                            const int eb_max = eb.x ? 15 : (eb.y ? 14 : (eb.z ? 13 : (eb.w ? 12 : 11)));
+                            int anchor = carry_exp;
+                            uint32_t res = 0u;
+                            bool did_fb = false;
+                            if (carry_exp < ea_max + eb_max - 14) {
+                                int pmax = -139;
+                                if (ea.x & eb.x) pmax = 16;
+                                else if ((ea.x & eb.y) | (ea.y & eb.x)) pmax = 15;
+                                else if ((ea.x & eb.z) | (ea.y & eb.y) | (ea.z & eb.x)) pmax = 14;
+                                else if ((ea.x & eb.w) | (ea.y & eb.z) | (ea.z & eb.y) | (ea.w & eb.x)) pmax = 13;
+                                else if ((ea.y & eb.w) | (ea.z & eb.z) | (ea.w & eb.y)) pmax = 12;
+                                else if ((ea.z & eb.w) | (ea.w & eb.z)) pmax = 11;
+                                else if (ea.w & eb.w) pmax = 10;
+                                if (pmax > anchor) anchor = pmax;
+                                const int max_missed = (ea_max > eb_max ? ea_max : eb_max) - 3;
+                                if (__builtin_expect(anchor < max_missed, 0)) {
+                                    res = fallback_e_for_cell(raw_a, raw_b, tr, tc, unsigned(s), q ? 8u : 0u, unsigned(j), col_off, p_u32, fb_count);
+                                    did_fb = true;
+                                }
                             }
+                            if (!did_fb) res = uint32_t(128 + (anchor > 7 ? anchor - 7 : 0));
+                            if (col_off) e1 = res; else e0 = res;
                         }
-                        return uint32_t(128 + (anchor > 7 ? anchor - 7 : 0));
-                    };
-                    if (need_flags & 1u) e0 = resolve_z(p0, 0u);
-                    if (need_flags & 2u) e1 = resolve_z(p1, 1u);
+                    }
                 }
 
                 uint32_t clip0, clip1;
@@ -928,6 +935,8 @@ __global__ __launch_bounds__(256, 3) void v100_scan_p2(
                 asm volatile("bmsk.wrap.b32 %0,0,%1;" : "=r"(clip1) : "r"(e1));
                 asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre1) : "f"(__uint_as_float(p1 - ((e1 + 104u) << 23))));
 
+                const uint4 bp0 = __ldg(s1b_ptr);
+                const uint4 bp1 = __ldg(s1b_ptr + 1u);
                 const uint4 s1a = __ldg(s1_a + (size_t(tr) * 128u + size_t(s)) * 64u + r0_loc + (q ? 8u : 0u));
                 uint32_t m0, m1;
                 classify_s1_pair<BRANCHLESS_S1>(s1a, bp0, bp1, pair, m0, m1);
