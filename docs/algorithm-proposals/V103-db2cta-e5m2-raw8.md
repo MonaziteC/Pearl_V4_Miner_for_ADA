@@ -74,4 +74,9 @@
   - **`RETAIN` `V103_AHEAD3CTA` as new best candidate baseline (`+3.70%` full / `+3.74%` scan vs `CTRL_319`, `7.1402 full TMAC/s`, `0` fallback, `0` spill, `3 CTAs/SM`)**.
   - **`PARK` `V103_DB2CTA`** (proved `3 CTAs/SM` beats `2 CTAs/SM` even with full double buffering & 128 regs, though `DB2CTA` still beat `CTRL_319` by `+0.59%`).
   - **`PARK` `V103_E5M2_RAW8` / `V103_E5M2_DB2CTA` as-is**, while **preserving the zero-bloat `11,264 B/side` `E5M2+RAW8` win (`S0=+9.5`, `S1=-327.8 cyc`)** to isolate and eliminate the `+638.3 cyc` `S3_a2_tri` regression in V104.
+- **Live miner comparison (user-reported, RTX 4070 SUPER)**:
+  - Unthrottled (`245 W` power limit): `V103_AHEAD3CTA` **`7.04 TMAC/s`** vs baseline `CTRL_319` **`6.92 TMAC/s`** (**`+1.73%`** live end-to-end).
+  - Power-capped (`175 W` power limit): `V103_AHEAD3CTA` **`6.5 TMAC/s`** vs baseline `CTRL_319` **`6.5 TMAC/s`** (`~0%` delta).
+  - **Physics diagnosis**: `V103_AHEAD3CTA` hides latency (higher IPC → `+1.73%` at 245 W) while executing identical work per K32 (`8 HMMA`, `12 IMMA`, `25 LDSM`, `6 LDGSTS`, `11,264 B/side`), so dynamic energy/K32 is unchanged and `175 W` boost throttling equalizes throughput. Beating `CTRL_319` under a `175 W` power wall requires cutting actual **Joules/K32** (fewer Tensor Core ops, fewer `LDSM`/`LDS`, or fewer DRAM/L2 bytes).
+
 
