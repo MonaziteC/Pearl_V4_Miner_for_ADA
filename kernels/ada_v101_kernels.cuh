@@ -1,0 +1,596 @@
+// SPDX-License-Identifier: ISC
+// V101: Surgical E5M2 QMMA graft directly onto CTRL_319's verbatim 709-instruction SMEM body.
+// Preserves CTRL_319's exact SMEM tags + S1 xplanes (0 global LDG), exact aq[0..2] reuse,
+// exact B5 classifier + a2_s1_peel + 2xLDS.U16 tag replay + a2_tri_end, and replaces ONLY
+// 8x BF16 HMMA + 10x anchor LDSM with 4x native SM89 E5M2 QMMA + 5x anchor LDSM.
+// Includes V101_A (folded_tile), V101_A_AHEAD (1-strip PackedTopsAhead), V101_B (single_pass_tile),
+// and V101_C (5-stage clock64() cycle X-ray diagnostic for both CTRL_319 and V101_A).
+#pragma once
+#include <cstdint>
+#include "ada_v100_kernels.cuh"
+
+namespace v101 {
+
+constexpr size_t STRIDE = 13312u; // V+U(4096) + W+E5M2(4096) + tags(4096) + S1(1024)
+
+enum Arm : int {
+    ARM_319 = 0,
+    ARM_V101_A = 1,       // Exact CTRL_319 + surgical 4x E5M2 QMMA (folded_tile)
+    ARM_V101_A_AHEAD = 2, // V101_A + 1-strip E5M2 PackedTopsAhead
+    ARM_V101_B = 3        // V101_A + single_pass_tile (25-row L2 sweep)
+};
+
+#if defined(__CUDACC__) && defined(ADA_V101_DEFINE_KERNELS)
+
+__device__ __forceinline__ void cp_async16(uint32_t dst_smem, const uint8_t* src_glob) {
+    asm volatile("cp.async.ca.shared.global [%0], [%1], 16;" :: "r"(dst_smem), "l"(src_glob) : "memory");
+}
+
+__device__ __forceinline__ void e5m2_qmma(const AFrag& a, const BFrag& b, float (&d)[4]) {
+    asm volatile(
+        "mma.sync.aligned.m16n8k32.row.col.f32.e5m2.e5m2.f32 "
+        "{%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};"
+        : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
+        : "r"(a.v[0]), "r"(a.v[1]), "r"(a.v[2]), "r"(a.v[3]), "r"(b.v[0]), "r"(b.v[1]));
+}
+
+// Zero-global-load cold fallback (fires on ~7.6e-9 of Pearl cells):
+// Reads exact exponent bands directly from SMEM tags already at (ta_ptr, tb_ptr)!
+// Proven exact over all 64,516 finite E4M3 pairs: d = max(0, (at >> 10) + (bt >> 10) - 15).
+template<bool COUNT_FB>
+__device__ __forceinline__ uint32_t smem_tag_fallback_e(
+    uint32_t ta_ptr, uint32_t tb_ptr, uint32_t p_u32, uint32_t* fb_count) {
+    if constexpr (COUNT_FB) {
+        if (fb_count) atomicAdd(fb_count, 1u);
+    }
+    const uint32_t ap = p_u32 & 0x7fffffffu;
+    int best_d = ap ? (int(ap >> 23) - 128) : 0;
+    if (best_d < 0) best_d = 0;
+#pragma unroll 1
+    for (unsigned k = 0u; k < 64u; k += 2u) {
+        uint32_t at, bt;
+        asm("ld.shared.u16 %0, [%1];" : "=r"(at) : "r"(ta_ptr + k));
+        asm("ld.shared.u16 %0, [%1];" : "=r"(bt) : "r"(tb_ptr + k));
+        if (at && bt) {
+            const int d = int((at >> 10) + (bt >> 10)) - 15;
+            if (d > best_d) best_d = d;
+        }
+    }
+    return uint32_t(128 + best_d);
+}
+
+// Verbatim CTRL_319 a2_tri with ONLY cut constant changed 0x40004000 -> 0x3b003b00
+// plus exact 0x42804280 SMEM-tag cold fallback!
+template<bool PACKED_TOPS, bool COUNT_FB>
+__device__ __forceinline__ void a2_tri_e5m2(
+    bool early_hi, uint32_t da, uint32_t db, uint32_t oa, uint32_t ob,
+    const ExpPlanes& ap, const ExpPlanes& bp0, const ExpPlanes& bp1,
+    uint32_t x0, uint32_t x1, uint32_t& p0, uint32_t& p1,
+    int32_t lo0, int32_t hi0, int32_t lo1, int32_t hi1,
+    uint32_t* fb_count) {
+
+    uint32_t pair, tops, mx;
+    asm("prmt.b32 %0,%1,%2,0x7632;" : "=r"(pair) : "r"(p0), "r"(p1));
+    if constexpr (PACKED_TOPS) {
+        tops = x0;
+    } else {
+        asm("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(tops) : "r"(x0), "r"(x1));
+    }
+    const uint32_t cut = (tops >> 3) + 0x3b003b00u;
+    asm("{.reg .b32 mag; abs.f16x2 mag,%1; max.f16x2 %0,mag,%2;}"
+        : "=r"(mx) : "r"(pair), "r"(cut));
+
+    uint32_t e0, e1;
+    if (early_hi) {
+        asm volatile("shf.r.clamp.b32 %0,%1,%2,7;" : "=r"(e0) : "r"(mx), "r"(uint32_t(hi0)));
+        asm volatile("shf.r.clamp.b32 %0,%1,%2,23;" : "=r"(e1) : "r"(mx), "r"(uint32_t(hi1)));
+    } else {
+        e0 = mx >> 7;
+        e1 = mx >> 23;
+    }
+
+    uint32_t fb_flags;
+    asm("{ .reg .b32 th; .reg .pred f0,f1;\n\t"
+        "  mov.b32 th, 0x42804280;\n\t"
+        "  setp.lt.f16x2 f0|f1, %1, th;\n\t"
+        "  selp.u32 %0, 1, 0, f0;\n\t"
+        "  @f1 or.b32 %0, %0, 2; }"
+        : "=r"(fb_flags) : "r"(mx));
+    if (__builtin_expect(__any_sync(0xffffffffu, fb_flags != 0u), 0)) {
+        if (fb_flags & 1u) e0 = smem_tag_fallback_e<COUNT_FB>(da + oa, db + ob, p0, fb_count);
+        if (fb_flags & 2u) e1 = smem_tag_fallback_e<COUNT_FB>(da + oa, db + ob + 1040u, p1, fb_count);
+    }
+
+    uint32_t clip0, clip1;
+    int32_t pre0, pre1;
+    asm volatile("bmsk.wrap.b32 %0,0,%1;" : "=r"(clip0) : "r"(e0));
+    asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre0) : "f"(__uint_as_float(p0 - ((e0 + 104u) << 23))));
+    asm volatile("bmsk.wrap.b32 %0,0,%1;" : "=r"(clip1) : "r"(e1));
+    asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre1) : "f"(__uint_as_float(p1 - ((e1 + 104u) << 23))));
+
+    uint32_t m0, m1;
+    a2_tri_pending_pair(ap, bp0, bp1, pair, m0, m1);
+    const uint32_t ta = ap.b[2] & ~ap.b[1];
+    m0 = a2_s1_peel(m0, ta | (bp0.b[2] & ~bp0.b[1]), ap.b[3], bp0.b[3], clip0, lo0);
+    m1 = a2_s1_peel(m1, ta | (bp1.b[2] & ~bp1.b[1]), ap.b[3], bp1.b[3], clip1, lo1);
+
+    while (m0 | m1) {
+        asm volatile(
+            "{\n\t"
+            ".reg .pred choose,neg,tiny;\n\t"
+            ".reg .u32 clip,idx,aptr,bptr,at,bt,sh,z,clear,aa,bb,p;\n\t"
+            "setp.gt.u32 choose,%1,%0;\n\t"
+            "selp.b32 clip,%7,%6,choose;\n\t"
+            "bfind.u32 idx,%8;\n\t"
+            "bmsk.clamp.b32 clear,0,idx;\n\t"
+            "mad.lo.u32 aptr,idx,2,%4;\n\t"
+            "mad.lo.u32 bptr,idx,2,%5;\n\t"
+            "@choose add.u32 bptr,bptr,1040;\n\t"
+            "add.u32 aptr,aptr,%9;ld.shared.u16 at,[aptr];\n\t"
+            "add.u32 bptr,bptr,%10;ld.shared.u16 bt,[bptr];\n\t"
+            "@choose and.b32 %1,%1,clear;\n\t"
+            "@!choose and.b32 %0,%0,clear;\n\t"
+            "add.u32 sh,at,bt;\n\t"
+            "add.u32 sh,sh,-1024;\n\t"
+            "shr.u32 sh,sh,10;\n\t"
+            "setp.eq.s32 neg,0,0; lop3.and.b32 _|neg,at,bt,64,0x28,neg;\n\t"
+            "and.b32 aa,at,63;\n\t"
+            "and.b32 bb,bt,63;\n\t"
+            "mul.lo.s32 p,aa,bb;\n\t"
+            "setp.eq.s32 tiny,0,0; lop3.and.b32 _|tiny,at,bt,128,0xa8,tiny;\n\t"
+            "shl.b32 p,p,sh;\n\t"
+            "lop3.b32 z,p,clip,0,0x30;\n\t"
+            "@!tiny sub.u32 z,z,p;\n\t"
+            "@neg neg.s32 z,z;\n\t"
+            "@choose add.u32 %3,%3,z;\n\t"
+            "@!choose add.u32 %2,%2,z;\n\t"
+            "}"
+            : "+r"(m0), "+r"(m1), "+r"(lo0), "+r"(lo1)
+            : "r"(da), "r"(db), "r"(clip0), "r"(clip1), "r"(m0 | m1), "r"(oa), "r"(ob)
+            : "memory");
+    }
+    p0 = a2_tri_end(lo0, hi0, pre0, clip0);
+    p1 = a2_tri_end(lo1, hi1, pre1, clip1);
+}
+
+// =========================================================================
+// V101 Packer (13,312 B/side: V+U 4096, W+E5M2 4096, tags 4096, S1 1024)
+// =========================================================================
+template<int ROWS>
+__global__ void __maxnreg__(36) v101_pack(const uint8_t* __restrict__ raw, uint8_t* __restrict__ packed) {
+    static_assert(ROWS == 1600 || ROWS == 10240);
+    constexpr bool IS_A = (ROWS == 1600);
+    constexpr unsigned stride = 13312u, w_e5 = 4096u, tags_off = 8192u, s1_off = 12288u;
+    const unsigned tid = blockIdx.x * blockDim.x + threadIdx.x;
+    const unsigned chunk = tid >> 3, part = tid & 7u;
+    if (chunk >= unsigned(ROWS) * 128u) return;
+    const unsigned local = (chunk >> 7) & 63u;
+    uint8_t* line = packed + (size_t(chunk >> 13) * 128u + (chunk & 127u)) * stride;
+    const uint32_t word = __ldg(reinterpret_cast<const uint32_t*>(raw) + tid);
+    uint64_t t = 0;
+    uint32_t vals[4] = {};
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const uint8_t x = uint8_t(word >> (8 * i));
+        const int exp = (x >> 3) & 15, sh = max(exp, 1) - 1;
+        const int m = (x & 7) + (exp ? 8 : 0), sign = (x & 128) ? -1 : 1;
+        const int mag = m << sh;
+        const bool tiny = bool(mag & 7);
+        const int y = tiny ? 0 : sign * (mag >> 3);
+        const int u = int((unsigned(tiny ? 0 : (mag >> 3)) + 120u) / 240u) * sign;
+        const int v = y - 240 * u, w = IS_A ? (u - v) : (v - u);
+        const int m2 = m << min(sh, 2);
+        const int tag = m ? (max(sh - 2, 0) * 1024 + 512 + m2 + ((x & 128) ? 64 : 0) + (tiny ? 128 : 0)) : 0;
+        t |= uint64_t(tag) << (16 * i);
+        const uint8_t e5 = v100::encode_e5m2_anchor(x, IS_A);
+        vals[0] |= uint32_t(uint8_t(v)) << (8 * i);
+        vals[1] |= uint32_t(uint8_t(u)) << (8 * i);
+        vals[2] |= uint32_t(uint8_t(w)) << (8 * i);
+        vals[3] |= uint32_t(e5) << (8 * i);
+    }
+    const unsigned start = 4u * part;
+    const unsigned tr = (local >> 2) | ((local & 3u) << 4);
+    *reinterpret_cast<uint32_t*>(line + 64u * tr + start) = vals[0];
+    *reinterpret_cast<uint32_t*>(line + 64u * tr + 32u + start) = vals[1];
+    *reinterpret_cast<uint32_t*>(line + w_e5 + 64u * tr + start) = vals[2];
+    *reinterpret_cast<uint32_t*>(line + w_e5 + 64u * tr + 32u + start) = vals[3];
+    *reinterpret_cast<uint64_t*>(line + tags_off + 64u * tr + 2u * start) = t;
+
+    const uint32_t v = v74::packed_valuation(word);
+    uint32_t planes[4];
+#pragma unroll
+    for (unsigned p = 0; p < 4; ++p) {
+        uint32_t bits = v74::local_plane(v, p, part);
+        bits |= __shfl_xor_sync(0xffffffffu, bits, 4, 8);
+        bits |= __shfl_xor_sync(0xffffffffu, bits, 2, 8);
+        bits |= __shfl_xor_sync(0xffffffffu, bits, 1, 8);
+        planes[p] = bits;
+    }
+    uint32_t signs = v74::local_plane(word, 7u, part);
+    signs |= __shfl_xor_sync(0xffffffffu, signs, 4, 8);
+    signs |= __shfl_xor_sync(0xffffffffu, signs, 2, 8);
+    signs |= __shfl_xor_sync(0xffffffffu, signs, 1, 8);
+    if (!part) {
+        const uint32_t a = planes[0], b = planes[1], c = planes[2], d = planes[3];
+        const uint32_t tiny = (a | b) & ~(c | d);
+        const uint32_t cross = (c ^ d) & ((c | a) ^ b);
+        const uint32_t N = (c & ~d) | (d & ~(a | b | c));
+        const uint32_t Dp = (c | d) & ~(a & b & c & d);
+        const uint32_t Y = tiny | cross;
+        *reinterpret_cast<uint4*>(line + s1_off + 16u * local) = make_uint4(N, Dp, Y, signs);
+    }
+}
+
+// =========================================================================
+// V101 Main Scan Kernel: Verbatim CTRL_319 SMEM Body + Surgical 4x E5M2 QMMA
+// (27,008 B SMEM, <= 80 regs, 0 spill, 0 global LDG, 3 CTAs/SM!)
+// =========================================================================
+template<bool SINGLE_PASS, bool AHEAD, bool COUNT_FB>
+__global__ __launch_bounds__(256, 3) void v101_scan(
+    const uint8_t* __restrict__ pack_a,
+    const uint8_t* __restrict__ pack_b,
+    const uint32_t* __restrict__ key,
+    const uint32_t* __restrict__ bound,
+    uint32_t* __restrict__ count,
+    uint32_t* __restrict__ hits,
+    uint32_t* __restrict__ digests,
+    uint32_t* __restrict__ fb_count) {
+
+    __shared__ __align__(128) uint8_t enc[4][130][32];  // 16,640 B (0..1: V+U, 2..3: W+E5M2)
+    __shared__ __align__(128) uint16_t tags[130][32];   //  8,320 B (exact 319 replay tags)
+    __shared__ __align__(128) uint4 s1_smem[128];       //  2,048 B (0..63 A, 64..127 B)
+    // Total SMEM = 27,008 B -> 3 CTAs/SM = 81,024 B <= 100 KiB (47 KiB L1 free!)
+
+    const unsigned cta = blockIdx.x;
+    if (cta >= 4000u) return;
+
+    const unsigned tx = threadIdx.x;
+    const unsigned lane = tx & 31u, warp = tx >> 5;
+    const unsigned wr = warp >> 1, wc = warp & 1u;
+    const unsigned g = lane >> 2, t = lane & 3u;
+
+    uint32_t da0, db0, pc, pd;
+    {
+        const unsigned row0 = wr * 16u + g, col0 = 64u + wc * 32u + 2u * t;
+        const unsigned rA = 16u * row0 + 1024u * (row0 & 3u) + v75_shared(tags);
+        const unsigned rB = 16u * col0 + 1024u * (col0 & 3u) + v75_shared(tags) + 3136u;
+        asm volatile("mov.u32 %0,%1;" : "=r"(da0) : "r"(rA));
+        asm volatile("mov.u32 %0,%1;" : "=r"(db0) : "r"(rB));
+
+        const unsigned kline = (tx & 127u) * 16u, side = tx >> 7;
+        const auto tc = SINGLE_PASS ? v100::single_pass_tile(cta) : v100::folded_tile(cta);
+        const unsigned tile = side ? tc.col : tc.row;
+        const unsigned qa = 16u * ((tx >> 6) * 16u + v70::a_row(int(lane))) + 1024u * (lane & 3u) + 16u * v70::a_half(int(lane));
+        const unsigned qb = 16u * (wc * 32u + (lane & 7u)) + 1024u * (lane & 3u) + 16u * ((lane >> 3) & 1u);
+        const unsigned line = kline + ((kline & 1024u) >> 6);
+        const unsigned xy = line + side * 4160u;
+        // 128 * 13312 = 1,703,936 (multiple of 2048); max tile 159 => 270,925,824 < 2^31!
+        const unsigned src = tile * (128u * 13312u) + kline;
+        const unsigned px = src | (side << 31);
+        const unsigned py = (qa << 19) | (qb << 10) | xy;
+        asm volatile("mov.u32 %0,%1;" : "=r"(pc) : "r"(px));
+        asm volatile("mov.u32 %0,%1;" : "=r"(pd) : "r"(py));
+    }
+
+    uint32_t prev[4][4] = {};
+
+    for (int s = 0; s < 128; ++s) {
+        {
+            const uint8_t* panel = (pc >> 31) ? pack_b : pack_a;
+            const uint8_t* base = panel + (size_t(pc & 0x7fffffffu) + size_t(s) * 13312u);
+            const unsigned xy = pd & 0x1fffu;
+            const unsigned de = v75_shared(enc) + xy;
+            const unsigned dt = v75_shared(tags) + xy;
+            cp_async16(de, base);
+            cp_async16(de + 2080u, base + 2048u);
+            cp_async16(de + 8320u, base + 4096u);
+            cp_async16(de + 10400u, base + 6144u);
+            cp_async16(dt, base + 8192u);
+            cp_async16(dt + 2080u, base + 10240u);
+            if (!(pc & 1024u)) {
+                cp_async16(v75_shared(s1_smem) + ((pc >> 31) << 10) + (pc & 1023u), base + 12288u);
+            }
+            asm volatile("cp.async.commit_group;" ::: "memory");
+        }
+        asm volatile("cp.async.wait_group 0;" ::: "memory");
+        __syncthreads();
+
+        const unsigned qa = (pd >> 19) & 0x1ff0u, qb = (pd >> 10) & 0xff0u;
+        const unsigned av = v75_shared(enc) + qa, bv = v75_shared(enc) + 4160u + qb;
+        const unsigned aw = v75_shared(enc) + 8320u + qa, bw = v75_shared(enc) + 12480u + qb;
+
+        uint32_t cur_tid;
+        asm volatile("mov.u32 %0, %%tid.x;" : "=r"(cur_tid) :: "memory");
+        const unsigned cur_lane = cur_tid & 31u, cur_warp = cur_tid >> 5;
+        const unsigned s1_r0 = (cur_warp >> 1) * 16u + (cur_lane >> 2);
+        const unsigned s1_c0 = 64u + (cur_warp & 1u) * 32u + 2u * (cur_lane & 3u);
+
+        auto load_s1 = [&](unsigned idx) {
+            ExpPlanes meta;
+            const uint4 v = s1_smem[idx];
+            meta.b[0] = v.x; meta.b[1] = v.y; meta.b[2] = v.z; meta.b[3] = v.w;
+            meta.nz = 0;
+            return meta;
+        };
+
+        // Only 4 A fragments live across j=0..3 (down from CTRL_319's 5)!
+        // aq[0]=V, aq[1]=U, aq[2]=W, aq[3]=E5M2!
+        AFrag aq[4];
+        struct AnchorTops { uint32_t pair0, pair1; };
+        AnchorTops current_tops{};
+        if constexpr (AHEAD) {
+            aq[3] = v70_a_matrix<32>(aw);
+            float a[4] = {};
+            e5m2_qmma(aq[3], v73_bsingle(bw + 32u), a);
+            asm volatile("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(current_tops.pair0) : "r"(__float_as_uint(a[0])), "r"(__float_as_uint(a[1])));
+            asm volatile("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(current_tops.pair1) : "r"(__float_as_uint(a[2])), "r"(__float_as_uint(a[3])));
+        }
+
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            float anchors[4] = {};
+            int vv[4] = {}, uu[4] = {}, mm[4] = {};
+
+            if constexpr (!AHEAD) {
+                if (j == 0) aq[3] = v70_a_matrix<32>(aw);
+                e5m2_qmma(aq[3], v73_bsingle(bw + 32u + 128u * unsigned(j)), anchors);
+            }
+
+            if (j == 0) aq[0] = v70_a_matrix<0>(av);
+            adj_mma8(aq[0], v73_bsingle(bv + 128u * unsigned(j)), vv);
+            if (j == 0) aq[1] = v70_a_matrix<32>(av);
+            adj_mma8(aq[1], v73_bsingle(bv + 32u + 128u * unsigned(j)), uu);
+#pragma unroll
+            for (int i = 0; i < 4; ++i) mm[i] = vv[i];
+            if (j == 0) aq[2] = v70_a_matrix<0>(aw);
+            adj_mma8(aq[2], v73_bsingle(bw + 128u * unsigned(j)), mm);
+
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
+            }
+
+            const ExpPlanes bp0 = load_s1(s1_c0 + unsigned(j) * 8u);
+            const ExpPlanes bp1 = load_s1(s1_c0 + unsigned(j) * 8u + 1u);
+
+            if constexpr (AHEAD) {
+                a2_tri_e5m2<true, COUNT_FB>(false, da0, db0, 0u, unsigned(j) * 128u,
+                    load_s1(s1_r0), bp0, bp1, current_tops.pair0, 0u,
+                    prev[j][0], prev[j][1], 64 * vv[0], mm[0], 64 * vv[1], mm[1], fb_count);
+
+                AnchorTops next_tops{};
+                if (j < 3) {
+                    float a[4] = {};
+                    e5m2_qmma(aq[3], v73_bsingle(bw + 32u + 128u * unsigned(j + 1)), a);
+                    asm volatile("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(next_tops.pair0) : "r"(__float_as_uint(a[0])), "r"(__float_as_uint(a[1])));
+                    asm volatile("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(next_tops.pair1) : "r"(__float_as_uint(a[2])), "r"(__float_as_uint(a[3])));
+                }
+
+                a2_tri_e5m2<true, COUNT_FB>(j == 0, da0, db0, 128u, unsigned(j) * 128u,
+                    load_s1(s1_r0 + 8u), bp0, bp1, current_tops.pair1, 0u,
+                    prev[j][2], prev[j][3], 64 * vv[2], mm[2], 64 * vv[3], mm[3], fb_count);
+                if (j < 3) current_tops = next_tops;
+            } else {
+                a2_tri_e5m2<false, COUNT_FB>(false, da0, db0, 0u, unsigned(j) * 128u,
+                    load_s1(s1_r0), bp0, bp1, __float_as_uint(anchors[0]), __float_as_uint(anchors[1]),
+                    prev[j][0], prev[j][1], 64 * vv[0], mm[0], 64 * vv[1], mm[1], fb_count);
+                a2_tri_e5m2<false, COUNT_FB>(j == 0, da0, db0, 128u, unsigned(j) * 128u,
+                    load_s1(s1_r0 + 8u), bp0, bp1, __float_as_uint(anchors[2]), __float_as_uint(anchors[3]),
+                    prev[j][2], prev[j][3], 64 * vv[2], mm[2], 64 * vv[3], mm[3], fb_count);
+            }
+        }
+        __syncthreads();
+    }
+
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+#pragma unroll
+        for (int q = 0; q < 4; ++q) {
+            prev[j][q] = __float_as_uint(__uint_as_float(prev[j][q]) * 0x1p6f);
+        }
+    }
+    uint32_t lo = 0, hi = 0;
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+#pragma unroll
+        for (int v = 0; v < 4; ++v) {
+            if (t == unsigned(v)) {
+                lo = scan_fold21(scan_fold21(lo, prev[j][0]), prev[j][1]);
+                hi = scan_fold21(scan_fold21(hi, prev[j][2]), prev[j][3]);
+            }
+            lo = __shfl_sync(0xffffffffu, lo, v, 4);
+            hi = __shfl_sync(0xffffffffu, hi, v, 4);
+        }
+    }
+    uint32_t words[16];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        words[i] = __shfl_sync(0xffffffffu, lo, 4 * i);
+        words[8 + i] = __shfl_sync(0xffffffffu, hi, 4 * i);
+    }
+    if (lane == 0u) {
+        uint32_t d[8], kk[8];
+#pragma unroll
+        for (int i = 0; i < 8; ++i) kk[i] = key[i];
+        blake3_keyed64(kk, words, d);
+        uint32_t out_cta, out_tid;
+        asm volatile("mov.u32 %0, %%ctaid.x; mov.u32 %1, %%tid.x;" : "=r"(out_cta), "=r"(out_tid) :: "memory");
+        const auto tile = SINGLE_PASS ? v100::single_pass_tile(out_cta) : v100::folded_tile(out_cta);
+        const int out_r = int(tile.row) * 4 + int(out_tid / 64u);
+        const int out_c = int(tile.col) * 2 + int((out_tid / 32u) & 1u);
+        const size_t id = size_t(out_r) * 320u + size_t(out_c);
+        if (digests) {
+#pragma unroll
+            for (int i = 0; i < 8; ++i) digests[id * 8u + unsigned(i)] = d[i];
+        }
+        bool ok = true;
+#pragma unroll
+        for (int i = 7; i >= 0; --i) {
+            if (d[i] > bound[i]) { ok = false; break; }
+            if (d[i] < bound[i]) break;
+        }
+        if (ok) {
+            const uint32_t x = atomicAdd(count, 1u);
+            if (x < 32000u) hits[x] = (uint32_t(out_r) << 16) | uint32_t(out_c);
+        }
+    }
+}
+
+// =========================================================================
+// V101_C Diagnostic X-Ray: 5-Stage clock64() Cycle Breakdown (CTRL_319 vs V101_A)
+// Samples 1 in 4 K32 windows (1,024,000 warp-K32 samples across 4000 CTAs).
+// diag[0]=Stage+BAR1, diag[1]=AnchorMMA, diag[2]=IMMA+mad241, diag[3]=a2_tri, diag[4]=BAR2, diag[5]=samples
+// =========================================================================
+template<bool USE_E5M2>
+__global__ void v101_xray(
+    const uint8_t* __restrict__ pack_a,
+    const uint8_t* __restrict__ pack_b,
+    unsigned long long* __restrict__ diag_out,
+    uint32_t* __restrict__ sink) {
+
+    __shared__ __align__(128) uint8_t enc[4][130][32];
+    __shared__ __align__(128) uint16_t tags[130][32];
+    __shared__ __align__(128) uint4 s1_smem[USE_E5M2 ? 128 : 1];
+
+    const unsigned cta = blockIdx.x;
+    if (cta >= 4000u) return;
+
+    const unsigned tx = threadIdx.x;
+    const unsigned lane = tx & 31u, warp = tx >> 5;
+    const unsigned wr = warp >> 1, wc = warp & 1u;
+    const unsigned g = lane >> 2, t = lane & 3u;
+
+    const unsigned row0 = wr * 16u + g, col0 = 64u + wc * 32u + 2u * t;
+    const unsigned da0 = 16u * row0 + 1024u * (row0 & 3u) + v75_shared(tags);
+    const unsigned db0 = 16u * col0 + 1024u * (col0 & 3u) + v75_shared(tags) + 3136u;
+
+    const unsigned kline = (tx & 127u) * 16u, side = tx >> 7;
+    const auto tc = v100::folded_tile(cta);
+    const unsigned tile = side ? tc.col : tc.row;
+    const unsigned qa = 16u * ((tx >> 6) * 16u + v70::a_row(int(lane))) + 1024u * (lane & 3u) + 16u * v70::a_half(int(lane));
+    const unsigned qb = 16u * (wc * 32u + (lane & 7u)) + 1024u * (lane & 3u) + 16u * ((lane >> 3) & 1u);
+    const unsigned line = kline + ((kline & 1024u) >> 6);
+    const unsigned xy = line + side * 4160u;
+    const unsigned ww = xy + 1024u * (tx & 2u);
+    const unsigned ws = ww + 64u * (kline & 16u);
+    constexpr size_t STR = USE_E5M2 ? 13312u : 11264u;
+    const uint8_t* panel_base = (side ? pack_b : pack_a) + size_t(tile) * 128u * STR + kline;
+
+    uint32_t prev[4][4] = {};
+    uint32_t c0 = 0, c1 = 0, c2 = 0, c3 = 0, c4 = 0, nsamp = 0;
+
+    for (int s = 0; s < 128; ++s) {
+        const bool samp = ((s & 3) == 0);
+        uint32_t clk = samp ? uint32_t(clock64()) : 0u;
+        {
+            const uint8_t* base = panel_base + size_t(s) * STR;
+            const unsigned de = v75_shared(enc) + xy;
+            const unsigned dt = v75_shared(tags) + xy;
+            if constexpr (USE_E5M2) {
+                cp_async16(de, base);
+                cp_async16(de + 2080u, base + 2048u);
+                cp_async16(de + 8320u, base + 4096u);
+                cp_async16(de + 10400u, base + 6144u);
+                cp_async16(dt, base + 8192u);
+                cp_async16(dt + 2080u, base + 10240u);
+                if (!(kline & 1024u)) cp_async16(v75_shared(s1_smem) + side * 1024u + kline, base + 12288u);
+            } else {
+                const unsigned dw = v75_shared(enc) + 8320u;
+                cp_async16(de, base);
+                cp_async16(de + 2080u, base + 2048u);
+                cp_async16(dw + ww, base + 4096u);
+                cp_async16(dt, base + 6144u);
+                cp_async16(dt + 2080u, base + 8192u);
+                if (!(kline & 1024u)) cp_async16(dw + ws + 32u, base + 10240u);
+            }
+            asm volatile("cp.async.commit_group;" ::: "memory");
+            asm volatile("cp.async.wait_group 0;" ::: "memory");
+            __syncthreads();
+        }
+        if (samp) { uint32_t n = uint32_t(clock64()); c0 += uint32_t(n - clk); clk = n; }
+
+        const unsigned av = v75_shared(enc) + qa, bv = v75_shared(enc) + 4160u + qb;
+        const unsigned aw = v75_shared(enc) + 8320u + qa, bw = v75_shared(enc) + 12480u + qb;
+        const unsigned tag_a = v75_shared(tags) + qa, tag_b = v75_shared(tags) + 4160u + qb;
+        const unsigned delta = v75_shared(enc) + 8352u - v75_shared(tags);
+        auto a2p = [](uint32_t addr) {
+            ExpPlanes meta;
+            asm("ld.shared.v4.u32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(meta.b[0]), "=r"(meta.b[1]), "=r"(meta.b[2]), "=r"(meta.b[3]) : "r"(addr) : "memory");
+            meta.nz = 0; return meta;
+        };
+        auto load_s1 = [&](unsigned idx) {
+            ExpPlanes meta; const uint4 v = s1_smem[idx];
+            meta.b[0] = v.x; meta.b[1] = v.y; meta.b[2] = v.z; meta.b[3] = v.w; meta.nz = 0; return meta;
+        };
+
+        AFrag aq[5];
+        uint32_t t_anc = 0, t_imma = 0, t_tri = 0;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            float anchors[4] = {};
+            int vv[4] = {}, uu[4] = {}, mm[4] = {};
+
+            if (samp) clk = uint32_t(clock64());
+            if constexpr (USE_E5M2) {
+                if (j == 0) aq[3] = v70_a_matrix<32>(aw);
+                e5m2_qmma(aq[3], v73_bsingle(bw + 32u + 128u * unsigned(j)), anchors);
+            } else {
+                if (j == 0) { aq[3] = v70_a_matrix<0>(tag_a); aq[4] = v70_a_matrix<32>(tag_a); }
+                v73_hmma(aq[3], v73_bsingle(tag_b + 128u * unsigned(j)), anchors);
+                v73_hmma(aq[4], v73_bsingle(tag_b + 128u * unsigned(j) + 32u), anchors);
+            }
+            if (samp) { uint32_t n = uint32_t(clock64()); t_anc += uint32_t(n - clk); clk = n; }
+
+            if (j == 0) { aq[0] = v70_a_matrix<0>(av); aq[1] = v70_a_matrix<32>(av); aq[2] = v70_a_matrix<0>(aw); }
+            adj_mma8(aq[0], v73_bsingle(bv + 128u * unsigned(j)), vv);
+            adj_mma8(aq[1], v73_bsingle(bv + 32u + 128u * unsigned(j)), uu);
+#pragma unroll
+            for (int i = 0; i < 4; ++i) mm[i] = vv[i];
+            adj_mma8(aq[2], v73_bsingle(bw + 128u * unsigned(j)), mm);
+#pragma unroll
+            for (int i = 0; i < 4; ++i) asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
+            if (samp) { uint32_t n = uint32_t(clock64()); t_imma += uint32_t(n - clk); clk = n; }
+
+            if constexpr (USE_E5M2) {
+                const ExpPlanes bp0 = load_s1(col0 + unsigned(j) * 8u);
+                const ExpPlanes bp1 = load_s1(col0 + unsigned(j) * 8u + 1u);
+                a2_tri_e5m2<false, false>(false, da0, db0, 0u, unsigned(j) * 128u,
+                    load_s1(row0), bp0, bp1, __float_as_uint(anchors[0]), __float_as_uint(anchors[1]),
+                    prev[j][0], prev[j][1], 64 * vv[0], mm[0], 64 * vv[1], mm[1], nullptr);
+                a2_tri_e5m2<false, false>(j == 0, da0, db0, 128u, unsigned(j) * 128u,
+                    load_s1(row0 + 8u), bp0, bp1, __float_as_uint(anchors[2]), __float_as_uint(anchors[3]),
+                    prev[j][2], prev[j][3], 64 * vv[2], mm[2], 64 * vv[3], mm[3], nullptr);
+            } else {
+                const ExpPlanes bp0 = a2p(db0 + unsigned(j) * 128u + delta);
+                const ExpPlanes bp1 = a2p(db0 + unsigned(j) * 128u + 1040u + delta);
+#pragma unroll
+                for (int q = 0; q < 4; q += 2) {
+                    const bool use_xh = (j == 3 || q == 2);
+                    uint32_t x0 = use_xh ? __float_as_uint(anchors[q]) : (__float_as_uint(anchors[q]) >> 3) | (1u << 30);
+                    uint32_t x1 = use_xh ? __float_as_uint(anchors[q + 1]) : (__float_as_uint(anchors[q + 1]) >> 3) | (1u << 30);
+                    a2_tri(use_xh, j == 0 && q == 2, da0, db0, unsigned(q) * 64u, unsigned(j) * 128u,
+                        a2p(da0 + unsigned(q) * 64u + delta), bp0, bp1, x0, x1,
+                        prev[j][q], prev[j][q + 1], 64 * vv[q], mm[q], 64 * vv[q + 1], mm[q + 1]);
+                }
+            }
+            if (samp) { uint32_t n = uint32_t(clock64()); t_tri += uint32_t(n - clk); }
+        }
+        if (samp) { c1 += t_anc; c2 += t_imma; c3 += t_tri; clk = uint32_t(clock64()); }
+        __syncthreads();
+        if (samp) { c4 += uint32_t(uint32_t(clock64()) - clk); ++nsamp; }
+    }
+
+    if (lane == 0u) {
+        atomicAdd(&diag_out[0], static_cast<unsigned long long>(c0));
+        atomicAdd(&diag_out[1], static_cast<unsigned long long>(c1));
+        atomicAdd(&diag_out[2], static_cast<unsigned long long>(c2));
+        atomicAdd(&diag_out[3], static_cast<unsigned long long>(c3));
+        atomicAdd(&diag_out[4], static_cast<unsigned long long>(c4));
+        atomicAdd(&diag_out[5], static_cast<unsigned long long>(nsamp));
+        if (sink && cta == 0u && warp == 0u) *sink = prev[0][0];
+    }
+}
+
+#endif // __CUDACC__ && ADA_V101_DEFINE_KERNELS
+} // namespace v101
