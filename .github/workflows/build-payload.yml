@@ -17,7 +17,7 @@ jobs:
     defaults:
       run:
         shell: pwsh
-        working-directory: frozen
+        working-directory: 'D:\a\pearl_miner_for_ada_fp8\pearl_miner_for_ada_fp8\frozen'
     steps:
       - name: Preserve LF source bytes
         working-directory: .
@@ -26,6 +26,21 @@ jobs:
         with:
           path: frozen
           persist-credentials: false
+      - name: Restore the historical Windows build directory
+        working-directory: .
+        run: |
+          $old = 'D:\a\pearl_miner_for_ada_fp8\pearl_miner_for_ada_fp8\frozen'
+          $src = (Resolve-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'frozen')).Path
+          if ($src -ine $old) {
+            if (Test-Path -LiteralPath $old) { throw "Refusing to reuse a non-clean historical checkout: $old" }
+            New-Item -ItemType Directory -Force -Path $old | Out-Null
+            $PSNativeCommandUseErrorActionPreference = $false
+            & robocopy.exe $src $old /E /COPY:DAT /DCOPY:DAT /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP
+            if ($LASTEXITCODE -ge 8) { throw "Restoring historical checkout failed: robocopy $LASTEXITCODE" }
+          }
+          $head = & git -C $old rev-parse --verify HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw "Historical checkout does not match the requested commit" }
+          exit 0
       - name: Stage reference builds separately from the tracked candidate
         run: |
           python scripts/stage_controls.py
@@ -504,19 +519,19 @@ jobs:
         with:
           name: Pearl-Ada-Windows-DLL-${{ github.sha }}
           path: |
-            frozen/build/engine/fp8-engine.exe
-            frozen/build/engine/fp8-payload.dll
+            D:/a/pearl_miner_for_ada_fp8/pearl_miner_for_ada_fp8/frozen/build/engine/fp8-engine.exe
+            D:/a/pearl_miner_for_ada_fp8/pearl_miner_for_ada_fp8/frozen/build/engine/fp8-payload.dll
           if-no-files-found: error
           retention-days: 1
       - uses: actions/upload-artifact@v4
         with:
           name: Pearl-Ada-Windows-Assembly-Audit-${{ github.sha }}
           path: |
-            frozen/build/audit/rtz-final.json
-            frozen/build/audit/rtz-fallback-ptxas.txt
-            frozen/build/audit/jfs-driver-ptxas.txt
-            frozen/build/audit/cuda-version.txt
-            frozen/build/audit/ada763-jfs-arm319.sass
-            frozen/build/audit/main3-control-ptxas.txt
+            D:/a/pearl_miner_for_ada_fp8/pearl_miner_for_ada_fp8/frozen/build/audit/rtz-final.json
+            D:/a/pearl_miner_for_ada_fp8/pearl_miner_for_ada_fp8/frozen/build/audit/rtz-fallback-ptxas.txt
+            D:/a/pearl_miner_for_ada_fp8/pearl_miner_for_ada_fp8/frozen/build/audit/jfs-driver-ptxas.txt
+            D:/a/pearl_miner_for_ada_fp8/pearl_miner_for_ada_fp8/frozen/build/audit/cuda-version.txt
+            D:/a/pearl_miner_for_ada_fp8/pearl_miner_for_ada_fp8/frozen/build/audit/ada763-jfs-arm319.sass
+            D:/a/pearl_miner_for_ada_fp8/pearl_miner_for_ada_fp8/frozen/build/audit/main3-control-ptxas.txt
           if-no-files-found: error
           retention-days: 1
