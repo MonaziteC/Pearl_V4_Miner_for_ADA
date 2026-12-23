@@ -74,8 +74,8 @@ def parse_sass_by_func(sass_text):
             elif op == "LDG": d["LDG"] += 1
             elif op == "BAR" and "BAR.SYNC" in line: d["BAR"] += 1
             elif op in ("LDL", "STL"): d["LDL_STL"] += 1
-            elif op == "I2F": d["I2F"] += 1
-            elif op == "F2I": d["F2I"] += 1
+            elif op in ("I2F", "I2FP"): d["I2F"] += 1
+            elif op in ("F2I", "F2IP"): d["F2I"] += 1
             elif op == "FFMA": d["FFMA"] += 1
             elif op == "BRA": d["BRA"] += 1
             elif op == "BSSY": d["BSSY"] += 1
@@ -97,9 +97,9 @@ def classify_v102_name(mangled):
     if "v102_scan_319" in mangled:
         if "Lb0ELb0ELb0E" in mangled: return "V102_SELF319"
         if "Lb1ELb0ELb0E" in mangled: return "V102_END"
-        if "Lb1ELb1ELb0E" in mangled: return "V102_PRED"
+        if "Lb1ELb1ELb0E" in mangled: return "V102_AHEAD"
         if "Lb0ELb0ELb1E" in mangled: return "v102_xray_319"
-        if "Lb1ELb1ELb1E" in mangled: return "v102_xray_pred"
+        if "Lb1ELb1ELb1E" in mangled: return "v102_xray_ahead"
     if "v102_scan_slim" in mangled:
         if "Lb0ELb0E" in mangled: return "V102_SLIM"
         if "Lb1ELb0E" in mangled: return "V102_SLIM_fb"
@@ -158,13 +158,13 @@ def main():
     print(
         f"{'KERNEL':<16} | {'REGS':>4} | {'SMEM':>6} | {'CTA':>3} | {'SPILL':>5} | {'INST':>5} | "
         f"{'QMMA':>4} | {'IMMA':>4} | {'HMMA':>4} | {'LDGSTS':>6} | {'LDSM':>4} | "
-        f"{'I2F':>3} | {'F2I':>3} | {'FFMA':>4} | {'BRA':>3} | {'BSSY':>4} | {'VOTE':>4} | {'LDL/STL':>7}"
+        f"{'I2FP':>4} | {'F2IP':>4} | {'FFMA':>4} | {'BRA':>3} | {'BSSY':>4} | {'VOTE':>4} | {'LDL/STL':>7}"
     )
-    print("-" * 144)
+    print("-" * 146)
 
     order = [
-        "CTRL_319", "V102_SELF319", "V102_END", "V102_PRED", "V102_SLIM", "V102_SLIM_fb",
-        "v102_pack_a", "v102_pack_b", "v102_xray_319", "v102_xray_pred", "v102_xray_slim",
+        "CTRL_319", "V102_SELF319", "V102_END", "V102_AHEAD", "V102_SLIM", "V102_SLIM_fb",
+        "v102_pack_a", "v102_pack_b", "v102_xray_319", "v102_xray_ahead", "v102_xray_slim",
     ]
     by_label = {}
     for fn, p in all_ptx.items():
@@ -183,12 +183,12 @@ def main():
             f"{label:<16} | {p['regs']:>4} | {p['smem']:>6} | {cta:>3} | {spills:>5} | "
             f"{s.get('total', 0):>5} | {s.get('QMMA', 0):>4} | {s.get('IMMA', 0):>4} | {s.get('HMMA', 0):>4} | "
             f"{s.get('LDGSTS', 0):>6} | {s.get('LDSM', 0):>4} | "
-            f"{s.get('I2F', 0):>3} | {s.get('F2I', 0):>3} | {s.get('FFMA', 0):>4} | "
+            f"{s.get('I2F', 0):>4} | {s.get('F2I', 0):>4} | {s.get('FFMA', 0):>4} | "
             f"{s.get('BRA', 0):>3} | {s.get('BSSY', 0):>4} | {s.get('VOTE', 0):>4} | {s.get('LDL_STL', 0):>7}"
         )
         summary[label] = {"mangled": fn, "ptxas": p, "sass": s, "max_cta_sm89": cta}
 
-        if label in ("V102_SELF319", "V102_END", "V102_PRED"):
+        if label in ("V102_SELF319", "V102_END", "V102_AHEAD"):
             if spills != 0:
                 failures.append(f"{label}: non-zero spill/stack ({p})")
             if s.get("LDL_STL", 0) != 0:
@@ -224,17 +224,18 @@ def main():
         if req not in summary:
             failures.append(f"Missing required kernel: {req}")
 
-    if "V102_END" in summary and "V102_SELF319" in summary:
-        i2f_end = summary["V102_END"]["sass"].get("I2F", 0)
+    if "V102_SELF319" in summary:
         i2f_self = summary["V102_SELF319"]["sass"].get("I2F", 0)
-        if not (i2f_end < i2f_self):
-            failures.append(f"V102_END I2F ({i2f_end}) is not less than V102_SELF319 I2F ({i2f_self})")
-
-    if "V102_PRED" in summary and "V102_END" in summary:
-        bra_pred = summary["V102_PRED"]["sass"].get("BRA", 0)
-        bra_end = summary["V102_END"]["sass"].get("BRA", 0)
-        if not (bra_pred < bra_end):
-            failures.append(f"V102_PRED BRA ({bra_pred}) is not less than V102_END BRA ({bra_end})")
+        ffma_self = summary["V102_SELF319"]["sass"].get("FFMA", 0)
+        for arm in ("V102_END", "V102_AHEAD", "V102_SLIM"):
+            if arm not in summary:
+                continue
+            i2f_arm = summary[arm]["sass"].get("I2F", 0)
+            ffma_arm = summary[arm]["sass"].get("FFMA", 0)
+            if not (i2f_arm < i2f_self):
+                failures.append(f"{arm} I2FP ({i2f_arm}) is not less than V102_SELF319 I2FP ({i2f_self})")
+            if not (ffma_arm == 0 and ffma_arm < ffma_self):
+                failures.append(f"{arm} FFMA ({ffma_arm}) expected 0 < V102_SELF319 FFMA ({ffma_self})")
 
     report = {
         "dll_sha256": sha256, "abi": abi_ver, "algorithm": algo_ver,
@@ -248,7 +249,7 @@ def main():
             print("  -", f)
         raise SystemExit(1)
 
-    print("\n[V102_AUDIT_PASS] All V102 SM89 resource, zero-spill, 3-CTA, HMMA/QMMA/IMMA, I2F, and BRA gates PASSED!")
+    print("\n[V102_AUDIT_PASS] All V102 SM89 resource, zero-spill, 3-CTA, HMMA/QMMA/IMMA, I2FP, and FFMA gates PASSED!")
 
 
 if __name__ == "__main__":

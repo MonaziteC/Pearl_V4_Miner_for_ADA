@@ -101,6 +101,7 @@ jobs:
             build/audit/v102-ptxas.txt
             build/audit/rtz-fallback-ptxas.txt
             build/audit/v102-audit.json
+            build/audit/v102-sass.txt
             build/audit/cuda-version.txt
           retention-days: 7
 

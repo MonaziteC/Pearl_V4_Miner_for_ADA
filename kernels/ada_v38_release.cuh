@@ -79,7 +79,7 @@ struct V102LiveBuffers {
     const char* scan_name(v102::Arm arm) const {
         if (arm == v102::ARM_SELF319) return "v102_self319";
         if (arm == v102::ARM_END)     return "v102_end";
-        if (arm == v102::ARM_PRED)    return "v102_pred";
+        if (arm == v102::ARM_AHEAD)   return "v102_ahead";
         return "v102_slim";
     }
 };

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: ISC
-// V102 compilation unit: CTRL_319 self-contained control, single-I2F fast_tri_end,
-// branch-free predicated B5/peel, 9,216 B/side tagless-SMEM E5M2-319, and S3 sub-stage X-ray.
+// V102 compilation unit: CTRL_319 self-contained control, single-I2FP fast_tri_end,
+// 1-strip PackedTops AHEAD HMMA lookahead, 9,216 B/side tagless-SMEM E5M2-319, and S3 sub-stage X-ray.
 #include "scan_common.cuh"
 #include "scan_runtime.cuh"
 #include "scan_abi.cuh"
@@ -20,16 +20,16 @@
 #include <vector>
 
 const void* scan_lookup_v102(const char* name) {
-    if (!std::strcmp(name, "v102_pack_a"))    return reinterpret_cast<const void*>(v102::v102_pack<1600>);
-    if (!std::strcmp(name, "v102_pack_b"))    return reinterpret_cast<const void*>(v102::v102_pack<10240>);
-    if (!std::strcmp(name, "v102_self319"))   return reinterpret_cast<const void*>(v102::v102_scan_319<false, false, false>);
-    if (!std::strcmp(name, "v102_end"))       return reinterpret_cast<const void*>(v102::v102_scan_319<true, false, false>);
-    if (!std::strcmp(name, "v102_pred"))      return reinterpret_cast<const void*>(v102::v102_scan_319<true, true, false>);
-    if (!std::strcmp(name, "v102_xray_319"))  return reinterpret_cast<const void*>(v102::v102_scan_319<false, false, true>);
-    if (!std::strcmp(name, "v102_xray_pred")) return reinterpret_cast<const void*>(v102::v102_scan_319<true, true, true>);
-    if (!std::strcmp(name, "v102_slim"))      return reinterpret_cast<const void*>(v102::v102_scan_slim<false, false>);
-    if (!std::strcmp(name, "v102_slim_fb"))   return reinterpret_cast<const void*>(v102::v102_scan_slim<true, false>);
-    if (!std::strcmp(name, "v102_xray_slim")) return reinterpret_cast<const void*>(v102::v102_scan_slim<false, true>);
+    if (!std::strcmp(name, "v102_pack_a"))     return reinterpret_cast<const void*>(v102::v102_pack<1600>);
+    if (!std::strcmp(name, "v102_pack_b"))     return reinterpret_cast<const void*>(v102::v102_pack<10240>);
+    if (!std::strcmp(name, "v102_self319"))    return reinterpret_cast<const void*>(v102::v102_scan_319<false, false, false>);
+    if (!std::strcmp(name, "v102_end"))        return reinterpret_cast<const void*>(v102::v102_scan_319<true, false, false>);
+    if (!std::strcmp(name, "v102_ahead"))      return reinterpret_cast<const void*>(v102::v102_scan_319<true, true, false>);
+    if (!std::strcmp(name, "v102_xray_319"))   return reinterpret_cast<const void*>(v102::v102_scan_319<false, false, true>);
+    if (!std::strcmp(name, "v102_xray_ahead")) return reinterpret_cast<const void*>(v102::v102_scan_319<true, true, true>);
+    if (!std::strcmp(name, "v102_slim"))       return reinterpret_cast<const void*>(v102::v102_scan_slim<false, false>);
+    if (!std::strcmp(name, "v102_slim_fb"))    return reinterpret_cast<const void*>(v102::v102_scan_slim<true, false>);
+    if (!std::strcmp(name, "v102_xray_slim"))  return reinterpret_cast<const void*>(v102::v102_scan_slim<false, true>);
     return nullptr;
 }
 
@@ -40,9 +40,9 @@ v102::Arm v102_selected_arm() {
     if (s == "319" || s == "ctrl319") return v102::ARM_319;
     if (s == "self319") return v102::ARM_SELF319;
     if (s == "end") return v102::ARM_END;
-    if (s == "pred") return v102::ARM_PRED;
+    if (s == "ahead") return v102::ARM_AHEAD;
     if (s == "slim") return v102::ARM_SLIM;
-    throw std::runtime_error("ADA_V102_ARM must be one of: 319, self319, end, pred, slim (got: " + s + ")");
+    throw std::runtime_error("ADA_V102_ARM must be one of: 319, self319, end, ahead, slim (got: " + s + ")");
 }
 
 const char* v102_arm_name(v102::Arm arm) {
@@ -50,7 +50,7 @@ const char* v102_arm_name(v102::Arm arm) {
         case v102::ARM_319:     return "CTRL_319";
         case v102::ARM_SELF319: return "V102_SELF319";
         case v102::ARM_END:     return "V102_END";
-        case v102::ARM_PRED:    return "V102_PRED";
+        case v102::ARM_AHEAD:   return "V102_AHEAD";
         case v102::ARM_SLIM:    return "V102_SLIM";
     }
     return "UNKNOWN";
@@ -122,31 +122,31 @@ int v102_run_bench(int dev) {
         throw std::runtime_error("V102 benchmark requires Ada SM89 (RTX 4070 SUPER)");
     }
 
-    const void* fn_arm319    = scan_lookup_32(ADA_V79_FN);
-    const void* fn_tri_a     = scan_lookup_32("tri_z0_pack_a");
-    const void* fn_tri_b     = scan_lookup_32("tri_z0_pack_b");
-    const void* fn_pack_a    = scan_lookup_v102("v102_pack_a");
-    const void* fn_pack_b    = scan_lookup_v102("v102_pack_b");
-    const void* fn_self319   = scan_lookup_v102("v102_self319");
-    const void* fn_end       = scan_lookup_v102("v102_end");
-    const void* fn_pred      = scan_lookup_v102("v102_pred");
-    const void* fn_slim      = scan_lookup_v102("v102_slim");
-    const void* fn_slim_fb   = scan_lookup_v102("v102_slim_fb");
-    const void* fn_xray_319  = scan_lookup_v102("v102_xray_319");
-    const void* fn_xray_pred = scan_lookup_v102("v102_xray_pred");
-    const void* fn_xray_slim = scan_lookup_v102("v102_xray_slim");
+    const void* fn_arm319     = scan_lookup_32(ADA_V79_FN);
+    const void* fn_tri_a      = scan_lookup_32("tri_z0_pack_a");
+    const void* fn_tri_b      = scan_lookup_32("tri_z0_pack_b");
+    const void* fn_pack_a     = scan_lookup_v102("v102_pack_a");
+    const void* fn_pack_b     = scan_lookup_v102("v102_pack_b");
+    const void* fn_self319    = scan_lookup_v102("v102_self319");
+    const void* fn_end        = scan_lookup_v102("v102_end");
+    const void* fn_ahead      = scan_lookup_v102("v102_ahead");
+    const void* fn_slim       = scan_lookup_v102("v102_slim");
+    const void* fn_slim_fb    = scan_lookup_v102("v102_slim_fb");
+    const void* fn_xray_319   = scan_lookup_v102("v102_xray_319");
+    const void* fn_xray_ahead = scan_lookup_v102("v102_xray_ahead");
+    const void* fn_xray_slim  = scan_lookup_v102("v102_xray_slim");
 
-    v102_check_resource(fn_arm319,    "CTRL_319",       true,  false, 100);
-    v102_check_resource(fn_self319,   "V102_SELF319",   true,  false, 100);
-    v102_check_resource(fn_end,       "V102_END",       true,  false, 100);
-    v102_check_resource(fn_pred,      "V102_PRED",      true,  false, 100);
-    v102_check_resource(fn_slim,      "V102_SLIM",      true,  false, 65);
-    v102_check_resource(fn_slim_fb,   "V102_SLIM_fb",   true,  false, 65);
-    v102_check_resource(fn_pack_a,    "v102_pack_a",    false, false, 65);
-    v102_check_resource(fn_pack_b,    "v102_pack_b",    false, false, 65);
-    v102_check_resource(fn_xray_319,  "v102_xray_319",  false, true,  100);
-    v102_check_resource(fn_xray_pred, "v102_xray_pred", false, true,  100);
-    v102_check_resource(fn_xray_slim, "v102_xray_slim", false, true,  65);
+    v102_check_resource(fn_arm319,     "CTRL_319",        true,  false, 100);
+    v102_check_resource(fn_self319,    "V102_SELF319",    true,  false, 100);
+    v102_check_resource(fn_end,        "V102_END",        true,  false, 100);
+    v102_check_resource(fn_ahead,      "V102_AHEAD",      true,  false, 100);
+    v102_check_resource(fn_slim,       "V102_SLIM",       true,  false, 65);
+    v102_check_resource(fn_slim_fb,    "V102_SLIM_fb",    true,  false, 65);
+    v102_check_resource(fn_pack_a,     "v102_pack_a",     false, false, 65);
+    v102_check_resource(fn_pack_b,     "v102_pack_b",     false, false, 65);
+    v102_check_resource(fn_xray_319,   "v102_xray_319",   false, true,  100);
+    v102_check_resource(fn_xray_ahead, "v102_xray_ahead", false, true,  100);
+    v102_check_resource(fn_xray_slim,  "v102_xray_slim",  false, true,  65);
 
     // =========================================================================
     // STEP 1: Full 32,000-Tile Production + Adversarial Exactness Gate
@@ -284,7 +284,7 @@ int v102_run_bench(int dev) {
     };
     verify_v102("V102_SELF319", fn_self319, fn_self319, tri_a.p,  tri_b.p);
     verify_v102("V102_END",     fn_end,     fn_end,     tri_a.p,  tri_b.p);
-    verify_v102("V102_PRED",    fn_pred,    fn_pred,    tri_a.p,  tri_b.p);
+    verify_v102("V102_AHEAD",   fn_ahead,   fn_ahead,   tri_a.p,  tri_b.p);
     verify_v102("V102_SLIM",    fn_slim_fb, fn_slim,    p102_a.p, p102_b.p);
 
     // =========================================================================
@@ -296,7 +296,7 @@ int v102_run_bench(int dev) {
 
     struct Timing { std::vector<double> pack_a, pack_b, scan, full; uint32_t real_fb = 0; };
     const v102::Arm arms[5] = {
-        v102::ARM_319, v102::ARM_SELF319, v102::ARM_END, v102::ARM_PRED, v102::ARM_SLIM
+        v102::ARM_319, v102::ARM_SELF319, v102::ARM_END, v102::ARM_AHEAD, v102::ARM_SLIM
     };
     Timing stats[5];
     Timer t0, t1, t2;
@@ -330,7 +330,7 @@ int v102_run_bench(int dev) {
             v102_launch(fn, dim3(4000), dim3(256), nullptr,
                 p102_a.p, p102_b.p, da.p, db.p, dkey.p, dbound.p, dcount.p, dhits.p, ddig.p, fb_ptr, nul64);
         } else {
-            const void* fn = (arm == v102::ARM_SELF319) ? fn_self319 : (arm == v102::ARM_END ? fn_end : fn_pred);
+            const void* fn = (arm == v102::ARM_SELF319) ? fn_self319 : (arm == v102::ARM_END ? fn_end : fn_ahead);
             v102_launch(fn, dim3(4000), dim3(256), nullptr,
                 tri_a.p, tri_b.p, da.p, db.p, dkey.p, dbound.p, dcount.p, dhits.p, ddig.p, nul32, nul64);
         }
@@ -414,14 +414,14 @@ int v102_run_bench(int dev) {
             label, h[6], out[0], out[1], out[2], out[3], out[4], out[6], out[5], out[7]);
     };
     std::printf("\n");
-    double xself[8] = {}, xpred[8] = {}, xslim[8] = {};
-    run_xray("V102_SELF319", fn_xray_319,  tri_a.p,  tri_b.p,  xself);
-    run_xray("V102_PRED",    fn_xray_pred, tri_a.p,  tri_b.p,  xpred);
-    run_xray("V102_SLIM",    fn_xray_slim, p102_a.p, p102_b.p, xslim);
-    std::printf("[V102_XRAY_DELTA] PRED-SELF319 | S3a=%+6.1f | S3b=%+6.1f | S3c=%+6.1f | S3d=%+6.1f | S3_SUM=%+6.1f | NON_S3=%+6.1f | K32_TOT=%+6.1f | iters=%+.3f\n",
-        xpred[0] - xself[0], xpred[1] - xself[1], xpred[2] - xself[2], xpred[3] - xself[3],
-        xpred[4] - xself[4], xpred[6] - xself[6], xpred[5] - xself[5], xpred[7] - xself[7]);
-    std::printf("[V102_XRAY_DELTA] SLIM-SELF319 | S3a=%+6.1f | S3b=%+6.1f | S3c=%+6.1f | S3d=%+6.1f | S3_SUM=%+6.1f | NON_S3=%+6.1f | K32_TOT=%+6.1f | iters=%+.3f\n",
+    double xself[8] = {}, xahead[8] = {}, xslim[8] = {};
+    run_xray("V102_SELF319", fn_xray_319,   tri_a.p,  tri_b.p,  xself);
+    run_xray("V102_AHEAD",   fn_xray_ahead, tri_a.p,  tri_b.p,  xahead);
+    run_xray("V102_SLIM",    fn_xray_slim,  p102_a.p, p102_b.p, xslim);
+    std::printf("[V102_XRAY_DELTA] AHEAD-SELF319 | S3a=%+6.1f | S3b=%+6.1f | S3c=%+6.1f | S3d=%+6.1f | S3_SUM=%+6.1f | NON_S3=%+6.1f | K32_TOT=%+6.1f | iters=%+.3f\n",
+        xahead[0] - xself[0], xahead[1] - xself[1], xahead[2] - xself[2], xahead[3] - xself[3],
+        xahead[4] - xself[4], xahead[6] - xself[6], xahead[5] - xself[5], xahead[7] - xself[7]);
+    std::printf("[V102_XRAY_DELTA] SLIM-SELF319  | S3a=%+6.1f | S3b=%+6.1f | S3c=%+6.1f | S3d=%+6.1f | S3_SUM=%+6.1f | NON_S3=%+6.1f | K32_TOT=%+6.1f | iters=%+.3f\n",
         xslim[0] - xself[0], xslim[1] - xself[1], xslim[2] - xself[2], xslim[3] - xself[3],
         xslim[4] - xself[4], xslim[6] - xself[6], xslim[5] - xself[5], xslim[7] - xself[7]);
 

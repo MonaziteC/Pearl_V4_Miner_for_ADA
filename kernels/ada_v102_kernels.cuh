@@ -2,10 +2,10 @@
 // V102: attacks the measured CTRL_319 bottleneck (S3_a2_tri 54.5% + S0_StageBAR1 19.2%).
 //  - V102_SELF319: self-contained re-statement of the CTRL_319 K32 body on the original
 //    11,264 B/side tri_pack panels (control for compiler/re-statement effects).
-//  - V102_END:  SELF319 + single-I2F.RZ fast_tri_end (exact; replaces 2xI2F+FFMA.RZ+IMAD.WIDE).
-//  - V102_PRED: V102_END + branch-free predicated B5 classifier and predicated S1 peel.
+//  - V102_END:  SELF319 + single-I2FP.RZ fast_tri_end (exact; replaces 2xI2FP+FFMA.RZ+IMAD.WIDE).
+//  - V102_AHEAD: V102_END + 1-strip PackedTops AHEAD HMMA lookahead on 11,264 B/side panels.
 //  - V102_SLIM: 9,216 B/side tagless panels (V+U, W+E5M2, S1), 18,688 B SMEM, 4x E5M2 QMMA
-//    with 1-strip lookahead, replay from V+U in SMEM, cold raw-FP8 tiny path, PRED + fast end.
+//    with 1-strip lookahead, replay from V+U in SMEM, cold raw-FP8 tiny path, fast end.
 //  - XRAY template arms: 4 S3 sub-stage clock breakdown (anchor+F2I, B5+peel, replay, end).
 #pragma once
 #include <cstdint>
@@ -20,7 +20,7 @@ enum Arm : int {
     ARM_319 = 0,      // real CTRL_319 (registered ADA_V79_FN)
     ARM_SELF319 = 1,  // self-contained 319 body
     ARM_END = 2,      // + fast_tri_end
-    ARM_PRED = 3,     // + predicated B5/peel
+    ARM_AHEAD = 3,    // + 1-strip PackedTops AHEAD HMMA lookahead
     ARM_SLIM = 4      // tagless 9,216 B/side E5M2
 };
 
@@ -106,38 +106,6 @@ __device__ __forceinline__ void pending_pair_ctrl(
           "r"(b1.b[0]), "r"(b1.b[1]), "r"(b1.b[2]));
 }
 
-__device__ __forceinline__ void pending_pair_pred(
-    const ExpPlanes& a, const ExpPlanes& b0, const ExpPlanes& b1,
-    uint32_t pair, uint32_t& mask0, uint32_t& mask1) {
-    asm(
-        "{\n\t"
-        ".reg .b32 mag, cut, m0, m1, h0, h1;\n\t"
-        ".reg .pred c0,c1,d0,d1,e0,e1;\n\t"
-        "abs.f16x2 mag,%2;\n\t"
-        "mov.b32 cut,0x47004700; setp.ge.f16x2 d0|d1,mag,cut;\n\t"
-        "mov.b32 cut,0x46004600; setp.ge.f16x2 c0|c1,mag,cut;\n\t"
-        "mov.b32 cut,0x48804880; setp.ge.f16x2 e0|e1,mag,cut;\n\t"
-        "and.b32 m0,%4,%7;\n\t"
-        "and.b32 m1,%4,%10;\n\t"
-        "@!d0 lop3.b32 m0,%5,%8,m0,0x80;\n\t"
-        "@!d1 lop3.b32 m1,%5,%11,m1,0x80;\n\t"
-        "@!c0 mov.b32 m0,0;\n\t"
-        "@!c1 mov.b32 m1,0;\n\t"
-        "lop3.b32 h0,%3,%6,m0,0xfe;\n\t"
-        "lop3.b32 h1,%3,%9,m1,0xfe;\n\t"
-        "lop3.b32 m0,%3,%6,m0,0xe8;\n\t"
-        "lop3.b32 m1,%3,%9,m1,0xe8;\n\t"
-        "selp.b32 %0,h0,m0,e0;\n\t"
-        "selp.b32 %1,h1,m1,e1;\n\t"
-        "}"
-        : "=r"(mask0), "=r"(mask1)
-        : "r"(pair),
-          "r"(a.b[0]), "r"(a.b[1]), "r"(a.b[2]),
-          "r"(b0.b[0]), "r"(b0.b[1]), "r"(b0.b[2]),
-          "r"(b1.b[0]), "r"(b1.b[1]), "r"(b1.b[2]));
-}
-
-template<bool PRED>
 __device__ __forceinline__ uint32_t s1_peel(
     uint32_t m, uint32_t tiny, uint32_t sa, uint32_t sb, uint32_t clip, int32_t& low) {
     uint32_t out, neg;
@@ -148,12 +116,7 @@ __device__ __forceinline__ uint32_t s1_peel(
         "lop3.b32 %0,%3,t,%2,0xf2;\n\t"
         "mov.b32 %1,n; }"
         : "=r"(out), "=r"(neg) : "r"(m), "r"(tiny), "r"(sa), "r"(sb));
-    if constexpr (PRED) {
-        asm("{ .reg .pred p; setp.ne.u32 p,%1,0; @p add.s32 %0,%0,%2; }"
-            : "+r"(low) : "r"(neg), "r"(clip));
-    } else {
-        if (neg != 0u) low += int32_t(clip);
-    }
+    if (neg != 0u) low += int32_t(clip);
     return out;
 }
 
@@ -167,14 +130,13 @@ __device__ __forceinline__ uint32_t tri_end_ctrl(int32_t low, int32_t high, int3
     return __float_as_uint(__fmaf_rz(__uint2float_rn(v), 0x1p-32f, __int2float_rn(u)));
 }
 
-// Exact single-I2F replacement. With d=e&31 (clip=2^d-1) the original value is
-// RZ_fp32(((15360*high+low)>>d) - neg_j) * 2^(d-24); the low 9 bits of e are 128+d.
-// Bit-exact vs tri_end_ctrl over d=0..22, |result| up to 3.84e9 and dirty e[31:9].
-__device__ __forceinline__ uint32_t fast_tri_end(int32_t low, int32_t high, int32_t neg_j, uint32_t e) {
+// Exact single-I2FP replacement. With d=e&31 in 0..22 (clip=2^d-1) the original value is
+// RZ_fp32(((15360*high+low)>>d) - neg_j) * 2^(d-24). Because |res|<=3.84e9<2^32,
+// res_hi is guaranteed to be 0 or 0xffffffff, so res_hi IS neg_mask directly.
+__device__ __forceinline__ uint32_t fast_tri_end(int32_t low, int32_t high, int32_t neg_j, uint32_t d) {
     const long long q_raw = (long long)high * 15360ll + (long long)low;
     const uint32_t lo = uint32_t(q_raw);
     const int32_t hi = int32_t(q_raw >> 32);
-    const uint32_t d = e & 31u;
     uint32_t q_lo;
     asm("shf.r.wrap.b32 %0, %1, %2, %3;" : "=r"(q_lo) : "r"(lo), "r"(uint32_t(hi)), "r"(d));
     const int32_t q_hi = hi >> d;
@@ -183,30 +145,31 @@ __device__ __forceinline__ uint32_t fast_tri_end(int32_t low, int32_t high, int3
     asm("sub.cc.u32 %0, %2, %4;\n\tsubc.s32 %1, %3, %5;"
         : "=r"(res_lo), "=r"(res_hi)
         : "r"(q_lo), "r"(q_hi), "r"(uint32_t(neg_j)), "r"(neg_j >> 31));
-    const uint32_t neg_mask = uint32_t(res_hi >> 31);
+    const uint32_t neg_mask = uint32_t(res_hi);
     const uint32_t mag = (res_lo ^ neg_mask) - neg_mask;
     const uint32_t f = __float_as_uint(__uint2float_rz(mag));
-    return mag ? ((neg_mask & 0x80000000u) | (f + ((e - 152u) << 23))) : 0u;
+    return mag ? ((neg_mask & 0x80000000u) | (f + ((d - 24u) << 23))) : 0u;
 }
 
 // -------------------------------------------------------------------------
-// CTRL_319 a2_tri (tag replay) with optional fast end / predicated B5+peel.
+// CTRL_319 a2_tri (tag replay) with optional fast end / packed tops AHEAD.
 // xc[0]=S3a anchor+clip+F2I, xc[1]=S3b B5+peel, xc[2]=S3c replay, xc[3]=S3d end, xc[5]=iters
 // -------------------------------------------------------------------------
-template<bool FAST_END, bool PRED, bool XRAY>
+template<bool FAST_END, bool PACKED_TOPS, bool XRAY>
 __device__ __forceinline__ void a2_tri_319(
     bool raw, bool early_hi, uint32_t da, uint32_t db, uint32_t oa, uint32_t ob,
     const ExpPlanes& ap, const ExpPlanes& bp0, const ExpPlanes& bp1,
     uint32_t x0, uint32_t x1, uint32_t& p0, uint32_t& p1,
     int32_t lo0, int32_t hi0, int32_t lo1, int32_t hi1, uint32_t (&xc)[6]) {
-    uint32_t ck0 = 0;
+    uint32_t ck0 = 0; (void)ck0;
     if constexpr (XRAY) ck0 = xclock();
     uint32_t pair;
     asm("prmt.b32 %0,%1,%2,0x7632;" : "=r"(pair) : "r"(p0), "r"(p1));
     uint32_t e0, e1;
-    if (raw) {
+    if (raw || PACKED_TOPS) {
         uint32_t tops, mx;
-        asm("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(tops) : "r"(x0), "r"(x1));
+        if constexpr (PACKED_TOPS) tops = x0;
+        else asm("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(tops) : "r"(x0), "r"(x1));
         const uint32_t cut = (tops >> 3) + 0x40004000u;
         asm("{.reg .b32 mag; abs.f16x2 mag,%1; max.f16x2 %0,mag,%2;}" : "=r"(mx) : "r"(pair), "r"(cut));
         if (early_hi) {
@@ -220,22 +183,22 @@ __device__ __forceinline__ void a2_tri_319(
         e0 = __float_as_uint(fmaxf(fabsf(__uint_as_float(p0)), __uint_as_float(x0))) >> 23;
         e1 = __float_as_uint(fmaxf(fabsf(__uint_as_float(p1)), __uint_as_float(x1))) >> 23;
     }
-    uint32_t clip0, clip1;
+    uint32_t clip0, clip1, d01 = 0;
     int32_t pre0, pre1;
     asm volatile("bmsk.wrap.b32 %0,0,%1;" : "=r"(clip0) : "r"(e0));
     asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre0) : "f"(__uint_as_float(p0 - ((e0 + 104u) << 23))));
     asm volatile("bmsk.wrap.b32 %0,0,%1;" : "=r"(clip1) : "r"(e1));
     asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre1) : "f"(__uint_as_float(p1 - ((e1 + 104u) << 23))));
-    uint32_t ck1 = 0;
+    if constexpr (FAST_END) d01 = (e0 & 31u) | ((e1 & 31u) << 8);
+    uint32_t ck1 = 0; (void)ck1;
     if constexpr (XRAY) { ck1 = xclock(); xc[0] += ck1 - ck0; }
 
     uint32_t m0, m1;
-    if constexpr (PRED) pending_pair_pred(ap, bp0, bp1, pair, m0, m1);
-    else                pending_pair_ctrl(ap, bp0, bp1, pair, m0, m1);
+    pending_pair_ctrl(ap, bp0, bp1, pair, m0, m1);
     const uint32_t ta = ap.b[2] & ~ap.b[1];
-    m0 = s1_peel<PRED>(m0, ta | (bp0.b[2] & ~bp0.b[1]), ap.b[3], bp0.b[3], clip0, lo0);
-    m1 = s1_peel<PRED>(m1, ta | (bp1.b[2] & ~bp1.b[1]), ap.b[3], bp1.b[3], clip1, lo1);
-    uint32_t ck2 = 0;
+    m0 = s1_peel(m0, ta | (bp0.b[2] & ~bp0.b[1]), ap.b[3], bp0.b[3], clip0, lo0);
+    m1 = s1_peel(m1, ta | (bp1.b[2] & ~bp1.b[1]), ap.b[3], bp1.b[3], clip1, lo1);
+    uint32_t ck2 = 0; (void)ck2;
     if constexpr (XRAY) { ck2 = xclock(); xc[1] += ck2 - ck1; }
 
     while (m0 | m1) {
@@ -274,17 +237,17 @@ __device__ __forceinline__ void a2_tri_319(
             : "r"(da), "r"(db), "r"(clip0), "r"(clip1), "r"(m0 | m1), "r"(oa), "r"(ob)
             : "memory");
     }
-    uint32_t ck3 = 0;
+    uint32_t ck3 = 0; (void)ck3;
     if constexpr (XRAY) { ck3 = xclock(); xc[2] += ck3 - ck2; }
     if constexpr (FAST_END) {
-        p0 = fast_tri_end(lo0, hi0, pre0, e0);
-        p1 = fast_tri_end(lo1, hi1, pre1, e1);
+        p0 = fast_tri_end(lo0, hi0, pre0, d01 & 31u);
+        asm volatile("" : "+r"(p0));
+        p1 = fast_tri_end(lo1, hi1, pre1, d01 >> 8);
     } else {
         p0 = tri_end_ctrl(lo0, hi0, pre0, clip0);
         p1 = tri_end_ctrl(lo1, hi1, pre1, clip1);
     }
     if constexpr (XRAY) {
-        // Make the end-stage results observable before the stop stamp.
         asm volatile("" :: "r"(p0), "r"(p1));
         xc[3] += xclock() - ck3;
     }
@@ -363,7 +326,7 @@ __device__ __forceinline__ void v102_flush_xray(const uint32_t (&xc)[6], unsigne
 // 319-body scan on the original 11,264 B/side tri_pack panels.
 // Signature shared with V102_SLIM: raw_a/raw_b/fb_count unused here.
 // =========================================================================
-template<bool FAST_END, bool PRED, bool XRAY>
+template<bool FAST_END, bool AHEAD, bool XRAY>
 __global__ __launch_bounds__(256, 3) void v102_scan_319(
     const uint8_t* __restrict__ pack_a,
     const uint8_t* __restrict__ pack_b,
@@ -412,7 +375,7 @@ __global__ __launch_bounds__(256, 3) void v102_scan_319(
     uint32_t xc[6] = {};
 
     for (int s = 0; s < 128; ++s) {
-        uint32_t ck_iter = 0;
+        uint32_t ck_iter = 0; (void)ck_iter;
         if constexpr (XRAY) ck_iter = xclock();
         {
             const uint8_t* panel = (pc >> 31) ? pack_b : pack_a;
@@ -447,36 +410,80 @@ __global__ __launch_bounds__(256, 3) void v102_scan_319(
         };
 
         AFrag aq[5];
+        if constexpr (AHEAD) {
+            struct AnchorTops { uint32_t pair0, pair1; };
+            aq[3] = v70_a_matrix<0>(tag_a);
+            aq[4] = v70_a_matrix<32>(tag_a);
+            auto pack_anchor_tops = [&](int jj) {
+                float a[4] = {};
+                hmma_bf16(aq[3], bsingle(tag_b + 128u * unsigned(jj)), a);
+                hmma_bf16(aq[4], bsingle(tag_b + 128u * unsigned(jj) + 32u), a);
+                AnchorTops out;
+                asm volatile("prmt.b32 %0,%1,%2,0x7f3b;"
+                    : "=r"(out.pair0) : "r"(__float_as_uint(a[0])), "r"(__float_as_uint(a[1])));
+                asm volatile("prmt.b32 %0,%1,%2,0x7f3b;"
+                    : "=r"(out.pair1) : "r"(__float_as_uint(a[2])), "r"(__float_as_uint(a[3])));
+                return out;
+            };
+            AnchorTops cur = pack_anchor_tops(0);
 #pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            float anchors[4] = {};
-            int vv[4] = {}, uu[4] = {}, mm[4] = {};
-            if (j == 0) aq[3] = v70_a_matrix<0>(tag_a);
-            hmma_bf16(aq[3], bsingle(tag_b + 128u * unsigned(j)), anchors);
-            if (j == 0) aq[4] = v70_a_matrix<32>(tag_a);
-            hmma_bf16(aq[4], bsingle(tag_b + 128u * unsigned(j) + 32u), anchors);
+            for (int j = 0; j < 4; ++j) {
+                int vv[4] = {}, uu[4] = {}, mm[4] = {};
+                if (j == 0) aq[0] = v70_a_matrix<0>(av);
+                adj_mma8(aq[0], bsingle(bv + 128u * unsigned(j)), vv);
+                if (j == 0) aq[1] = v70_a_matrix<32>(av);
+                adj_mma8(aq[1], bsingle(bv + 32u + 128u * unsigned(j)), uu);
+#pragma unroll
+                for (int i = 0; i < 4; ++i) mm[i] = vv[i];
+                if (j == 0) aq[2] = v70_a_matrix<0>(aw);
+                adj_mma8(aq[2], bsingle(bw + 128u * unsigned(j)), mm);
+#pragma unroll
+                for (int i = 0; i < 4; ++i) asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
 
-            if (j == 0) aq[0] = v70_a_matrix<0>(av);
-            adj_mma8(aq[0], bsingle(bv + 128u * unsigned(j)), vv);
-            if (j == 0) aq[1] = v70_a_matrix<32>(av);
-            adj_mma8(aq[1], bsingle(bv + 32u + 128u * unsigned(j)), uu);
+                const ExpPlanes bp0 = a2p(db0 + unsigned(j) * 128u + delta);
+                const ExpPlanes bp1 = a2p(db0 + unsigned(j) * 128u + 1040u + delta);
+                a2_tri_319<FAST_END, true, XRAY>(true, false, da0, db0, 0u, unsigned(j) * 128u,
+                    a2p(da0 + delta), bp0, bp1, cur.pair0, 0u,
+                    prev[j][0], prev[j][1], 64 * vv[0], mm[0], 64 * vv[1], mm[1], xc);
+                AnchorTops nxt{};
+                if (j < 3) nxt = pack_anchor_tops(j + 1);
+                a2_tri_319<FAST_END, true, XRAY>(true, j == 0, da0, db0, 128u, unsigned(j) * 128u,
+                    a2p(da0 + 128u + delta), bp0, bp1, cur.pair1, 0u,
+                    prev[j][2], prev[j][3], 64 * vv[2], mm[2], 64 * vv[3], mm[3], xc);
+                if (j < 3) cur = nxt;
+            }
+        } else {
 #pragma unroll
-            for (int i = 0; i < 4; ++i) mm[i] = vv[i];
-            if (j == 0) aq[2] = v70_a_matrix<0>(aw);
-            adj_mma8(aq[2], bsingle(bw + 128u * unsigned(j)), mm);
-#pragma unroll
-            for (int i = 0; i < 4; ++i) asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
+            for (int j = 0; j < 4; ++j) {
+                float anchors[4] = {};
+                int vv[4] = {}, uu[4] = {}, mm[4] = {};
+                if (j == 0) aq[3] = v70_a_matrix<0>(tag_a);
+                hmma_bf16(aq[3], bsingle(tag_b + 128u * unsigned(j)), anchors);
+                if (j == 0) aq[4] = v70_a_matrix<32>(tag_a);
+                hmma_bf16(aq[4], bsingle(tag_b + 128u * unsigned(j) + 32u), anchors);
 
-            const ExpPlanes bp0 = a2p(db0 + unsigned(j) * 128u + delta);
-            const ExpPlanes bp1 = a2p(db0 + unsigned(j) * 128u + 1040u + delta);
+                if (j == 0) aq[0] = v70_a_matrix<0>(av);
+                adj_mma8(aq[0], bsingle(bv + 128u * unsigned(j)), vv);
+                if (j == 0) aq[1] = v70_a_matrix<32>(av);
+                adj_mma8(aq[1], bsingle(bv + 32u + 128u * unsigned(j)), uu);
 #pragma unroll
-            for (int q = 0; q < 4; q += 2) {
-                const bool use_xh = (j == 3 || q == 2);
-                const uint32_t x0 = use_xh ? __float_as_uint(anchors[q]) : (__float_as_uint(anchors[q]) >> 3) | (1u << 30);
-                const uint32_t x1 = use_xh ? __float_as_uint(anchors[q + 1]) : (__float_as_uint(anchors[q + 1]) >> 3) | (1u << 30);
-                a2_tri_319<FAST_END, PRED, XRAY>(use_xh, j == 0 && q == 2, da0, db0, unsigned(q) * 64u, unsigned(j) * 128u,
-                    a2p(da0 + unsigned(q) * 64u + delta), bp0, bp1, x0, x1,
-                    prev[j][q], prev[j][q + 1], 64 * vv[q], mm[q], 64 * vv[q + 1], mm[q + 1], xc);
+                for (int i = 0; i < 4; ++i) mm[i] = vv[i];
+                if (j == 0) aq[2] = v70_a_matrix<0>(aw);
+                adj_mma8(aq[2], bsingle(bw + 128u * unsigned(j)), mm);
+#pragma unroll
+                for (int i = 0; i < 4; ++i) asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
+
+                const ExpPlanes bp0 = a2p(db0 + unsigned(j) * 128u + delta);
+                const ExpPlanes bp1 = a2p(db0 + unsigned(j) * 128u + 1040u + delta);
+#pragma unroll
+                for (int q = 0; q < 4; q += 2) {
+                    const bool use_xh = (j == 3 || q == 2);
+                    const uint32_t x0 = use_xh ? __float_as_uint(anchors[q]) : (__float_as_uint(anchors[q]) >> 3) | (1u << 30);
+                    const uint32_t x1 = use_xh ? __float_as_uint(anchors[q + 1]) : (__float_as_uint(anchors[q + 1]) >> 3) | (1u << 30);
+                    a2_tri_319<FAST_END, false, XRAY>(use_xh, j == 0 && q == 2, da0, db0, unsigned(q) * 64u, unsigned(j) * 128u,
+                        a2p(da0 + unsigned(q) * 64u + delta), bp0, bp1, x0, x1,
+                        prev[j][q], prev[j][q + 1], 64 * vv[q], mm[q], 64 * vv[q + 1], mm[q + 1], xc);
+                }
             }
         }
         __syncthreads();
@@ -614,7 +621,7 @@ __device__ __forceinline__ void a2_tri_slim(
     int32_t lo0, int32_t hi0, int32_t lo1, int32_t hi1,
     const uint8_t* __restrict__ raw_a, const uint8_t* __restrict__ raw_b, unsigned s,
     uint32_t* fb_count, uint32_t (&xc)[6]) {
-    uint32_t ck0 = 0;
+    uint32_t ck0 = 0; (void)ck0;
     if constexpr (XRAY) ck0 = xclock();
     uint32_t pair;
     asm("prmt.b32 %0,%1,%2,0x7632;" : "=r"(pair) : "r"(p0), "r"(p1));
@@ -637,8 +644,15 @@ __device__ __forceinline__ void a2_tri_slim(
         "selp.u32 %0,1,0,f; }"
         : "=r"(any_fb) : "r"(mx));
     if (__builtin_expect(any_fb != 0u, 0)) {
-        if ((mx & 0xffffu) < 0x4280u) e0 = slim_fallback_e<COUNT_FB>(da + oa, db + ob, p0, fb_count);
-        if ((mx >> 16) < 0x4280u)     e1 = slim_fallback_e<COUNT_FB>(da + oa, db + ob + 1040u, p1, fb_count);
+#pragma unroll 1
+        for (int c = 0; c < 2; ++c) {
+            const uint32_t h = c ? (mx >> 16) : (mx & 0xffffu);
+            if (h < 0x4280u) {
+                const uint32_t ec = slim_fallback_e<COUNT_FB>(
+                    da + oa, db + ob + (c ? 1040u : 0u), c ? p1 : p0, fb_count);
+                if (c) e1 = ec; else e0 = ec;
+            }
+        }
     }
     uint32_t clip0, clip1;
     int32_t pre0, pre1;
@@ -646,17 +660,18 @@ __device__ __forceinline__ void a2_tri_slim(
     asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre0) : "f"(__uint_as_float(p0 - ((e0 + 104u) << 23))));
     asm volatile("bmsk.wrap.b32 %0,0,%1;" : "=r"(clip1) : "r"(e1));
     asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre1) : "f"(__uint_as_float(p1 - ((e1 + 104u) << 23))));
-    uint32_t ck1 = 0;
+    const uint32_t d01 = (e0 & 31u) | ((e1 & 31u) << 8);
+    uint32_t ck1 = 0; (void)ck1;
     if constexpr (XRAY) { ck1 = xclock(); xc[0] += ck1 - ck0; }
 
     uint32_t m0, m1;
-    pending_pair_pred(ap, bp0, bp1, pair, m0, m1);
+    pending_pair_ctrl(ap, bp0, bp1, pair, m0, m1);
     const uint32_t ta = ap.b[2] & ~ap.b[1];
     const uint32_t tn0 = ta | (bp0.b[2] & ~bp0.b[1]);
     const uint32_t tn1 = ta | (bp1.b[2] & ~bp1.b[1]);
-    m0 = s1_peel<true>(m0, tn0, ap.b[3], bp0.b[3], clip0, lo0);
-    m1 = s1_peel<true>(m1, tn1, ap.b[3], bp1.b[3], clip1, lo1);
-    uint32_t ck2 = 0;
+    m0 = s1_peel(m0, tn0, ap.b[3], bp0.b[3], clip0, lo0);
+    m1 = s1_peel(m1, tn1, ap.b[3], bp1.b[3], clip1, lo1);
+    uint32_t ck2 = 0; (void)ck2;
     if constexpr (XRAY) { ck2 = xclock(); xc[1] += ck2 - ck1; }
 
     while (m0 | m1) {
@@ -686,10 +701,11 @@ __device__ __forceinline__ void a2_tri_slim(
         }
         if (choose) lo1 += int32_t(z); else lo0 += int32_t(z);
     }
-    uint32_t ck3 = 0;
+    uint32_t ck3 = 0; (void)ck3;
     if constexpr (XRAY) { ck3 = xclock(); xc[2] += ck3 - ck2; }
-    p0 = fast_tri_end(lo0, hi0, pre0, e0);
-    p1 = fast_tri_end(lo1, hi1, pre1, e1);
+    p0 = fast_tri_end(lo0, hi0, pre0, d01 & 31u);
+    asm volatile("" : "+r"(p0));
+    p1 = fast_tri_end(lo1, hi1, pre1, d01 >> 8);
     if constexpr (XRAY) {
         asm volatile("" :: "r"(p0), "r"(p1));
         xc[3] += xclock() - ck3;
@@ -749,7 +765,7 @@ __global__ __launch_bounds__(256, 3) void v102_scan_slim(
     uint32_t xc[6] = {};
 
     for (int s = 0; s < 128; ++s) {
-        uint32_t ck_iter = 0;
+        uint32_t ck_iter = 0; (void)ck_iter;
         if constexpr (XRAY) ck_iter = xclock();
         {
             const uint8_t* panel = (pc >> 31) ? pack_b : pack_a;
