@@ -11,7 +11,7 @@
    - Self-contained re-statement of `CTRL_319`'s non-AHEAD K32 body in `v102_scan_319<false,false,false>` to isolate compiler/re-statement effects before attributing deltas to `fast_tri_end` or predicated B5.
 2. **`V102_END` (Isolated `S3d` attack on `V102_SELF319`, `11,264 B/side`)**:
    - Replaces `a2_tri_end` (`3932160ll*high + 256ll*low + neg_j*nrc`, `2× I2FP` + `FFMA.RZ` + `2× IMAD.WIDE`) with `fast_tri_end`:
-     `q = (15360ll * high + low) >> d - neg_j` (`d = e & 31`), `mag = |q| < 3.84e9 < 2^32`, `f = __uint2float_rz(mag)`, `result = mag ? (sign | (f + ((d - 24u) << 23))) : 0u`. Uses `res_hi` directly as `neg_mask`, packs `(d0, d1)` into one register across replay, and fences `p0` before `p1` to keep 0 spill at 80 regs.
+     `d = popc(clip)` (`clip = 2^d - 1`, `d = e & 31` in `0..22`), `q = (15360ll * high + low) >> d - neg_j`, `mag = |q| < 3.84e9 < 2^32`, `result = (sign & 0x80000000) | (__uint2float_rz(mag) * 2^(d-24))`. Uses `res_hi` directly as `neg_mask` and exact power-of-2 `FMUL.RZ` (`(d + 103) << 23`) to handle `mag == 0` with zero predicates, zero extra live registers across replay, full `aq[4]` caching (`25` `LDSM`), and 0 spill at 80 regs.
    - Cuts **16 quarter-rate `I2FP`** (`32 -> 16`), **16 `FFMA.RZ`** (`16 -> 0`), **16 `nrc` `IMAD`**, and **16 64-bit `neg_j*nrc` multiplies** per warp per K32 with 0 extra bytes and 0 fallback risk.
    - Exhaustively verified bit-exact against `a2_tri_end` across 69,000 extreme + random cases (`d=0..22`, up to `±3.84e9`, sign flips, zero).
 3. **`V102_AHEAD` (`V102_END` + 1-strip `PackedTops AHEAD` HMMA lookahead, `11,264 B/side`)**:
