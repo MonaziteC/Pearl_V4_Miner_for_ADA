@@ -69,5 +69,22 @@
 ## Decision
 - **`APPROVE_FOR_TEST`** (user explicitly authorized V100 combined build of P1, P2, P3 with matched Windows DLL + EXE for RTX 4070 SUPER evaluation).
 
-## After execution
-- Pending RTX 4070 SUPER hardware logs from user test of V100 package.
+## After execution (RTX 4070 SUPER SM89, commit `1cd4a61f`)
+- **Step 1 (`[V100_STEP1_E5M2_HW]`)**: **PASS** — `cells=32768`, `fast_exact=28544`, `fb_pearl=0/16384`, `fb_boundary=1984`, `fb_uniform=2240/12288`, `errors=0`. All 5 exponent bands `d=5..9` matched `[120..125] .. [152..157]` (`ok=1`). SM89 native `E5M2` spacing-8 `QMMA` anchor theorem is hardware-verified.
+- **Step 2 (`[V100_STEP2_GATE]`)**: **PASS** — All 4 V100 arms matched `CTRL_319` + 16 scalar CPU oracle tiles on `32,000` tiles (`256,000` digest words, `diff_words=0`, `hits=125/125`, `nodig_hits=125`). All kernels verified `regs=80`, `local=0`, `max_blocks_per_sm=3`.
+- **Step 3 (`[V100_STEP3_ABBA]`, 6 rounds / 12 samples per arm, `1600x10240x4096` Pearl-dist warm same-clock)**:
+  | ARM | packA_ms | packB_ms | scan_ms | full_ms | scan_TMAC | full_TMAC | vs_319 | real_fb |
+  |---|---:|---:|---:|---:|---:|---:|---:|---:|
+  | `CTRL_319` | 0.0968 | 0.5740 | 9.0936 | 9.1924 | 7.3798 | 7.3004 | +0.00% | 0 |
+  | `V100_P1` | 0.0829 | 0.4849 | 10.5907 | 10.6742 | 6.3366 | 6.2870 | -13.88% | 4 |
+  | `V100_P1_P3` | 0.0819 | 0.4817 | 10.8580 | 10.9420 | 6.1806 | 6.1332 | -15.99% | 4 |
+  | `V100_P1_WF_P3` | 0.0676 | 0.3962 | 11.6352 | 11.7038 | 5.7677 | 5.7339 | -21.46% | 4 |
+  | `V100_P2_P3` | 0.0742 | 0.4511 | 21.0811 | 21.1574 | 3.1834 | 3.1719 | -56.55% | 0 |
+- **Decision**: **`PARK`** for all 4 V100 standalone-rewrite scan arms (failed ≥ +3% stop criterion). Retain `E5M2 QMMA` hardware theorem (`real_fb=4/524.3M` = `7.6e-9`) and faster packers (`-15%..-30%`).
+- **Root-cause diagnosis**:
+  1. `V100_P1_WF_P3` (-6.5% vs `V100_P1_P3` despite -25% SMEM/LDGSTS) proves the K32 loop is **ALU/issue/L1-latency bound, NOT DRAM/SMEM-bandwidth bound**.
+  2. `V100_P1` lost `+1.50 ms` vs `CTRL_319` because its rewrite discarded 4 core `CTRL_319` strengths: (a) moved `s1` (`xplanes`) out of SMEM to global `__ldg` (16 `LDG.128`/warp/K32) while 100 KiB SMEM carveout shrank L1 to 28 KiB and `cp.async.ca` evicted `s1` every K32; (b) unpaired `j=0..3` doubled A-side `LDSM` (32 vs 20 `LDSM`); (c) Tagless `4×LDS.S8 + 240*u+v` replay + 64-bit pointer IMADs + 8 `VOTE.ANY` fallback checks inflated static SASS to 3,536 vs 2,096; (d) double buffering paid L1 starvation for memory latency that was not the bottleneck.
+  3. `V100_P1_P3` lost `+0.267 ms` vs `V100_P1` due to `Branchless-S1` extra `selp/or/VOTE.ANY` instructions (and/or `single_pass_tile`).
+  4. `V100_P2_P3` (`21.08 ms`, -56.6%) hit the warp-level probability trap: `P(|P|<2^10) = 6.26%` per cell becomes `1 - (1 - 0.0626)^64 = 98.4%` per 32-lane warp (64 cells), causing 98.4% of warps to execute the slow bitmask cascade every `(j,q)`.
+  5. **Actionable next step**: Graft `4× E5M2 QMMA` directly onto `CTRL_319`'s verbatim 709-instruction body (keeping `xplanes` in SMEM, paired `j=0,2`, `2×LDS.U16` fast tag replay, 0 global `LDG`, `pc319/pd319`) to isolate pure `-192 TC cyc` / `-4 LDSM` gain without non-TC regressions.
+
