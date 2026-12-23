@@ -6,11 +6,8 @@
 #include "scan_abi.cuh"
 #include "scan_shared_ops.cuh"
 #include "ada_v70_matrix.cuh"
-#include "ada_v73_anchor.cuh"
 #include "ada_v74_valuation.h"
-#include "ada_v75_pack.cuh"
 #include "ada_v79_mode.h"
-#include "ada_v79_pairs.cuh"
 #define ADA_V101_DEFINE_KERNELS 1
 #include "ada_v101_kernels.cuh"
 #include <algorithm>

@@ -22,8 +22,27 @@ enum Arm : int {
 
 #if defined(__CUDACC__) && defined(ADA_V101_DEFINE_KERNELS)
 
+__device__ __forceinline__ uint32_t smem_addr(const void* p) {
+    return uint32_t(__cvta_generic_to_shared(p));
+}
+
 __device__ __forceinline__ void cp_async16(uint32_t dst_smem, const uint8_t* src_glob) {
     asm volatile("cp.async.ca.shared.global [%0], [%1], 16;" :: "r"(dst_smem), "l"(src_glob) : "memory");
+}
+
+__device__ __forceinline__ BFrag bsingle(uint32_t addr) {
+    BFrag b;
+    asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0,%1}, [%2];"
+        : "=r"(b.v[0]), "=r"(b.v[1]) : "r"(addr) : "memory");
+    return b;
+}
+
+__device__ __forceinline__ void hmma_bf16(const AFrag& a, const BFrag& b, float (&d)[4]) {
+    asm volatile(
+        "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
+        "{%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};"
+        : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
+        : "r"(a.v[0]), "r"(a.v[1]), "r"(a.v[2]), "r"(a.v[3]), "r"(b.v[0]), "r"(b.v[1]));
 }
 
 __device__ __forceinline__ void e5m2_qmma(const AFrag& a, const BFrag& b, float (&d)[4]) {
@@ -32,6 +51,68 @@ __device__ __forceinline__ void e5m2_qmma(const AFrag& a, const BFrag& b, float 
         "{%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};"
         : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
         : "r"(a.v[0]), "r"(a.v[1]), "r"(a.v[2]), "r"(a.v[3]), "r"(b.v[0]), "r"(b.v[1]));
+}
+
+__device__ __forceinline__ void pending_pair(
+    const ExpPlanes& a, const ExpPlanes& b0, const ExpPlanes& b1,
+    uint32_t pair, uint32_t& mask0, uint32_t& mask1) {
+    asm volatile(
+        "{\n\t"
+        ".reg .b32 mag, cut, m0, m1;\n\t"
+        ".reg .pred c0,c1,d0,d1,e0,e1;\n\t"
+        "abs.f16x2 mag,%2;\n\t"
+        "mov.b32 cut,0x47004700; setp.ge.f16x2 d0|d1,mag,cut;\n\t"
+        "and.b32 m0,%4,%7;\n\t"
+        "and.b32 m1,%4,%10;\n\t"
+        "@d0 bra V101D0;\n\t"
+        "lop3.b32 m0,%5,%8,m0,0x80;\n\t"
+        "V101D0: @d1 bra V101D1;\n\t"
+        "lop3.b32 m1,%5,%11,m1,0x80;\n\t"
+        "V101D1: \n\t"
+        "mov.b32 cut,0x46004600; setp.ge.f16x2 c0|c1,mag,cut;\n\t"
+        "@!c0 mov.b32 m0,0;\n\t"
+        "@!c1 mov.b32 m1,0;\n\t"
+        "mov.b32 cut,0x48804880; setp.ge.f16x2 e0|e1,mag,cut;\n\t"
+        "@e0 bra V101H0;\n\t"
+        "lop3.b32 m0,%3,%6,m0,0xe8;\n\t"
+        "bra V101N0;\n\t"
+        "V101H0: lop3.b32 m0,%3,%6,m0,0xfe;\n\t"
+        "V101N0: @e1 bra V101H1;\n\t"
+        "lop3.b32 m1,%3,%9,m1,0xe8;\n\t"
+        "bra V101N1;\n\t"
+        "V101H1: lop3.b32 m1,%3,%9,m1,0xfe;\n\t"
+        "V101N1: \n\t"
+        "mov.b32 %0,m0;\n\t"
+        "mov.b32 %1,m1;\n\t"
+        "}"
+        : "=r"(mask0), "=r"(mask1)
+        : "r"(pair),
+          "r"(a.b[0]), "r"(a.b[1]), "r"(a.b[2]),
+          "r"(b0.b[0]), "r"(b0.b[1]), "r"(b0.b[2]),
+          "r"(b1.b[0]), "r"(b1.b[1]), "r"(b1.b[2]));
+}
+
+__device__ __forceinline__ uint32_t s1_peel(
+    uint32_t m, uint32_t tiny, uint32_t sa, uint32_t sb, uint32_t clip, int32_t& low) {
+    uint32_t out, neg;
+    asm("{ .reg .u32 t,s,n;\n\t"
+        "sub.u32 t,0,%2;\n\t"
+        "lop3.b32 s,t,%4,%5,0x60;\n\t"
+        "and.b32 n,s,%2;\n\t"
+        "lop3.b32 %0,%3,t,%2,0xf2;\n\t"
+        "mov.b32 %1,n; }"
+        : "=r"(out), "=r"(neg) : "r"(m), "r"(tiny), "r"(sa), "r"(sb));
+    if (neg != 0u) low += int32_t(clip);
+    return out;
+}
+
+__device__ __forceinline__ uint32_t tri_end(int32_t low, int32_t high, int32_t neg_j, uint32_t clip) {
+    int32_t nrc;
+    asm volatile("mad.lo.s32 %0,%1,-256,-256;" : "=r"(nrc) : "r"(int32_t(clip)));
+    const long long q = 3932160ll * high + 256ll * low + (long long)neg_j * nrc;
+    const int32_t u = int32_t(q >> 32);
+    const uint32_t v = uint32_t(q) & uint32_t(nrc);
+    return __float_as_uint(__fmaf_rz(__uint2float_rn(v), 0x1p-32f, __int2float_rn(u)));
 }
 
 // Zero-global-load cold fallback (fires on ~7.6e-9 of Pearl cells):
@@ -61,44 +142,50 @@ __device__ __forceinline__ uint32_t smem_tag_fallback_e(
 
 // Verbatim CTRL_319 a2_tri with ONLY cut constant changed 0x40004000 -> 0x3b003b00
 // plus exact 0x42804280 SMEM-tag cold fallback!
-template<bool PACKED_TOPS, bool COUNT_FB>
+template<bool PACKED_TOPS, bool COUNT_FB, bool E5M2_MODE = true>
 __device__ __forceinline__ void a2_tri_e5m2(
-    bool early_hi, uint32_t da, uint32_t db, uint32_t oa, uint32_t ob,
+    bool raw_or_packed, bool early_hi, uint32_t da, uint32_t db, uint32_t oa, uint32_t ob,
     const ExpPlanes& ap, const ExpPlanes& bp0, const ExpPlanes& bp1,
     uint32_t x0, uint32_t x1, uint32_t& p0, uint32_t& p1,
     int32_t lo0, int32_t hi0, int32_t lo1, int32_t hi1,
     uint32_t* fb_count) {
 
-    uint32_t pair, tops, mx;
+    uint32_t pair;
     asm("prmt.b32 %0,%1,%2,0x7632;" : "=r"(pair) : "r"(p0), "r"(p1));
-    if constexpr (PACKED_TOPS) {
-        tops = x0;
-    } else {
-        asm("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(tops) : "r"(x0), "r"(x1));
-    }
-    const uint32_t cut = (tops >> 3) + 0x3b003b00u;
-    asm("{.reg .b32 mag; abs.f16x2 mag,%1; max.f16x2 %0,mag,%2;}"
-        : "=r"(mx) : "r"(pair), "r"(cut));
-
     uint32_t e0, e1;
-    if (early_hi) {
-        asm volatile("shf.r.clamp.b32 %0,%1,%2,7;" : "=r"(e0) : "r"(mx), "r"(uint32_t(hi0)));
-        asm volatile("shf.r.clamp.b32 %0,%1,%2,23;" : "=r"(e1) : "r"(mx), "r"(uint32_t(hi1)));
+    if (E5M2_MODE || raw_or_packed) {
+        uint32_t tops, mx;
+        if constexpr (PACKED_TOPS) {
+            tops = x0;
+        } else {
+            asm("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(tops) : "r"(x0), "r"(x1));
+        }
+        const uint32_t cut = (tops >> 3) + (E5M2_MODE ? 0x3b003b00u : 0x40004000u);
+        asm("{.reg .b32 mag; abs.f16x2 mag,%1; max.f16x2 %0,mag,%2;}"
+            : "=r"(mx) : "r"(pair), "r"(cut));
+        if (early_hi) {
+            asm volatile("shf.r.clamp.b32 %0,%1,%2,7;" : "=r"(e0) : "r"(mx), "r"(uint32_t(hi0)));
+            asm volatile("shf.r.clamp.b32 %0,%1,%2,23;" : "=r"(e1) : "r"(mx), "r"(uint32_t(hi1)));
+        } else {
+            e0 = mx >> 7;
+            e1 = mx >> 23;
+        }
+        if constexpr (E5M2_MODE) {
+            uint32_t fb_flags;
+            asm("{ .reg .b32 th; .reg .pred f0,f1;\n\t"
+                "  mov.b32 th, 0x42804280;\n\t"
+                "  setp.lt.f16x2 f0|f1, %1, th;\n\t"
+                "  selp.u32 %0, 1, 0, f0;\n\t"
+                "  @f1 or.b32 %0, %0, 2; }"
+                : "=r"(fb_flags) : "r"(mx));
+            if (__builtin_expect(__any_sync(0xffffffffu, fb_flags != 0u), 0)) {
+                if (fb_flags & 1u) e0 = smem_tag_fallback_e<COUNT_FB>(da + oa, db + ob, p0, fb_count);
+                if (fb_flags & 2u) e1 = smem_tag_fallback_e<COUNT_FB>(da + oa, db + ob + 1040u, p1, fb_count);
+            }
+        }
     } else {
-        e0 = mx >> 7;
-        e1 = mx >> 23;
-    }
-
-    uint32_t fb_flags;
-    asm("{ .reg .b32 th; .reg .pred f0,f1;\n\t"
-        "  mov.b32 th, 0x42804280;\n\t"
-        "  setp.lt.f16x2 f0|f1, %1, th;\n\t"
-        "  selp.u32 %0, 1, 0, f0;\n\t"
-        "  @f1 or.b32 %0, %0, 2; }"
-        : "=r"(fb_flags) : "r"(mx));
-    if (__builtin_expect(__any_sync(0xffffffffu, fb_flags != 0u), 0)) {
-        if (fb_flags & 1u) e0 = smem_tag_fallback_e<COUNT_FB>(da + oa, db + ob, p0, fb_count);
-        if (fb_flags & 2u) e1 = smem_tag_fallback_e<COUNT_FB>(da + oa, db + ob + 1040u, p1, fb_count);
+        e0 = __float_as_uint(fmaxf(fabsf(__uint_as_float(p0)), __uint_as_float(x0))) >> 23;
+        e1 = __float_as_uint(fmaxf(fabsf(__uint_as_float(p1)), __uint_as_float(x1))) >> 23;
     }
 
     uint32_t clip0, clip1;
@@ -109,10 +196,10 @@ __device__ __forceinline__ void a2_tri_e5m2(
     asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre1) : "f"(__uint_as_float(p1 - ((e1 + 104u) << 23))));
 
     uint32_t m0, m1;
-    a2_tri_pending_pair(ap, bp0, bp1, pair, m0, m1);
+    pending_pair(ap, bp0, bp1, pair, m0, m1);
     const uint32_t ta = ap.b[2] & ~ap.b[1];
-    m0 = a2_s1_peel(m0, ta | (bp0.b[2] & ~bp0.b[1]), ap.b[3], bp0.b[3], clip0, lo0);
-    m1 = a2_s1_peel(m1, ta | (bp1.b[2] & ~bp1.b[1]), ap.b[3], bp1.b[3], clip1, lo1);
+    m0 = s1_peel(m0, ta | (bp0.b[2] & ~bp0.b[1]), ap.b[3], bp0.b[3], clip0, lo0);
+    m1 = s1_peel(m1, ta | (bp1.b[2] & ~bp1.b[1]), ap.b[3], bp1.b[3], clip1, lo1);
 
     while (m0 | m1) {
         asm volatile(
@@ -149,8 +236,8 @@ __device__ __forceinline__ void a2_tri_e5m2(
             : "r"(da), "r"(db), "r"(clip0), "r"(clip1), "r"(m0 | m1), "r"(oa), "r"(ob)
             : "memory");
     }
-    p0 = a2_tri_end(lo0, hi0, pre0, clip0);
-    p1 = a2_tri_end(lo1, hi1, pre1, clip1);
+    p0 = tri_end(lo0, hi0, pre0, clip0);
+    p1 = tri_end(lo1, hi1, pre1, clip1);
 }
 
 // =========================================================================
@@ -252,8 +339,8 @@ __global__ __launch_bounds__(256, 3) void v101_scan(
     uint32_t da0, db0, pc, pd;
     {
         const unsigned row0 = wr * 16u + g, col0 = 64u + wc * 32u + 2u * t;
-        const unsigned rA = 16u * row0 + 1024u * (row0 & 3u) + v75_shared(tags);
-        const unsigned rB = 16u * col0 + 1024u * (col0 & 3u) + v75_shared(tags) + 3136u;
+        const unsigned rA = 16u * row0 + 1024u * (row0 & 3u) + smem_addr(tags);
+        const unsigned rB = 16u * col0 + 1024u * (col0 & 3u) + smem_addr(tags) + 3136u;
         asm volatile("mov.u32 %0,%1;" : "=r"(da0) : "r"(rA));
         asm volatile("mov.u32 %0,%1;" : "=r"(db0) : "r"(rB));
 
@@ -279,8 +366,8 @@ __global__ __launch_bounds__(256, 3) void v101_scan(
             const uint8_t* panel = (pc >> 31) ? pack_b : pack_a;
             const uint8_t* base = panel + (size_t(pc & 0x7fffffffu) + size_t(s) * 13312u);
             const unsigned xy = pd & 0x1fffu;
-            const unsigned de = v75_shared(enc) + xy;
-            const unsigned dt = v75_shared(tags) + xy;
+            const unsigned de = smem_addr(enc) + xy;
+            const unsigned dt = smem_addr(tags) + xy;
             cp_async16(de, base);
             cp_async16(de + 2080u, base + 2048u);
             cp_async16(de + 8320u, base + 4096u);
@@ -288,7 +375,7 @@ __global__ __launch_bounds__(256, 3) void v101_scan(
             cp_async16(dt, base + 8192u);
             cp_async16(dt + 2080u, base + 10240u);
             if (!(pc & 1024u)) {
-                cp_async16(v75_shared(s1_smem) + ((pc >> 31) << 10) + (pc & 1023u), base + 12288u);
+                cp_async16(smem_addr(s1_smem) + ((pc >> 31) << 10) + (pc & 1023u), base + 12288u);
             }
             asm volatile("cp.async.commit_group;" ::: "memory");
         }
@@ -296,8 +383,8 @@ __global__ __launch_bounds__(256, 3) void v101_scan(
         __syncthreads();
 
         const unsigned qa = (pd >> 19) & 0x1ff0u, qb = (pd >> 10) & 0xff0u;
-        const unsigned av = v75_shared(enc) + qa, bv = v75_shared(enc) + 4160u + qb;
-        const unsigned aw = v75_shared(enc) + 8320u + qa, bw = v75_shared(enc) + 12480u + qb;
+        const unsigned av = smem_addr(enc) + qa, bv = smem_addr(enc) + 4160u + qb;
+        const unsigned aw = smem_addr(enc) + 8320u + qa, bw = smem_addr(enc) + 12480u + qb;
 
         uint32_t cur_tid;
         asm volatile("mov.u32 %0, %%tid.x;" : "=r"(cur_tid) :: "memory");
@@ -321,7 +408,7 @@ __global__ __launch_bounds__(256, 3) void v101_scan(
         if constexpr (AHEAD) {
             aq[3] = v70_a_matrix<32>(aw);
             float a[4] = {};
-            e5m2_qmma(aq[3], v73_bsingle(bw + 32u), a);
+            e5m2_qmma(aq[3], bsingle(bw + 32u), a);
             asm volatile("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(current_tops.pair0) : "r"(__float_as_uint(a[0])), "r"(__float_as_uint(a[1])));
             asm volatile("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(current_tops.pair1) : "r"(__float_as_uint(a[2])), "r"(__float_as_uint(a[3])));
         }
@@ -333,17 +420,17 @@ __global__ __launch_bounds__(256, 3) void v101_scan(
 
             if constexpr (!AHEAD) {
                 if (j == 0) aq[3] = v70_a_matrix<32>(aw);
-                e5m2_qmma(aq[3], v73_bsingle(bw + 32u + 128u * unsigned(j)), anchors);
+                e5m2_qmma(aq[3], bsingle(bw + 32u + 128u * unsigned(j)), anchors);
             }
 
             if (j == 0) aq[0] = v70_a_matrix<0>(av);
-            adj_mma8(aq[0], v73_bsingle(bv + 128u * unsigned(j)), vv);
+            adj_mma8(aq[0], bsingle(bv + 128u * unsigned(j)), vv);
             if (j == 0) aq[1] = v70_a_matrix<32>(av);
-            adj_mma8(aq[1], v73_bsingle(bv + 32u + 128u * unsigned(j)), uu);
+            adj_mma8(aq[1], bsingle(bv + 32u + 128u * unsigned(j)), uu);
 #pragma unroll
             for (int i = 0; i < 4; ++i) mm[i] = vv[i];
             if (j == 0) aq[2] = v70_a_matrix<0>(aw);
-            adj_mma8(aq[2], v73_bsingle(bw + 128u * unsigned(j)), mm);
+            adj_mma8(aq[2], bsingle(bw + 128u * unsigned(j)), mm);
 
 #pragma unroll
             for (int i = 0; i < 4; ++i) {
@@ -354,27 +441,27 @@ __global__ __launch_bounds__(256, 3) void v101_scan(
             const ExpPlanes bp1 = load_s1(s1_c0 + unsigned(j) * 8u + 1u);
 
             if constexpr (AHEAD) {
-                a2_tri_e5m2<true, COUNT_FB>(false, da0, db0, 0u, unsigned(j) * 128u,
+                a2_tri_e5m2<true, COUNT_FB, true>(true, false, da0, db0, 0u, unsigned(j) * 128u,
                     load_s1(s1_r0), bp0, bp1, current_tops.pair0, 0u,
                     prev[j][0], prev[j][1], 64 * vv[0], mm[0], 64 * vv[1], mm[1], fb_count);
 
                 AnchorTops next_tops{};
                 if (j < 3) {
                     float a[4] = {};
-                    e5m2_qmma(aq[3], v73_bsingle(bw + 32u + 128u * unsigned(j + 1)), a);
+                    e5m2_qmma(aq[3], bsingle(bw + 32u + 128u * unsigned(j + 1)), a);
                     asm volatile("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(next_tops.pair0) : "r"(__float_as_uint(a[0])), "r"(__float_as_uint(a[1])));
                     asm volatile("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(next_tops.pair1) : "r"(__float_as_uint(a[2])), "r"(__float_as_uint(a[3])));
                 }
 
-                a2_tri_e5m2<true, COUNT_FB>(j == 0, da0, db0, 128u, unsigned(j) * 128u,
+                a2_tri_e5m2<true, COUNT_FB, true>(true, j == 0, da0, db0, 128u, unsigned(j) * 128u,
                     load_s1(s1_r0 + 8u), bp0, bp1, current_tops.pair1, 0u,
                     prev[j][2], prev[j][3], 64 * vv[2], mm[2], 64 * vv[3], mm[3], fb_count);
                 if (j < 3) current_tops = next_tops;
             } else {
-                a2_tri_e5m2<false, COUNT_FB>(false, da0, db0, 0u, unsigned(j) * 128u,
+                a2_tri_e5m2<false, COUNT_FB, true>(true, false, da0, db0, 0u, unsigned(j) * 128u,
                     load_s1(s1_r0), bp0, bp1, __float_as_uint(anchors[0]), __float_as_uint(anchors[1]),
                     prev[j][0], prev[j][1], 64 * vv[0], mm[0], 64 * vv[1], mm[1], fb_count);
-                a2_tri_e5m2<false, COUNT_FB>(j == 0, da0, db0, 128u, unsigned(j) * 128u,
+                a2_tri_e5m2<false, COUNT_FB, true>(true, j == 0, da0, db0, 128u, unsigned(j) * 128u,
                     load_s1(s1_r0 + 8u), bp0, bp1, __float_as_uint(anchors[2]), __float_as_uint(anchors[3]),
                     prev[j][2], prev[j][3], 64 * vv[2], mm[2], 64 * vv[3], mm[3], fb_count);
             }
@@ -461,8 +548,8 @@ __global__ void v101_xray(
     const unsigned g = lane >> 2, t = lane & 3u;
 
     const unsigned row0 = wr * 16u + g, col0 = 64u + wc * 32u + 2u * t;
-    const unsigned da0 = 16u * row0 + 1024u * (row0 & 3u) + v75_shared(tags);
-    const unsigned db0 = 16u * col0 + 1024u * (col0 & 3u) + v75_shared(tags) + 3136u;
+    const unsigned da0 = 16u * row0 + 1024u * (row0 & 3u) + smem_addr(tags);
+    const unsigned db0 = 16u * col0 + 1024u * (col0 & 3u) + smem_addr(tags) + 3136u;
 
     const unsigned kline = (tx & 127u) * 16u, side = tx >> 7;
     const auto tc = v100::folded_tile(cta);
@@ -484,8 +571,8 @@ __global__ void v101_xray(
         uint32_t clk = samp ? uint32_t(clock64()) : 0u;
         {
             const uint8_t* base = panel_base + size_t(s) * STR;
-            const unsigned de = v75_shared(enc) + xy;
-            const unsigned dt = v75_shared(tags) + xy;
+            const unsigned de = smem_addr(enc) + xy;
+            const unsigned dt = smem_addr(tags) + xy;
             if constexpr (USE_E5M2) {
                 cp_async16(de, base);
                 cp_async16(de + 2080u, base + 2048u);
@@ -493,9 +580,9 @@ __global__ void v101_xray(
                 cp_async16(de + 10400u, base + 6144u);
                 cp_async16(dt, base + 8192u);
                 cp_async16(dt + 2080u, base + 10240u);
-                if (!(kline & 1024u)) cp_async16(v75_shared(s1_smem) + side * 1024u + kline, base + 12288u);
+                if (!(kline & 1024u)) cp_async16(smem_addr(s1_smem) + side * 1024u + kline, base + 12288u);
             } else {
-                const unsigned dw = v75_shared(enc) + 8320u;
+                const unsigned dw = smem_addr(enc) + 8320u;
                 cp_async16(de, base);
                 cp_async16(de + 2080u, base + 2048u);
                 cp_async16(dw + ww, base + 4096u);
@@ -509,10 +596,10 @@ __global__ void v101_xray(
         }
         if (samp) { uint32_t n = uint32_t(clock64()); c0 += uint32_t(n - clk); clk = n; }
 
-        const unsigned av = v75_shared(enc) + qa, bv = v75_shared(enc) + 4160u + qb;
-        const unsigned aw = v75_shared(enc) + 8320u + qa, bw = v75_shared(enc) + 12480u + qb;
-        const unsigned tag_a = v75_shared(tags) + qa, tag_b = v75_shared(tags) + 4160u + qb;
-        const unsigned delta = v75_shared(enc) + 8352u - v75_shared(tags);
+        const unsigned av = smem_addr(enc) + qa, bv = smem_addr(enc) + 4160u + qb;
+        const unsigned aw = smem_addr(enc) + 8320u + qa, bw = smem_addr(enc) + 12480u + qb;
+        const unsigned tag_a = smem_addr(tags) + qa, tag_b = smem_addr(tags) + 4160u + qb;
+        const unsigned delta = smem_addr(enc) + 8352u - smem_addr(tags);
         auto a2p = [](uint32_t addr) {
             ExpPlanes meta;
             asm("ld.shared.v4.u32 {%0,%1,%2,%3}, [%4];"
@@ -534,20 +621,20 @@ __global__ void v101_xray(
             if (samp) clk = uint32_t(clock64());
             if constexpr (USE_E5M2) {
                 if (j == 0) aq[3] = v70_a_matrix<32>(aw);
-                e5m2_qmma(aq[3], v73_bsingle(bw + 32u + 128u * unsigned(j)), anchors);
+                e5m2_qmma(aq[3], bsingle(bw + 32u + 128u * unsigned(j)), anchors);
             } else {
                 if (j == 0) { aq[3] = v70_a_matrix<0>(tag_a); aq[4] = v70_a_matrix<32>(tag_a); }
-                v73_hmma(aq[3], v73_bsingle(tag_b + 128u * unsigned(j)), anchors);
-                v73_hmma(aq[4], v73_bsingle(tag_b + 128u * unsigned(j) + 32u), anchors);
+                hmma_bf16(aq[3], bsingle(tag_b + 128u * unsigned(j)), anchors);
+                hmma_bf16(aq[4], bsingle(tag_b + 128u * unsigned(j) + 32u), anchors);
             }
             if (samp) { uint32_t n = uint32_t(clock64()); t_anc += uint32_t(n - clk); clk = n; }
 
             if (j == 0) { aq[0] = v70_a_matrix<0>(av); aq[1] = v70_a_matrix<32>(av); aq[2] = v70_a_matrix<0>(aw); }
-            adj_mma8(aq[0], v73_bsingle(bv + 128u * unsigned(j)), vv);
-            adj_mma8(aq[1], v73_bsingle(bv + 32u + 128u * unsigned(j)), uu);
+            adj_mma8(aq[0], bsingle(bv + 128u * unsigned(j)), vv);
+            adj_mma8(aq[1], bsingle(bv + 32u + 128u * unsigned(j)), uu);
 #pragma unroll
             for (int i = 0; i < 4; ++i) mm[i] = vv[i];
-            adj_mma8(aq[2], v73_bsingle(bw + 128u * unsigned(j)), mm);
+            adj_mma8(aq[2], bsingle(bw + 128u * unsigned(j)), mm);
 #pragma unroll
             for (int i = 0; i < 4; ++i) asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
             if (samp) { uint32_t n = uint32_t(clock64()); t_imma += uint32_t(n - clk); clk = n; }
@@ -555,10 +642,10 @@ __global__ void v101_xray(
             if constexpr (USE_E5M2) {
                 const ExpPlanes bp0 = load_s1(col0 + unsigned(j) * 8u);
                 const ExpPlanes bp1 = load_s1(col0 + unsigned(j) * 8u + 1u);
-                a2_tri_e5m2<false, false>(false, da0, db0, 0u, unsigned(j) * 128u,
+                a2_tri_e5m2<false, false, true>(true, false, da0, db0, 0u, unsigned(j) * 128u,
                     load_s1(row0), bp0, bp1, __float_as_uint(anchors[0]), __float_as_uint(anchors[1]),
                     prev[j][0], prev[j][1], 64 * vv[0], mm[0], 64 * vv[1], mm[1], nullptr);
-                a2_tri_e5m2<false, false>(j == 0, da0, db0, 128u, unsigned(j) * 128u,
+                a2_tri_e5m2<false, false, true>(true, j == 0, da0, db0, 128u, unsigned(j) * 128u,
                     load_s1(row0 + 8u), bp0, bp1, __float_as_uint(anchors[2]), __float_as_uint(anchors[3]),
                     prev[j][2], prev[j][3], 64 * vv[2], mm[2], 64 * vv[3], mm[3], nullptr);
             } else {
@@ -569,9 +656,9 @@ __global__ void v101_xray(
                     const bool use_xh = (j == 3 || q == 2);
                     uint32_t x0 = use_xh ? __float_as_uint(anchors[q]) : (__float_as_uint(anchors[q]) >> 3) | (1u << 30);
                     uint32_t x1 = use_xh ? __float_as_uint(anchors[q + 1]) : (__float_as_uint(anchors[q + 1]) >> 3) | (1u << 30);
-                    a2_tri(use_xh, j == 0 && q == 2, da0, db0, unsigned(q) * 64u, unsigned(j) * 128u,
+                    a2_tri_e5m2<false, false, false>(use_xh, j == 0 && q == 2, da0, db0, unsigned(q) * 64u, unsigned(j) * 128u,
                         a2p(da0 + unsigned(q) * 64u + delta), bp0, bp1, x0, x1,
-                        prev[j][q], prev[j][q + 1], 64 * vv[q], mm[q], 64 * vv[q + 1], mm[q + 1]);
+                        prev[j][q], prev[j][q + 1], 64 * vv[q], mm[q], 64 * vv[q + 1], mm[q + 1], nullptr);
                 }
             }
             if (samp) { uint32_t n = uint32_t(clock64()); t_tri += uint32_t(n - clk); }
