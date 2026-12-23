@@ -105,3 +105,4 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 
 - [R240 ContextWait](algorithm-proposals/V-R240-ContextWait.md) E05 opt-in context scheduling control, no device arithmetic delta. GPU results pending.
   Host stub test passed for option parsing and flag preservation. CUDA build pending.
+- [V100 E5M2-Tagless-DB / ZAnchor-DB / P3](algorithm-proposals/V100-e5m2-zanchor-db.md): A10/A08/A09/E02/E04 combined package (`V100_P1`, `V100_P1_P3`, `V100_P1_WF_P3`, `V100_P2_P3`) preserving `319`, `arm63`, `MODE4/18`, `V41/42`, and `F780` controls; `APPROVE_FOR_TEST` by user, awaiting RTX 4070 SUPER GPU logs.

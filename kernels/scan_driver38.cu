@@ -385,7 +385,12 @@ struct Q64 final {
 }
 #endif
 
+#ifdef ADA_V100_BUILD
+static constexpr unsigned payload_algorithm_version=100u;
+int v100_run_bench(int dev);
+#else
 static constexpr unsigned payload_algorithm_version=83u;
+#endif
 // CUDA 12.8 allows updating the selected primary context after cudaSetDevice.
 // Explicit event waits keep their own policy. Only the online child opts in.
 static void configure_context_wait(const char* mode){
@@ -793,6 +798,10 @@ extern "C" __declspec(dllexport) int pm_payload_run(int argc,char** argv){
  std::setvbuf(stdout,nullptr,_IONBF,0);std::setvbuf(stderr,nullptr,_IONBF,0);
  try{
     if(argc==3&&std::string(argv[1])=="--gpu-loop-online89")return gpu_loop26(std::stoi(argv[2]));
+#ifdef ADA_V100_BUILD
+    if(argc==3&&std::string(argv[1])=="--v100-bench")return v100_run_bench(std::stoi(argv[2]));
+    if(argc==2&&std::string(argv[1])=="--v100-bench")return v100_run_bench(0);
+#endif
     if(argc==2&&std::string(argv[1])=="--list-gpus"){
         int dc=0;ck(cudaGetDeviceCount(&dc));
         for(int i=0;i<dc;++i){cudaDeviceProp d{};ck(cudaGetDeviceProperties(&d,i));

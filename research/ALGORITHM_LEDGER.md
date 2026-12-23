@@ -22,3 +22,4 @@
 - [R240 EventNotify](../docs/algorithm-proposals/V-R240-Q64-EventNotify.md): E05 Windows-only hot Q wait variant, no change to the proof contract or device instruction stream; pending static and real-job gates.
 
 - [319 PackedTopsAhead](../docs/algorithm-proposals/ADA-319-packed-tops-ahead.md): exact same-window anchor exponent lookahead; candidate static and live evidence tracked independently from frozen 319.
+- [V100 E5M2-Tagless-DB / ZAnchor-DB / P3](../docs/algorithm-proposals/V100-e5m2-zanchor-db.md): native SM89 `E5M2` spacing-8 anchor QMMA, pure-integer carry-dominated bitmask anchor, Tagless `(u,v)` replay, optional SWAR `W=U-V`, 2-stage 32 KiB 3-CTA double buffering, and single-pass 25-row L2 schedule + branchless S1; awaiting RTX 4070 SUPER logs.

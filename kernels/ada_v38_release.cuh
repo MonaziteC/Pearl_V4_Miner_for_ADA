@@ -65,6 +65,60 @@ static bool tri_prepare_b(XPlane64Buffers& z,const std::shared_ptr<Buffer<uint8_
     z.tri_owner_b=b;
     return true;
 }
+#ifdef ADA_V100_BUILD
+struct V100LiveBuffers {
+    int device;
+    v100::Arm active_arm = v100::ARM_P1_P3;
+    std::unique_ptr<Buffer<uint8_t>> pa, pb;
+    std::unique_ptr<Buffer<uint4>> s1a, s1b;
+    std::shared_ptr<Buffer<uint8_t>> owner_b;
+    v100::Arm owner_b_arm = v100::ARM_319;
+    explicit V100LiveBuffers(int dev) : device(dev) {}
+    void ensure() {
+        if (!pa)  pa  = std::make_unique<Buffer<uint8_t>>(25u * 128u * v100::P1_STRIDE);
+        if (!pb)  pb  = std::make_unique<Buffer<uint8_t>>(160u * 128u * v100::P1_STRIDE);
+        if (!s1a) s1a = std::make_unique<Buffer<uint4>>(25u * 128u * 64u);
+        if (!s1b) s1b = std::make_unique<Buffer<uint4>>(160u * 128u * 64u);
+    }
+    const char* pack_a_name(v100::Arm arm) const {
+        if (arm == v100::ARM_P1_WF_P3) return "v100_pack_p1wf_a";
+        if (arm == v100::ARM_P2_P3)    return "v100_pack_p2_a";
+        return "v100_pack_p1_a";
+    }
+    const char* pack_b_name(v100::Arm arm) const {
+        if (arm == v100::ARM_P1_WF_P3) return "v100_pack_p1wf_b";
+        if (arm == v100::ARM_P2_P3)    return "v100_pack_p2_b";
+        return "v100_pack_p1_b";
+    }
+    const char* scan_name(v100::Arm arm) const {
+        if (arm == v100::ARM_P1)       return "v100_scan_p1";
+        if (arm == v100::ARM_P1_P3)    return "v100_scan_p1_p3";
+        if (arm == v100::ARM_P1_WF_P3) return "v100_scan_p1_wf_p3";
+        return "v100_scan_p2_p3";
+    }
+};
+static V100LiveBuffers& v100_live_buffers(int dev) {
+    static std::unique_ptr<V100LiveBuffers> slot;
+    if (!slot) slot = std::make_unique<V100LiveBuffers>(dev);
+    if (slot->device != dev) throw std::runtime_error("V100 live buffers changed GPU");
+    return *slot;
+}
+static void v100_prepare_a(V100LiveBuffers& v, v100::Arm arm, const uint8_t* raw) {
+    v.ensure();
+    scan_launch32(scan_ref32(v.pack_a_name(arm)), 1600 * 128 / 32, 256, raw, v.pa->p, v.s1a->p);
+    ck(cudaGetLastError());
+}
+static bool v100_prepare_b(V100LiveBuffers& v, v100::Arm arm, const std::shared_ptr<Buffer<uint8_t>>& b) {
+    v.ensure();
+    if (v.owner_b == b && v.owner_b_arm == arm) return false;
+    v.owner_b.reset();
+    scan_launch32(scan_ref32(v.pack_b_name(arm)), 10240 * 128 / 32, 256, b->p, v.pb->p, v.s1b->p);
+    ck(cudaGetLastError());
+    v.owner_b = b;
+    v.owner_b_arm = arm;
+    return true;
+}
+#endif
 static const Meta15* xplane75_a(XPlane64Buffers& z,const uint8_t* raw,const uint64_t* lut) {
     if(!z.valuation||!z.native_a||!lut)throw std::runtime_error("V75 encoded A owner was not admitted");
     scan_launch32(scan_ref32("v75_native_pack_a"),v75::rows*v75::windows/32,256,
@@ -267,6 +321,45 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
         throw std::runtime_error("Ada RTZ admission differs from independent original V82 full digest/hit set");
     if(run(fn,nullptr)!=expected)
         throw std::runtime_error("V82 pure admission digest/plain hit set mismatch");
+#ifdef ADA_V100_BUILD
+    {
+        auto& v100b = v100_live_buffers(dev);
+        v100b.active_arm = v100_selected_arm();
+        if (v100b.active_arm != v100::ARM_319) {
+            const void* vfn = scan_ref32(v100b.scan_name(v100b.active_arm));
+            v100_configure_carveout(vfn, v100_arm_name(v100b.active_arm), true);
+            v100_prepare_a(v100b, v100b.active_arm, job->a->p);
+            v100_prepare_b(v100b, v100b.active_arm, job->b);
+            Buffer<uint32_t> fb(1);
+            auto run_v100 = [&](uint32_t* digest_dst, uint32_t* fb_dst) {
+                ck(cudaMemsetAsync(z.count.p, 0, 4));
+                if (fb_dst) ck(cudaMemsetAsync(fb_dst, 0, 4));
+                scan_launch32(vfn, (m/64)*(n/64), 256,
+                    job->a->p, job->b->p, v100b.pa->p, v100b.pb->p, v100b.s1a->p, v100b.s1b->p,
+                    z.dk.p, z.dt.p, z.count.p, z.hits.p, digest_dst, fb_dst);
+                ck(cudaGetLastError()); ck(cudaDeviceSynchronize());
+                uint32_t c = 0; ck(cudaMemcpy(&c, z.count.p, 4, cudaMemcpyDeviceToHost));
+                if (c > uint32_t(tiles)) throw std::runtime_error("V100 admission hit overflow");
+                std::vector<uint32_t> ids(c);
+                if (c) ck(cudaMemcpy(ids.data(), z.hits.p, ids.size()*4, cudaMemcpyDeviceToHost));
+                std::sort(ids.begin(), ids.end()); return ids;
+            };
+            ck(cudaMemsetAsync(z.dig.p, 0xff, size_t(tiles)*8*4));
+            const auto v100_hits = run_v100(z.dig.p, fb.p);
+            std::vector<uint32_t> v100_dig(size_t(tiles)*8);
+            ck(cudaMemcpy(v100_dig.data(), z.dig.p, v100_dig.size()*4, cudaMemcpyDeviceToHost));
+            uint32_t fb_cnt = 0; ck(cudaMemcpy(&fb_cnt, fb.p, 4, cudaMemcpyDeviceToHost));
+            if (v100_dig != reference_digest || v100_hits != expected)
+                throw std::runtime_error("V100 admission differs from independent V82 arm63 full digest/hit set");
+            if (run_v100(nullptr, nullptr) != expected)
+                throw std::runtime_error("V100 admission digest-disabled hit set mismatch");
+            std::printf("[ADA_V100_ADMISSION] arm=%s all_tiles=32000 digest_words=256000 fb=%u oracle=arm63 PASS\n",
+                v100_arm_name(v100b.active_arm), fb_cnt);
+        } else {
+            std::printf("[ADA_V100_ADMISSION] arm=CTRL_319 all_tiles=32000 digest_words=256000 oracle=arm63 PASS\n");
+        }
+    }
+#endif
     std::ofstream out(results+"/gpu-"+std::to_string(dev)+".bin",std::ios::binary);
     auto put=[&](uint32_t x){char q[4];for(int j=0;j<4;++j)q[j]=char(x>>(8*j));out.write(q,4);};
     for(uint32_t h:hits){
@@ -499,6 +592,36 @@ int queue_batch28(const Batch28& batch,const std::map<unsigned,ResidentJob27>& j
         params28<<<1,32>>>(slot.params,slot.key.p,slot.bound.p,slot.count.p);ck(cudaGetLastError());
         auto& xp=xplane64_buffers(dev,true);
         ck(cudaEventRecord(slot.xplane_a.a));
+#ifdef ADA_V100_BUILD
+        auto& v100b = v100_live_buffers(dev);
+        const bool use_v100 = (v100b.active_arm != v100::ARM_319);
+        const uint64_t* live_lut=z.r15_lut();
+        const Meta15* arg_a = nullptr;
+        const Meta15* arg_b = nullptr;
+        if (use_v100) {
+            v100_prepare_a(v100b, v100b.active_arm, ap);
+            ck(cudaEventRecord(slot.xplane_a.b));
+            slot.xplane_b_rebuilt = v100_prepare_b(v100b, v100b.active_arm, job.b);
+            b_reuse += !slot.xplane_b_rebuilt;
+        } else {
+            arg_a=tri_prepare_a(xp,ap);
+            ck(cudaEventRecord(slot.xplane_a.b));
+            slot.xplane_b_rebuilt=tri_prepare_b(xp,job.b);
+            b_reuse+=!slot.xplane_b_rebuilt;
+            arg_b=reinterpret_cast<const Meta15*>(xp.tri_b->p);
+        }
+        ck(cudaEventRecord(slot.split.a));
+        if(scan_stream)ck(cudaStreamWaitEvent(scan_stream,slot.split.a,0));
+        if (use_v100) {
+            scan_launch32_on(scan_ref32(v100b.scan_name(v100b.active_arm)),(m/64)*(n/64),256,scan_stream,
+                ap,bp,v100b.pa->p,v100b.pb->p,v100b.s1a->p,v100b.s1b->p,
+                slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr);
+        } else {
+            scan_launch32_on(scan_ref32(ADA_V79_FN),(m/64)*(n/64),256,scan_stream,ap,bp,
+                reinterpret_cast<const uint8_t*>(xp.a.p),reinterpret_cast<const uint8_t*>(xp.b.p),
+                arg_a,arg_b,live_lut,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr,nullptr);
+        }
+#else
         const uint64_t* live_lut=z.r15_lut();
         const Meta15* arg_a=tri_prepare_a(xp,ap);
         ck(cudaEventRecord(slot.xplane_a.b));
@@ -513,6 +636,7 @@ int queue_batch28(const Batch28& batch,const std::map<unsigned,ResidentJob27>& j
         scan_launch32_on(scan_ref32(ADA_V79_FN),(m/64)*(n/64),256,scan_stream,ap,bp,
             reinterpret_cast<const uint8_t*>(xp.a.p),reinterpret_cast<const uint8_t*>(xp.b.p),
             arg_a,arg_b,live_lut,m,n,k,slot.key.p,slot.bound.p,slot.count.p,slot.hits.p,slot.dig.p,nullptr,nullptr);
+#endif
         ck(cudaGetLastError());
         ck(cudaEventRecord(slot.time.b,scan_stream));
     }

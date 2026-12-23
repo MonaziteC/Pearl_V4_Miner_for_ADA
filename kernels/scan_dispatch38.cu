@@ -4,10 +4,21 @@
 #include "scan_abi.cuh"
 bool cpu_gate32(const std::vector<uint8_t>&,const std::vector<uint8_t>&,int,int,int);
 const void* scan_lookup_38(const char*);
+#ifdef ADA_V100_BUILD
+#include "ada_v100_kernels.cuh"
+const void* scan_lookup_v100(const char*);
+v100::Arm v100_selected_arm();
+const char* v100_arm_name(v100::Arm arm);
+void v100_configure_carveout(const void* fn, const char* label, bool require_3cta);
+#endif
 extern "C" int pm_f780_pack(const void*,void*,int,int,int,void*);
 extern "C" int pm_f780_launch(const void*,const void*,int,int,int,const void*,const void*,void*,void*,int,void*,int,void*,void*);
 static const void* scan_ref32(const char* name){
-    const void* p=nullptr;if((p=scan_lookup_32(name))||(p=scan_lookup_38(name)))return p;
+    const void* p=nullptr;
+    if((p=scan_lookup_32(name))||(p=scan_lookup_38(name)))return p;
+#ifdef ADA_V100_BUILD
+    if((p=scan_lookup_v100(name)))return p;
+#endif
     throw std::runtime_error(std::string("unregistered release CUDA kernel: ")+name);
 }
 inline void* scan_arg32(std::nullptr_t){return nullptr;}
