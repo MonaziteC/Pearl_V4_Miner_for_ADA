@@ -134,21 +134,37 @@ __device__ __forceinline__ uint32_t tri_end_ctrl(int32_t low, int32_t high, int3
 // RZ_fp32(((15360*high+low)>>d) - neg_j) * 2^(d-24). Because |res|<=3.84e9<2^32,
 // res_hi is guaranteed to be 0 or 0xffffffff, so res_hi IS neg_mask directly.
 __device__ __forceinline__ uint32_t fast_tri_end(int32_t low, int32_t high, int32_t neg_j, uint32_t d) {
-    const long long q_raw = (long long)high * 15360ll + (long long)low;
-    const uint32_t lo = uint32_t(q_raw);
-    const int32_t hi = int32_t(q_raw >> 32);
-    uint32_t q_lo;
-    asm("shf.r.wrap.b32 %0, %1, %2, %3;" : "=r"(q_lo) : "r"(lo), "r"(uint32_t(hi)), "r"(d));
-    const int32_t q_hi = hi >> d;
-    uint32_t res_lo;
-    int32_t res_hi;
-    asm("sub.cc.u32 %0, %2, %4;\n\tsubc.s32 %1, %3, %5;"
-        : "=r"(res_lo), "=r"(res_hi)
-        : "r"(q_lo), "r"(q_hi), "r"(uint32_t(neg_j)), "r"(neg_j >> 31));
-    const uint32_t neg_mask = uint32_t(res_hi);
-    const uint32_t mag = (res_lo ^ neg_mask) - neg_mask;
-    const uint32_t f = __float_as_uint(__uint2float_rz(mag));
-    return mag ? ((neg_mask & 0x80000000u) | (f + ((d - 24u) << 23))) : 0u;
+    uint32_t out;
+    asm volatile(
+        "{\n\t"
+        ".reg .s64 qraw;\n\t"
+        ".reg .s32 shi, qhi, rhi, njhi;\n\t"
+        ".reg .u32 lo, qlo, rlo, mag, f, sc;\n\t"
+        ".reg .f32 ff;\n\t"
+        ".reg .pred nz;\n\t"
+        "cvt.s64.s32 qraw, %1;\n\t"
+        "mad.wide.s32 qraw, %2, 15360, qraw;\n\t"
+        "mov.b64 {lo, shi}, qraw;\n\t"
+        "shf.r.wrap.b32 qlo, lo, shi, %4;\n\t"
+        "shr.s32 qhi, shi, %4;\n\t"
+        "shr.s32 njhi, %3, 31;\n\t"
+        "sub.cc.u32 rlo, qlo, %3;\n\t"
+        "subc.s32 rhi, qhi, njhi;\n\t"
+        "xor.b32 mag, rlo, rhi;\n\t"
+        "sub.u32 mag, mag, rhi;\n\t"
+        "cvt.rz.f32.u32 ff, mag;\n\t"
+        "mov.b32 f, ff;\n\t"
+        "sub.u32 sc, %4, 24;\n\t"
+        "shl.b32 sc, sc, 23;\n\t"
+        "add.u32 f, f, sc;\n\t"
+        "lop3.b32 f, f, rhi, 0x80000000, 0xf8;\n\t"
+        "setp.ne.u32 nz, mag, 0;\n\t"
+        "selp.b32 %0, f, 0, nz;\n\t"
+        "}"
+        : "=r"(out)
+        : "r"(low), "r"(high), "r"(neg_j), "r"(d)
+        : "memory");
+    return out;
 }
 
 // -------------------------------------------------------------------------
@@ -161,7 +177,6 @@ __device__ __forceinline__ void a2_tri_319(
     const ExpPlanes& ap, const ExpPlanes& bp0, const ExpPlanes& bp1,
     uint32_t x0, uint32_t x1, uint32_t& p0, uint32_t& p1,
     int32_t lo0, int32_t hi0, int32_t lo1, int32_t hi1, uint32_t (&xc)[6]) {
-    if constexpr (FAST_END) asm volatile("" : "+r"(lo0), "+r"(hi0), "+r"(lo1), "+r"(hi1) :: "memory");
     uint32_t ck0 = 0; (void)ck0;
     if constexpr (XRAY) ck0 = xclock();
     uint32_t pair;
@@ -242,9 +257,7 @@ __device__ __forceinline__ void a2_tri_319(
     if constexpr (XRAY) { ck3 = xclock(); xc[2] += ck3 - ck2; }
     if constexpr (FAST_END) {
         p0 = fast_tri_end(lo0, hi0, pre0, d01 & 31u);
-        asm volatile("" : "+r"(p0));
         p1 = fast_tri_end(lo1, hi1, pre1, d01 >> 8);
-        asm volatile("" : "+r"(p0), "+r"(p1) :: "memory");
     } else {
         p0 = tri_end_ctrl(lo0, hi0, pre0, clip0);
         p1 = tri_end_ctrl(lo1, hi1, pre1, clip1);
@@ -706,7 +719,6 @@ __device__ __forceinline__ void a2_tri_slim(
     uint32_t ck3 = 0; (void)ck3;
     if constexpr (XRAY) { ck3 = xclock(); xc[2] += ck3 - ck2; }
     p0 = fast_tri_end(lo0, hi0, pre0, d01 & 31u);
-    asm volatile("" : "+r"(p0));
     p1 = fast_tri_end(lo1, hi1, pre1, d01 >> 8);
     if constexpr (XRAY) {
         asm volatile("" :: "r"(p0), "r"(p1));
