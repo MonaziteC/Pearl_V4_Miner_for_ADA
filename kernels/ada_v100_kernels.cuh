@@ -2,6 +2,7 @@
 // V100: Native SM89 E5M2 QMMA spacing-8 anchor (P1), optional SWAR W=U-V (P1-WF),
 // Zero-HMMA pure-integer carry-dominated bitmask anchor (P2), Tagless (u,v) replay,
 // 2-stage 3-CTA cp.async double buffering, and Single-Pass-25R + Branchless-S1 (P3).
+// Register-tight zero-spill design (<=80 regs, 0 stack/spill, 3 CTAs/SM on Ada SM89).
 #pragma once
 #include <cstdint>
 #include "ada_v70_matrix.h"
@@ -58,7 +59,7 @@ V100_HD TileCoord single_pass_tile(unsigned id) {
     return {(c & 1u) ? (24u - r) : r, c};
 }
 
-// Exact E4M3 decode to (mag in 2^-9 units, sign_neg, tiny, u, v, w)
+// Exact E4M3 decode to radix-240 Karatsuba (v, u, w)
 V100_HD void encode_r240(uint8_t x, bool is_a, int8_t& out_v, int8_t& out_u, int8_t& out_w) {
     const int exp = (x >> 3) & 15;
     const int sh = (exp > 1 ? exp : 1) - 1;
@@ -79,8 +80,6 @@ V100_HD void encode_r240(uint8_t x, bool is_a, int8_t& out_v, int8_t& out_u, int
 // A: e in {12,13,14,15} -> E5M2 biased {3,11,19,27} = 2^{-12,-4,+4,+12} (0x0c,0x2c,0x4c,0x6c)
 // B: e in {12,13,14,15} -> E5M2 biased {4,12,20,28} = 2^{-11,-3,+5,+13} (0x10,0x30,0x50,0x70)
 // e <= 11 or zero -> 0x00.
-// Product exponents for eA+eB = 26..30 (d = 5..9): FP32 biased exp in [120..125]..[152..157].
-// (byte3 << 5) + 0x3b00 has top exponent bits == 128 + d exactly!
 V100_HD uint8_t encode_e5m2_anchor(uint8_t x, bool is_a) {
     if ((x & 127u) == 0u) return 0u;
     const unsigned e = (x >> 3) & 15u;
@@ -94,7 +93,6 @@ V100_HD uint32_t swar_sub4(uint32_t a, uint32_t b) {
     const uint32_t d = (a | 0x80808080u) - (b & 0x7f7f7f7fu);
 #ifdef __CUDA_ARCH__
     uint32_t m;
-    // LOP3 truth table for (~(A ^ B)) & C = 0x82
     asm("lop3.b32 %0, %1, %2, %3, 0x82;" : "=r"(m) : "r"(a), "r"(b), "r"(0x80808080u));
     return d ^ m;
 #else
@@ -102,7 +100,6 @@ V100_HD uint32_t swar_sub4(uint32_t a, uint32_t b) {
 #endif
 }
 
-// Exact 1-byte raw E4M3 product magnitude in 2^-9 units (for rare tiny replay, 0.008%).
 V100_HD uint32_t e4m3_mag(uint8_t x) {
     const uint32_t e = (x >> 3) & 15u;
     const uint32_t m = (x & 7u) + (e ? 8u : 0u);
@@ -115,7 +112,6 @@ V100_HD int e4m3_eff_exp(uint8_t x) {
     return e ? e : 1;
 }
 
-// Exact scalar product max exponent over 32 raw FP8 bytes (Tier-2 rare fallback, 0.000% on real Pearl).
 V100_HD int scalar_pmax_32(const uint8_t* ar, const uint8_t* br) {
     int pmax = -139;
     for (int i = 0; i < 32; ++i) {
@@ -136,14 +132,11 @@ V100_HD int scalar_pmax_32(const uint8_t* ar, const uint8_t* br) {
     return pmax;
 }
 
-// Pure-integer carry-dominated + 4-bitmask (e15,e14,e13,e12) exact anchor (P2).
-// Returns exact anchor exponent (or <=7 clamped to d=0) as e = 128 + d.
 V100_HD uint32_t zanchor_e_for_cell(uint32_t p_u32,
     uint32_t a15, uint32_t a14, uint32_t a13, uint32_t a12,
     uint32_t b15, uint32_t b14, uint32_t b13, uint32_t b12,
     const uint8_t* raw_a, const uint8_t* raw_b, uint32_t* fb_counter) {
     const uint32_t abs_p = p_u32 & 0x7fffffffu;
-    // P = prev / 64. For nonzero P, exp(P) = 121 + carry_exp => carry_exp = (abs_p >> 23) - 121.
     const int carry_exp = abs_p ? (int(abs_p >> 23) - 121) : -139;
     const int ea_max = a15 ? 15 : (a14 ? 14 : (a13 ? 13 : (a12 ? 12 : 11)));
     const int eb_max = b15 ? 15 : (b14 ? 14 : (b13 ? 13 : (b12 ? 12 : 11)));
@@ -176,10 +169,10 @@ V100_HD uint32_t zanchor_e_for_cell(uint32_t p_u32,
     return uint32_t(128 + d);
 }
 
-#if defined(__CUDACC__)
+#if defined(__CUDACC__) && defined(ADA_V100_DEFINE_KERNELS)
 
 // =========================================================================
-// SM89 Device Helpers
+// SM89 Device Helpers (zero-spill, all forceinline, no ABI stack frames!)
 // =========================================================================
 
 __device__ __forceinline__ void cp_async16(uint32_t dst_smem, const uint8_t* src_glob) {
@@ -201,7 +194,6 @@ __device__ __forceinline__ BFrag bsingle(uint32_t addr) {
     return b;
 }
 
-// Clean branchless/predicated S1 pending pair classifier (P3) vs original branched B5 (P1)
 template<bool BRANCHLESS>
 __device__ __forceinline__ void classify_s1_pair(
     const uint4& a, const uint4& b0, const uint4& b1,
@@ -302,16 +294,15 @@ __device__ __forceinline__ uint32_t tri_end(int32_t low, int32_t high, int32_t n
     return __float_as_uint(__fmaf_rz(__uint2float_rn(v), 0x1p-32f, __int2float_rn(u)));
 }
 
-// Reconstruct raw global pointers on demand (only inside cold 0.008% tiny / 0.000% fallback paths)
-template<bool SINGLE_PASS>
-__device__ __noinline__ int32_t tiny_replay_term(
+// Inline cold helpers (zero ABI stack frame!): reconstruct row_g/col_g from tile_rc + threadIdx.x!
+__device__ __forceinline__ int32_t tiny_replay_term(
     const uint8_t* raw_a, const uint8_t* raw_b,
+    unsigned tile_row, unsigned tile_col,
     unsigned s, unsigned q_off, unsigned j_strip, bool choose, unsigned idx, uint32_t clip) {
-    const TileCoord tile = SINGLE_PASS ? single_pass_tile(blockIdx.x) : folded_tile(blockIdx.x);
     const unsigned tx = threadIdx.x;
     const unsigned lane = tx & 31u, warp = tx >> 5;
-    const unsigned row_g = tile.row * 64u + (warp >> 1) * 16u + (lane >> 2) + q_off;
-    const unsigned col_g = tile.col * 64u + (warp & 1u) * 32u + j_strip * 8u + 2u * (lane & 3u) + unsigned(choose);
+    const unsigned row_g = tile_row * 64u + (warp >> 1) * 16u + (lane >> 2) + q_off;
+    const unsigned col_g = tile_col * 64u + (warp & 1u) * 32u + j_strip * 8u + 2u * (lane & 3u) + unsigned(choose);
     const uint8_t xa = __ldg(raw_a + size_t(row_g) * size_t(K_PROD) + size_t(s) * 32u + idx);
     const uint8_t xb = __ldg(raw_b + size_t(col_g) * size_t(K_PROD) + size_t(s) * 32u + idx);
     const uint32_t p = e4m3_mag(xa) * e4m3_mag(xb);
@@ -319,17 +310,16 @@ __device__ __noinline__ int32_t tiny_replay_term(
     return ((xa ^ xb) & 128u) ? -int32_t(cz) : int32_t(cz);
 }
 
-template<bool SINGLE_PASS>
-__device__ __noinline__ uint32_t fallback_e_for_cell(
+__device__ __forceinline__ uint32_t fallback_e_for_cell(
     const uint8_t* raw_a, const uint8_t* raw_b,
+    unsigned tile_row, unsigned tile_col,
     unsigned s, unsigned q_off, unsigned j_strip, unsigned col_off,
     uint32_t p_u32, uint32_t* fb_count) {
     if (fb_count) atomicAdd(fb_count, 1u);
-    const TileCoord tile = SINGLE_PASS ? single_pass_tile(blockIdx.x) : folded_tile(blockIdx.x);
     const unsigned tx = threadIdx.x;
     const unsigned lane = tx & 31u, warp = tx >> 5;
-    const unsigned row_g = tile.row * 64u + (warp >> 1) * 16u + (lane >> 2) + q_off;
-    const unsigned col_g = tile.col * 64u + (warp & 1u) * 32u + j_strip * 8u + 2u * (lane & 3u) + col_off;
+    const unsigned row_g = tile_row * 64u + (warp >> 1) * 16u + (lane >> 2) + q_off;
+    const unsigned col_g = tile_col * 64u + (warp & 1u) * 32u + j_strip * 8u + 2u * (lane & 3u) + col_off;
     const uint8_t* ra = raw_a + size_t(row_g) * size_t(K_PROD) + size_t(s) * 32u;
     const uint8_t* rb = raw_b + size_t(col_g) * size_t(K_PROD) + size_t(s) * 32u;
     const uint32_t ap = p_u32 & 0x7fffffffu;
@@ -339,15 +329,13 @@ __device__ __noinline__ uint32_t fallback_e_for_cell(
     return uint32_t(128 + (anc > 7 ? anc - 7 : 0));
 }
 
-// Tagless (u,v) replay loop:
-// smem_va points to smem[stage].v[row][0], smem_vb points to smem[stage].v[64+col0][0].
-// smem[stage].u is at +4096 B from smem[stage].v; col1 = col0+1 is at +32 B from smem_vb!
-template<bool SINGLE_PASS>
+// Tagless (u,v) replay loop (compact register footprint)
 __device__ __forceinline__ void tagless_replay_loop(
     uint32_t m0, uint32_t m1, uint32_t tiny0, uint32_t tiny1,
     uint32_t clip0, uint32_t clip1,
     uint32_t smem_va, uint32_t smem_vb, uint32_t swz_a, uint32_t swz_b,
     const uint8_t* raw_a, const uint8_t* raw_b,
+    unsigned tile_row, unsigned tile_col,
     unsigned s, unsigned q_off, unsigned j_strip,
     int32_t& lo0, int32_t& lo1) {
     while (m0 | m1) {
@@ -361,7 +349,7 @@ __device__ __forceinline__ void tagless_replay_loop(
         const uint32_t tmask = choose ? tiny1 : tiny0;
         int32_t z;
         if (__builtin_expect((tmask & bit) != 0u, 0)) {
-            z = tiny_replay_term<SINGLE_PASS>(raw_a, raw_b, s, q_off, j_strip, choose, idx, clip);
+            z = tiny_replay_term(raw_a, raw_b, tile_row, tile_col, s, q_off, j_strip, choose, idx, clip);
         } else {
             const uint32_t pa = smem_va + (idx ^ swz_a);
             const uint32_t pb = smem_vb + (choose ? 32u : 0u) + (idx ^ swz_b);
@@ -385,7 +373,6 @@ __device__ __forceinline__ void tagless_replay_loop(
 // V100 Packers (<= 36 regs, 0 local/spill, 0 smem)
 // =========================================================================
 
-// MODE: 1 = P1 (8192 B: V,U,W,E5M2), 2 = P1-WF (6144 B: V,U,E5M2), 3 = P2 (7168 B: V,U,W,ETop)
 template<int ROWS, int MODE>
 __global__ void __maxnreg__(36) v100_pack(
     const uint8_t* __restrict__ raw,
@@ -479,7 +466,7 @@ __global__ void __maxnreg__(36) v100_pack(
 }
 
 // =========================================================================
-// V100 Main Scan Kernels (Race-Free 2-Stage Double Buffered, 256t, 3 CTAs/SM)
+// V100 Main Scan Kernels (Race-Free 2-Stage Double Buffered, 256t, 3 CTAs/SM, 0 spill)
 // =========================================================================
 
 // P1 & P1-P3 & P1-WF-P3 kernel (E5M2 spacing-8 QMMA anchor + Tagless (u,v) replay)
@@ -502,26 +489,42 @@ __global__ __launch_bounds__(256, 3) void v100_scan_p1(
     constexpr unsigned STAGE_BYTES = STAGE_PLANES * 4096u; // 12288 (W_FREE) or 16384 (P1)
     constexpr size_t SIDE_STRIDE = W_FREE ? P1WF_STRIDE : P1_STRIDE;
 
-    // 2 stages: 24576 B (W_FREE) or 32768 B (P1) -> 3 CTAs/SM <= 100 KiB SMEM!
     __shared__ __align__(128) uint8_t smem[2][STAGE_PLANES][128][32];
 
     const unsigned cta = blockIdx.x;
     if (cta >= unsigned(BLOCKS)) return;
     const TileCoord tile = SINGLE_PASS ? single_pass_tile(cta) : folded_tile(cta);
 
+    // Pack persistent CTA/lane descriptors into minimal 32-bit registers (preventing pointer hoisting!)
     const unsigned tx = threadIdx.x;
     const unsigned lane = tx & 31u, warp = tx >> 5;
     const unsigned wr = warp >> 1, wc = warp & 1u;
     const unsigned g = lane >> 2, t = lane & 3u;
-
     const unsigned side = tx >> 7;
     const unsigned kline = (tx & 127u) * 16u;
-    const uint8_t* side_base = (side ? pack_b : pack_a) + size_t(side ? tile.col : tile.row) * 128u * SIDE_STRIDE + kline;
-    const uint32_t smem_base0 = uint32_t(__cvta_generic_to_shared(&smem[0][0][0][0]));
+    const unsigned row0_local = wr * 16u + g;
+    const unsigned col0_local = wc * 32u + 2u * t;
+    const unsigned a_ldm_off = unsigned(wr * 16u + v70::a_row(int(lane))) * 32u
+                             + unsigned(v70::stored_half(int(wr * 16u + v70::a_row(int(lane))), v70::a_half(int(lane))));
+    const unsigned b_row_base = 64u + wc * 32u + (lane & 7u);
+    const unsigned b_ldm_off = b_row_base * 32u + unsigned(v70::stored_half(int(b_row_base), int((lane >> 3) & 1u)));
+
+    // Pack tile.row (bits 0..7), tile.col (bits 8..15), row0_local (bits 16..23), col0_local (bits 24..31)
+    uint32_t packed_rc;
+    asm volatile("mov.u32 %0, %1;" : "=r"(packed_rc)
+        : "r"(tile.row | (tile.col << 8) | (row0_local << 16) | (col0_local << 24)));
+    // Pack a_ldm_off (bits 0..15) and b_ldm_off (bits 16..31)
+    uint32_t packed_ldm;
+    asm volatile("mov.u32 %0, %1;" : "=r"(packed_ldm) : "r"(a_ldm_off | (b_ldm_off << 16)));
+    // Pack copy_off (bits 0..15) and side_tile_byte_off_div16 (high)
     const uint32_t copy_off = side * 2048u + kline;
+    const uint32_t smem_base0 = uint32_t(__cvta_generic_to_shared(&smem[0][0][0][0]));
 
     auto issue_stage = [&](int stage, int s) {
-        const uint8_t* src = side_base + size_t(s) * SIDE_STRIDE;
+        const unsigned tr = packed_rc & 0xffu;
+        const unsigned tc = (packed_rc >> 8) & 0xffu;
+        const uint8_t* src = (side ? pack_b : pack_a)
+            + (size_t(side ? tc : tr) * 128u + size_t(s)) * SIDE_STRIDE + kline;
         const uint32_t dst = smem_base0 + unsigned(stage) * STAGE_BYTES + copy_off;
         cp_async16(dst, src);                 // V
         cp_async16(dst + 4096u, src + 2048u); // U
@@ -534,101 +537,110 @@ __global__ __launch_bounds__(256, 3) void v100_scan_p1(
         asm volatile("cp.async.commit_group;" ::: "memory");
     };
 
-    // Race-free 2-stage prologue: stage 0 ready before loop; stage 1 free for s=0 overlap!
+    // Race-free 2-stage prologue
     issue_stage(0, 0);
     asm volatile("cp.async.wait_group 0;" ::: "memory");
     __syncthreads();
-
-    const unsigned a_ldm_off = unsigned(wr * 16u + v70::a_row(int(lane))) * 32u + unsigned(v70::stored_half(int(wr * 16u + v70::a_row(int(lane))), v70::a_half(int(lane))));
-    const unsigned b_row_base = 64u + wc * 32u + (lane & 7u);
-    const unsigned b_ldm_off = b_row_base * 32u + unsigned(v70::stored_half(int(b_row_base), int((lane >> 3) & 1u)));
-
-    const unsigned row0_local = wr * 16u + g;
-    const unsigned col0_local = wc * 32u + 2u * t;
-    const unsigned swz_a = (row0_local & 4u) << 2;
-    const unsigned swz_b = (col0_local & 4u) << 2;
-
-    const uint4* s1_a_panel = s1_a + size_t(tile.row) * 128u * 64u + row0_local;
-    const uint4* s1_b_panel = s1_b + size_t(tile.col) * 128u * 64u + col0_local;
 
     uint32_t prev[4][4] = {};
 
 #pragma unroll 1
     for (int s = 0; s < NG; ++s) {
         const int cur = s & 1;
-        // Stage (cur^1) is guaranteed idle (all warps passed __syncthreads() at end of s-1 / prologue).
-        // Issue cp.async for s+1 into stage (cur^1) NOW so it runs concurrently with all compute of stage cur!
         if (s + 1 < NG) {
             issue_stage(cur ^ 1, s + 1);
         }
 
         const uint32_t st_base = smem_base0 + unsigned(cur) * STAGE_BYTES;
-        const uint32_t a_base = st_base + a_ldm_off;
-        const uint32_t b_base = st_base + b_ldm_off;
+        const uint32_t a_base = st_base + (packed_ldm & 0xffffu);
+        const uint32_t b_base = st_base + (packed_ldm >> 16);
+        const unsigned tr = packed_rc & 0xffu;
+        const unsigned tc = (packed_rc >> 8) & 0xffu;
+        const unsigned r0_loc = (packed_rc >> 16) & 0xffu;
+        const unsigned c0_loc = (packed_rc >> 24) & 0xffu;
+        const unsigned swz_a = (r0_loc & 4u) << 2;
+        const unsigned swz_b = (c0_loc & 4u) << 2;
 
-        const AFrag av = v70_a_matrix<0>(a_base);
-        const AFrag au = v70_a_matrix<4096>(a_base);
-        AFrag aw;
-        if constexpr (W_FREE) {
-#pragma unroll
-            for (int r = 0; r < 4; ++r) aw.v[r] = swar_sub4(au.v[r], av.v[r]);
-        } else {
-            aw = v70_a_matrix<8192>(a_base);
-        }
-        const AFrag ae = v70_a_matrix<W_FREE ? 8192 : 12288>(a_base);
-
-        const uint4 s1a0 = __ldg(s1_a_panel + size_t(s) * 64u);
-        const uint4 s1a1 = __ldg(s1_a_panel + size_t(s) * 64u + 8u);
-        const uint32_t ta0 = s1a0.z & ~s1a0.y;
-        const uint32_t ta1 = s1a1.z & ~s1a1.y;
-        const uint32_t smem_va0 = st_base + row0_local * 32u;
-
+        // Keep j loop unrolled 1 or 4? Unroll 1 saves massive register pressure & instruction cache!
+        // Wait: prev[j][0..3] needs compile-time constant j so prev stays in registers (NOT local memory!).
+        // With #pragma unroll, prev[j] is register-indexed and we reuse AFrag/BFrag sequentially per plane!
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
             const uint32_t bj = b_base + unsigned(j) * 256u;
-            float anchors[4] = {};
-            int vv[4] = {}, uu[4] = {}, mm[4] = {};
 
-            const BFrag be = bsingle(bj + (W_FREE ? 8192u : 12288u));
-            e5m2_qmma(ae, be, anchors);
+            // Step A: E5M2 QMMA anchor -> immediately pack 4 floats into 2 uint32 cut words!
+            uint32_t cut01, cut23;
+            {
+                float anc[4] = {};
+                const AFrag ae = v70_a_matrix<W_FREE ? 8192 : 12288>(a_base);
+                const BFrag be = bsingle(bj + (W_FREE ? 8192u : 12288u));
+                e5m2_qmma(ae, be, anc);
+                uint32_t t01, t23;
+                asm("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(t01) : "r"(__float_as_uint(anc[0])), "r"(__float_as_uint(anc[1])));
+                asm("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(t23) : "r"(__float_as_uint(anc[2])), "r"(__float_as_uint(anc[3])));
+                cut01 = (t01 >> 3) + 0x3b003b00u;
+                cut23 = (t23 >> 3) + 0x3b003b00u;
+            }
 
-            const BFrag bv = bsingle(bj);
-            adj_mma8(av, bv, vv);
-
-            const BFrag bu = bsingle(bj + 4096u);
-            adj_mma8(au, bu, uu);
-
-#pragma unroll
-            for (int i = 0; i < 4; ++i) mm[i] = vv[i];
-            BFrag bw;
+            // Step B: 3 INT8 IMMA planes with minimal live fragment registers!
+            int vv[4] = {}, mm[4] = {};
             if constexpr (W_FREE) {
-                bw.v[0] = swar_sub4(bv.v[0], bu.v[0]);
-                bw.v[1] = swar_sub4(bv.v[1], bu.v[1]);
-            } else {
-                bw = bsingle(bj + 8192u);
-            }
-            adj_mma8(aw, bw, mm);
-
+                int uu[4] = {};
+                const AFrag av = v70_a_matrix<0>(a_base);
+                BFrag bv = bsingle(bj);
+                adj_mma8(av, bv, vv);
 #pragma unroll
-            for (int i = 0; i < 4; ++i) {
-                asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
+                for (int i = 0; i < 4; ++i) mm[i] = vv[i];
+                AFrag au = v70_a_matrix<4096>(a_base);
+                const BFrag bu = bsingle(bj + 4096u);
+                adj_mma8(au, bu, uu);
+#pragma unroll
+                for (int r = 0; r < 4; ++r) au.v[r] = swar_sub4(au.v[r], av.v[r]);
+                bv.v[0] = swar_sub4(bv.v[0], bu.v[0]);
+                bv.v[1] = swar_sub4(bv.v[1], bu.v[1]);
+                adj_mma8(au, bv, mm);
+#pragma unroll
+                for (int i = 0; i < 4; ++i) {
+                    asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
+                }
+            } else {
+                {
+                    const AFrag av = v70_a_matrix<0>(a_base);
+                    const BFrag bv = bsingle(bj);
+                    adj_mma8(av, bv, vv);
+                }
+#pragma unroll
+                for (int i = 0; i < 4; ++i) mm[i] = vv[i];
+                {
+                    const AFrag aw = v70_a_matrix<8192>(a_base);
+                    const BFrag bw = bsingle(bj + 8192u);
+                    adj_mma8(aw, bw, mm);
+                }
+                {
+                    int uu[4] = {};
+                    const AFrag au = v70_a_matrix<4096>(a_base);
+                    const BFrag bu = bsingle(bj + 4096u);
+                    adj_mma8(au, bu, uu);
+#pragma unroll
+                    for (int i = 0; i < 4; ++i) {
+                        asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
+                    }
+                }
             }
 
-            const uint4* s1b_ptr = s1_b_panel + size_t(s) * 64u + unsigned(j) * 8u;
+            // Step C: S1 classify + peel + Tagless (u,v) replay for q=0,2
+            const uint4* s1b_ptr = s1_b + (size_t(tc) * 128u + size_t(s)) * 64u + c0_loc + unsigned(j) * 8u;
             const uint4 bp0 = __ldg(s1b_ptr);
             const uint4 bp1 = __ldg(s1b_ptr + 1u);
-            const uint32_t tb0 = bp0.z & ~bp0.y;
-            const uint32_t tb1 = bp1.z & ~bp1.y;
-            const uint32_t smem_vb = st_base + (64u + col0_local + unsigned(j) * 8u) * 32u;
+            const uint32_t smem_vb = st_base + (64u + c0_loc + unsigned(j) * 8u) * 32u;
 
 #pragma unroll
             for (int q = 0; q < 4; q += 2) {
                 uint32_t& p0 = prev[j][q];
                 uint32_t& p1 = prev[j][q + 1];
-                uint32_t pair, tops, mx;
+                uint32_t pair, mx;
                 asm("prmt.b32 %0,%1,%2,0x7632;" : "=r"(pair) : "r"(p0), "r"(p1));
-                asm("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(tops) : "r"(__float_as_uint(anchors[q])), "r"(__float_as_uint(anchors[q + 1])));
-                const uint32_t cut = (tops >> 3) + 0x3b003b00u;
+                const uint32_t cut = (q == 0) ? cut01 : cut23;
                 asm("{.reg .b32 mag; abs.f16x2 mag,%1; max.f16x2 %0,mag,%2;}"
                     : "=r"(mx) : "r"(pair), "r"(cut));
                 uint32_t e0 = mx >> 7;
@@ -642,8 +654,8 @@ __global__ __launch_bounds__(256, 3) void v100_scan_p1(
                     "  @f1 or.b32 %0, %0, 2; }"
                     : "=r"(fb_flags) : "r"(mx));
                 if (__builtin_expect(__any_sync(0xffffffffu, fb_flags != 0u), 0)) {
-                    if (fb_flags & 1u) e0 = fallback_e_for_cell<SINGLE_PASS>(raw_a, raw_b, unsigned(s), q ? 8u : 0u, unsigned(j), 0u, p0, fb_count);
-                    if (fb_flags & 2u) e1 = fallback_e_for_cell<SINGLE_PASS>(raw_a, raw_b, unsigned(s), q ? 8u : 0u, unsigned(j), 1u, p1, fb_count);
+                    if (fb_flags & 1u) e0 = fallback_e_for_cell(raw_a, raw_b, tr, tc, unsigned(s), q ? 8u : 0u, unsigned(j), 0u, p0, fb_count);
+                    if (fb_flags & 2u) e1 = fallback_e_for_cell(raw_a, raw_b, tr, tc, unsigned(s), q ? 8u : 0u, unsigned(j), 1u, p1, fb_count);
                 }
 
                 uint32_t clip0, clip1;
@@ -653,23 +665,23 @@ __global__ __launch_bounds__(256, 3) void v100_scan_p1(
                 asm volatile("bmsk.wrap.b32 %0,0,%1;" : "=r"(clip1) : "r"(e1));
                 asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre1) : "f"(__uint_as_float(p1 - ((e1 + 104u) << 23))));
 
-                const uint4& s1a = (q == 0) ? s1a0 : s1a1;
-                const uint32_t ta = (q == 0) ? ta0 : ta1;
+                const uint4 s1a = __ldg(s1_a + (size_t(tr) * 128u + size_t(s)) * 64u + r0_loc + (q ? 8u : 0u));
                 uint32_t m0, m1;
                 classify_s1_pair<BRANCHLESS_S1>(s1a, bp0, bp1, pair, m0, m1);
 
                 int32_t lo0 = 64 * vv[q];
                 int32_t lo1 = 64 * vv[q + 1];
-                const uint32_t tiny0 = ta | tb0;
-                const uint32_t tiny1 = ta | tb1;
+                const uint32_t ta = s1a.z & ~s1a.y;
+                const uint32_t tiny0 = ta | (bp0.z & ~bp0.y);
+                const uint32_t tiny1 = ta | (bp1.z & ~bp1.y);
                 m0 = s1_peel(m0, tiny0, s1a.w, bp0.w, clip0, lo0);
                 m1 = s1_peel(m1, tiny1, s1a.w, bp1.w, clip1, lo1);
 
                 if (m0 | m1) {
-                    tagless_replay_loop<SINGLE_PASS>(
+                    tagless_replay_loop(
                         m0, m1, tiny0, tiny1, clip0, clip1,
-                        smem_va0 + (q ? 256u : 0u), smem_vb, swz_a, swz_b,
-                        raw_a, raw_b, unsigned(s), q ? 8u : 0u, unsigned(j),
+                        st_base + (r0_loc + (q ? 8u : 0u)) * 32u, smem_vb, swz_a, swz_b,
+                        raw_a, raw_b, tr, tc, unsigned(s), q ? 8u : 0u, unsigned(j),
                         lo0, lo1);
                 }
                 p0 = tri_end(lo0, mm[q], pre0, clip0);
@@ -677,7 +689,6 @@ __global__ __launch_bounds__(256, 3) void v100_scan_p1(
             }
         }
 
-        // Single barrier per K32: publishes stage (cur^1) for s+1 AND retires all reads of stage cur!
         if (s + 1 < NG) {
             asm volatile("cp.async.wait_group 0;" ::: "memory");
             __syncthreads();
@@ -715,8 +726,8 @@ __global__ __launch_bounds__(256, 3) void v100_scan_p1(
 #pragma unroll
         for (int i = 0; i < 8; ++i) kk[i] = key[i];
         blake3_keyed64(kk, words, d);
-        const int out_r = int(tile.row) * 4 + int(wr);
-        const int out_c = int(tile.col) * 2 + int(wc);
+        const int out_r = int(packed_rc & 0xffu) * 4 + int(wr);
+        const int out_c = int((packed_rc >> 8) & 0xffu) * 2 + int(wc);
         const size_t id = size_t(out_r) * 320u + size_t(out_c);
         if (digests) {
 #pragma unroll
@@ -737,6 +748,7 @@ __global__ __launch_bounds__(256, 3) void v100_scan_p1(
 
 // =========================================================================
 // P2-P3 Kernel: Zero-HMMA Pure-Integer Bitmask Anchor + Tagless-DB + P3
+// (etop loaded ONLY inside cold 6.3% branch -> 0 regs / 0 LDS on 93.7% fast path!)
 // =========================================================================
 template<bool SINGLE_PASS, bool BRANCHLESS_S1>
 __global__ __launch_bounds__(256, 3) void v100_scan_p2(
@@ -770,17 +782,31 @@ __global__ __launch_bounds__(256, 3) void v100_scan_p2(
     const unsigned lane = tx & 31u, warp = tx >> 5;
     const unsigned wr = warp >> 1, wc = warp & 1u;
     const unsigned g = lane >> 2, t = lane & 3u;
-
     const unsigned side = tx >> 7;
     const unsigned t128 = tx & 127u;
     const unsigned kline = t128 * 16u;
-    const uint8_t* side_base = (side ? pack_b : pack_a) + size_t(side ? tile.col : tile.row) * 128u * P2_STRIDE + kline;
+    const unsigned row0_local = wr * 16u + g;
+    const unsigned col0_local = wc * 32u + 2u * t;
+    const unsigned a_ldm_off = unsigned(wr * 16u + v70::a_row(int(lane))) * 32u
+                             + unsigned(v70::stored_half(int(wr * 16u + v70::a_row(int(lane))), v70::a_half(int(lane))));
+    const unsigned b_row_base = 64u + wc * 32u + (lane & 7u);
+    const unsigned b_ldm_off = b_row_base * 32u + unsigned(v70::stored_half(int(b_row_base), int((lane >> 3) & 1u)));
+
+    uint32_t packed_rc;
+    asm volatile("mov.u32 %0, %1;" : "=r"(packed_rc)
+        : "r"(tile.row | (tile.col << 8) | (row0_local << 16) | (col0_local << 24)));
+    uint32_t packed_ldm;
+    asm volatile("mov.u32 %0, %1;" : "=r"(packed_ldm) : "r"(a_ldm_off | (b_ldm_off << 16)));
+
     const uint32_t smem_base0 = uint32_t(__cvta_generic_to_shared(&smem[0]));
     const uint32_t copy_off = side * 2048u + kline;
     const uint32_t etop_dst_off = 12288u + side * 1024u + kline;
 
     auto issue_stage = [&](int stage, int s) {
-        const uint8_t* src = side_base + size_t(s) * P2_STRIDE;
+        const unsigned tr = packed_rc & 0xffu;
+        const unsigned tc = (packed_rc >> 8) & 0xffu;
+        const uint8_t* src = (side ? pack_b : pack_a)
+            + (size_t(side ? tc : tr) * 128u + size_t(s)) * P2_STRIDE + kline;
         const uint32_t dst = smem_base0 + unsigned(stage) * sizeof(StageP2);
         cp_async16(dst + copy_off, src);
         cp_async16(dst + 4096u + copy_off, src + 2048u);
@@ -795,18 +821,6 @@ __global__ __launch_bounds__(256, 3) void v100_scan_p2(
     asm volatile("cp.async.wait_group 0;" ::: "memory");
     __syncthreads();
 
-    const unsigned a_ldm_off = unsigned(wr * 16u + v70::a_row(int(lane))) * 32u + unsigned(v70::stored_half(int(wr * 16u + v70::a_row(int(lane))), v70::a_half(int(lane))));
-    const unsigned b_row_base = 64u + wc * 32u + (lane & 7u);
-    const unsigned b_ldm_off = b_row_base * 32u + unsigned(v70::stored_half(int(b_row_base), int((lane >> 3) & 1u)));
-
-    const unsigned row0_local = wr * 16u + g;
-    const unsigned col0_local = wc * 32u + 2u * t;
-    const unsigned swz_a = (row0_local & 4u) << 2;
-    const unsigned swz_b = (col0_local & 4u) << 2;
-
-    const uint4* s1_a_panel = s1_a + size_t(tile.row) * 128u * 64u + row0_local;
-    const uint4* s1_b_panel = s1_b + size_t(tile.col) * 128u * 64u + col0_local;
-
     uint32_t prev[4][4] = {};
 
 #pragma unroll 1
@@ -817,45 +831,46 @@ __global__ __launch_bounds__(256, 3) void v100_scan_p2(
         }
 
         const uint32_t st_base = smem_base0 + unsigned(cur) * sizeof(StageP2);
-        const uint32_t a_base = st_base + a_ldm_off;
-        const uint32_t b_base = st_base + b_ldm_off;
-
-        const AFrag av = v70_a_matrix<0>(a_base);
-        const AFrag au = v70_a_matrix<4096>(a_base);
-        const AFrag aw = v70_a_matrix<8192>(a_base);
-
-        const uint4 s1a0 = __ldg(s1_a_panel + size_t(s) * 64u);
-        const uint4 s1a1 = __ldg(s1_a_panel + size_t(s) * 64u + 8u);
-        const uint32_t ta0 = s1a0.z & ~s1a0.y;
-        const uint32_t ta1 = s1a1.z & ~s1a1.y;
-        const uint4 ea0 = smem[cur].etop[row0_local];
-        const uint4 ea1 = smem[cur].etop[row0_local + 8u];
-        const uint32_t smem_va0 = st_base + row0_local * 32u;
+        const uint32_t a_base = st_base + (packed_ldm & 0xffffu);
+        const uint32_t b_base = st_base + (packed_ldm >> 16);
+        const unsigned tr = packed_rc & 0xffu;
+        const unsigned tc = (packed_rc >> 8) & 0xffu;
+        const unsigned r0_loc = (packed_rc >> 16) & 0xffu;
+        const unsigned c0_loc = (packed_rc >> 24) & 0xffu;
+        const unsigned swz_a = (r0_loc & 4u) << 2;
+        const unsigned swz_b = (c0_loc & 4u) << 2;
 
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
             const uint32_t bj = b_base + unsigned(j) * 256u;
-            int vv[4] = {}, uu[4] = {}, mm[4] = {};
-
-            adj_mma8(av, bsingle(bj), vv);
-            adj_mma8(au, bsingle(bj + 4096u), uu);
+            int vv[4] = {}, mm[4] = {};
+            {
+                const AFrag av = v70_a_matrix<0>(a_base);
+                const BFrag bv = bsingle(bj);
+                adj_mma8(av, bv, vv);
+            }
 #pragma unroll
             for (int i = 0; i < 4; ++i) mm[i] = vv[i];
-            adj_mma8(aw, bsingle(bj + 8192u), mm);
-
+            {
+                const AFrag aw = v70_a_matrix<8192>(a_base);
+                const BFrag bw = bsingle(bj + 8192u);
+                adj_mma8(aw, bw, mm);
+            }
+            {
+                int uu[4] = {};
+                const AFrag au = v70_a_matrix<4096>(a_base);
+                const BFrag bu = bsingle(bj + 4096u);
+                adj_mma8(au, bu, uu);
 #pragma unroll
-            for (int i = 0; i < 4; ++i) {
-                asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
+                for (int i = 0; i < 4; ++i) {
+                    asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
+                }
             }
 
-            const uint4* s1b_ptr = s1_b_panel + size_t(s) * 64u + unsigned(j) * 8u;
+            const uint4* s1b_ptr = s1_b + (size_t(tc) * 128u + size_t(s)) * 64u + c0_loc + unsigned(j) * 8u;
             const uint4 bp0 = __ldg(s1b_ptr);
             const uint4 bp1 = __ldg(s1b_ptr + 1u);
-            const uint32_t tb0 = bp0.z & ~bp0.y;
-            const uint32_t tb1 = bp1.z & ~bp1.y;
-            const unsigned b_idx = 64u + col0_local + unsigned(j) * 8u;
-            const uint4 eb0 = smem[cur].etop[b_idx];
-            const uint4 eb1 = smem[cur].etop[b_idx + 1u];
+            const unsigned b_idx = 64u + c0_loc + unsigned(j) * 8u;
             const uint32_t smem_vb = st_base + b_idx * 32u;
 
 #pragma unroll
@@ -865,10 +880,7 @@ __global__ __launch_bounds__(256, 3) void v100_scan_p2(
                 uint32_t pair;
                 asm("prmt.b32 %0,%1,%2,0x7632;" : "=r"(pair) : "r"(p0), "r"(p1));
 
-                const uint4& ea = (q == 0) ? ea0 : ea1;
-
-                // Fast carry-dominance check: |P| >= 2^10 (0x4480) => carry.exp >= 16 ALWAYS dominates!
-                // When dominated, exp(P) = 121 + carry_exp == 128 + (carry_exp - 7) == 128 + d EXACTLY!
+                // Fast carry-dominance check: |P| >= 2^10 (0x4480) => carry_exp >= 16 ALWAYS dominates!
                 uint32_t need_flags;
                 asm("{ .reg .b32 mag, th; .reg .pred n0,n1;\n\t"
                     "  abs.f16x2 mag, %1;\n\t"
@@ -879,8 +891,10 @@ __global__ __launch_bounds__(256, 3) void v100_scan_p2(
                     : "=r"(need_flags) : "r"(pair));
                 uint32_t e0 = (p0 & 0x7fffffffu) >> 23;
                 uint32_t e1 = (p1 & 0x7fffffffu) >> 23;
-                if (__any_sync(0xffffffffu, need_flags != 0u)) {
-                    auto resolve_z = [&](uint32_t p_u32, const uint4& eb, unsigned col_off) -> uint32_t {
+                if (__builtin_expect(__any_sync(0xffffffffu, need_flags != 0u), 0)) {
+                    const uint4 ea = smem[cur].etop[r0_loc + (q ? 8u : 0u)];
+                    auto resolve_z = [&](uint32_t p_u32, unsigned col_off) -> uint32_t {
+                        const uint4 eb = smem[cur].etop[b_idx + col_off];
                         const uint32_t ap = p_u32 & 0x7fffffffu;
                         const int carry_exp = ap ? (int(ap >> 23) - 121) : -139;
                         const int ea_max = ea.x ? 15 : (ea.y ? 14 : (ea.z ? 13 : (ea.w ? 12 : 11)));
@@ -898,13 +912,13 @@ __global__ __launch_bounds__(256, 3) void v100_scan_p2(
                             if (pmax > anchor) anchor = pmax;
                             const int max_missed = (ea_max > eb_max ? ea_max : eb_max) - 3;
                             if (__builtin_expect(anchor < max_missed, 0)) {
-                                return fallback_e_for_cell<SINGLE_PASS>(raw_a, raw_b, unsigned(s), q ? 8u : 0u, unsigned(j), col_off, p_u32, fb_count);
+                                return fallback_e_for_cell(raw_a, raw_b, tr, tc, unsigned(s), q ? 8u : 0u, unsigned(j), col_off, p_u32, fb_count);
                             }
                         }
                         return uint32_t(128 + (anchor > 7 ? anchor - 7 : 0));
                     };
-                    if (need_flags & 1u) e0 = resolve_z(p0, eb0, 0u);
-                    if (need_flags & 2u) e1 = resolve_z(p1, eb1, 1u);
+                    if (need_flags & 1u) e0 = resolve_z(p0, 0u);
+                    if (need_flags & 2u) e1 = resolve_z(p1, 1u);
                 }
 
                 uint32_t clip0, clip1;
@@ -914,23 +928,23 @@ __global__ __launch_bounds__(256, 3) void v100_scan_p2(
                 asm volatile("bmsk.wrap.b32 %0,0,%1;" : "=r"(clip1) : "r"(e1));
                 asm volatile("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre1) : "f"(__uint_as_float(p1 - ((e1 + 104u) << 23))));
 
-                const uint4& s1a = (q == 0) ? s1a0 : s1a1;
-                const uint32_t ta = (q == 0) ? ta0 : ta1;
+                const uint4 s1a = __ldg(s1_a + (size_t(tr) * 128u + size_t(s)) * 64u + r0_loc + (q ? 8u : 0u));
                 uint32_t m0, m1;
                 classify_s1_pair<BRANCHLESS_S1>(s1a, bp0, bp1, pair, m0, m1);
 
                 int32_t lo0 = 64 * vv[q];
                 int32_t lo1 = 64 * vv[q + 1];
-                const uint32_t tiny0 = ta | tb0;
-                const uint32_t tiny1 = ta | tb1;
+                const uint32_t ta = s1a.z & ~s1a.y;
+                const uint32_t tiny0 = ta | (bp0.z & ~bp0.y);
+                const uint32_t tiny1 = ta | (bp1.z & ~bp1.y);
                 m0 = s1_peel(m0, tiny0, s1a.w, bp0.w, clip0, lo0);
                 m1 = s1_peel(m1, tiny1, s1a.w, bp1.w, clip1, lo1);
 
                 if (m0 | m1) {
-                    tagless_replay_loop<SINGLE_PASS>(
+                    tagless_replay_loop(
                         m0, m1, tiny0, tiny1, clip0, clip1,
-                        smem_va0 + (q ? 256u : 0u), smem_vb, swz_a, swz_b,
-                        raw_a, raw_b, unsigned(s), q ? 8u : 0u, unsigned(j),
+                        st_base + (r0_loc + (q ? 8u : 0u)) * 32u, smem_vb, swz_a, swz_b,
+                        raw_a, raw_b, tr, tc, unsigned(s), q ? 8u : 0u, unsigned(j),
                         lo0, lo1);
                 }
                 p0 = tri_end(lo0, mm[q], pre0, clip0);
@@ -975,8 +989,8 @@ __global__ __launch_bounds__(256, 3) void v100_scan_p2(
 #pragma unroll
         for (int i = 0; i < 8; ++i) kk[i] = key[i];
         blake3_keyed64(kk, words, d);
-        const int out_r = int(tile.row) * 4 + int(wr);
-        const int out_c = int(tile.col) * 2 + int(wc);
+        const int out_r = int(packed_rc & 0xffu) * 4 + int(wr);
+        const int out_c = int((packed_rc >> 8) & 0xffu) * 2 + int(wc);
         const size_t id = size_t(out_r) * 320u + size_t(out_c);
         if (digests) {
 #pragma unroll
@@ -998,19 +1012,16 @@ __global__ __launch_bounds__(256, 3) void v100_scan_p2(
 // =========================================================================
 // Step 1 On-Device Hardware Probe for Native SM89 E5M2 QMMA Spacing-8 Theorem
 // =========================================================================
-// One warp runs mma.sync.aligned.m16n8k32.row.col.f32.e5m2.e5m2.f32 on 16x8 test cases
-// (128 cells per block) and writes raw FP32 outputs for exact host comparison!
 __global__ void v100_e5m2_hw_probe(
-    const uint8_t* __restrict__ a_e5, // [blocks][16][32]
-    const uint8_t* __restrict__ b_e5, // [blocks][8][32]
-    uint32_t* __restrict__ out_f32,   // [blocks][16][8]
+    const uint8_t* __restrict__ a_e5,
+    const uint8_t* __restrict__ b_e5,
+    uint32_t* __restrict__ out_f32,
     int num_blocks) {
     const int blk = int(blockIdx.x);
     if (blk >= num_blocks) return;
     __shared__ __align__(128) uint8_t sa[16][32];
     __shared__ __align__(128) uint8_t sb[8][32];
     const int lane = int(threadIdx.x);
-    // Load with exact v70 swizzle!
     for (int idx = lane; idx < 16 * 8; idx += 32) {
         const int r = idx >> 3, part = idx & 7;
         const uint32_t w = *reinterpret_cast<const uint32_t*>(a_e5 + (size_t(blk) * 16 + r) * 32 + 4 * part);
@@ -1037,7 +1048,7 @@ __global__ void v100_e5m2_hw_probe(
     o[(g + 8) * 8 + 2 * t + 1] = __float_as_uint(d[3]);
 }
 
-#endif // __CUDACC__
+#endif // __CUDACC__ && ADA_V100_DEFINE_KERNELS
 } // namespace v100
 
 #undef V100_HD

@@ -7,6 +7,7 @@
 #include "scan_shared_ops.cuh"
 #include "ada_v70_matrix.cuh"
 #include "ada_v79_mode.h"
+#define ADA_V100_DEFINE_KERNELS 1
 #include "ada_v100_kernels.cuh"
 #include <algorithm>
 #include <cmath>
