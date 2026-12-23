@@ -50,5 +50,28 @@
 ## Decision
 - **`APPROVE_FOR_TEST`** (authorized by user: "批准").
 
-## After execution
-- Pending RTX 4070 SUPER `--v103-bench 0` logs.
+## After execution (RTX 4070 SUPER SM89, commit `96888fb9`, CI Run `51397339074`)
+- **Step 0 (`[V103_RESOURCE]`)**: **PASS** — All 13 kernels `sm=89`, `local=0`; 3-CTA arms (`V103_AHEAD3CTA` `80 regs`, `V103_E5M2_RAW8` `78 regs`) = `3 CTAs/SM` (`24,960 B`); 2-CTA DB arms (`V103_DB2CTA` `117 regs`, `V103_E5M2_DB2CTA` `95 regs`) = `2 CTAs/SM` (`49,920 B` dyn SMEM).
+- **Step 1 (`[V103_STEP1_GATE]`)**: **PASS** — All 4 V103 arms matched `CTRL_319` + 16 scalar CPU oracle tiles across 32,000 production+adversarial tiles (`diff_words=0`, `hits=125/125`, `nodig_hits=125`; E5M2 arms `stress_fb=10,974,111`, `real_fb=4`).
+- **Step 2 (`[V103_STEP2_ABBA]`, 6 rounds / 12 samples per arm, `1600x10240x4096` Pearl-dist warm same-clock)**:
+  | ARM | packA_ms | packB_ms | scan_ms | full_ms | scan_TMAC | full_TMAC | scan_vs | full_vs | real_fb |
+  |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+  | `CTRL_319` | 0.0973 | 0.5693 | 9.6481 | 9.7464 | 6.9556 | 6.8855 | +0.00% | +0.00% | 0 |
+  | **`V103_AHEAD3CTA`** | **0.0973** | **0.5693** | **9.3005** | **9.3988** | **7.2156** | **7.1402** | **+3.74%** | **+3.70%** | **0** |
+  | `V103_DB2CTA` | 0.0973 | 0.5691 | 9.5903 | 9.6896 | 6.9976 | 6.9259 | +0.60% | +0.59% | 0 |
+  | `V103_E5M2_RAW8` | 0.0973 | 0.5677 | 10.1064 | 10.2042 | 6.6403 | 6.5766 | -4.53% | -4.49% | 4 |
+  | `V103_E5M2_DB2CTA` | 0.0973 | 0.5687 | 10.5139 | 10.6127 | 6.3829 | 6.3234 | -8.23% | -8.16% | 4 |
+- **Step 3 (`[V103_STEP3_XRAY]`, 4,096,000 warp-K32 samples, `iters=0.183`)**:
+  | ARM | S0_Stage | S1_Anchor | S2_IMMA | S3_a2_tri | K32_TOT | SM-cyc/CTA |
+  |---|---:|---:|---:|---:|---:|---:|
+  | `V103_AHEAD3CTA` (3 CTA) | 1369.3 | 980.6 | 849.4 | 3632.1 | 8402.9 | 2801.0 |
+  | `V103_DB2CTA` (2 CTA) | 926.7 | 782.7 | 785.5 | 2769.4 | 6174.1 | 3087.1 |
+  | `V103_E5M2_RAW8` (3 CTA) | 1378.8 | 652.9 | 839.7 | 4270.4 | 8774.2 | 2924.7 |
+  | `V103_E5M2_DB2CTA` (2 CTA) | 990.3 | 532.6 | 772.9 | 3383.6 | 6518.0 | 3259.0 |
+  - `DB2CTA - AHEAD3CTA`: `S0=-442.6`, `S1=-197.9`, `S2=-63.9`, `S3=-862.7`, `K32_TOT=-2228.8` (per-CTA `-26.5%`, but `3->2` CTA occupancy loss leaves `SM-cyc/CTA` `+10.2%` higher than `V103_AHEAD3CTA`, though still `+0.59%` faster than `CTRL_319`).
+  - `E5M2_RAW8 - AHEAD3CTA`: `S0=+9.5` (zero traffic bloat confirmed!), **`S1=-327.8` (`-33.4%`!)**, `S2=-9.7`, **`S3=+638.3`**, `K32_TOT=+371.3`.
+- **Decision**:
+  - **`RETAIN` `V103_AHEAD3CTA` as new best candidate baseline (`+3.70%` full / `+3.74%` scan vs `CTRL_319`, `7.1402 full TMAC/s`, `0` fallback, `0` spill, `3 CTAs/SM`)**.
+  - **`PARK` `V103_DB2CTA`** (proved `3 CTAs/SM` beats `2 CTAs/SM` even with full double buffering & 128 regs, though `DB2CTA` still beat `CTRL_319` by `+0.59%`).
+  - **`PARK` `V103_E5M2_RAW8` / `V103_E5M2_DB2CTA` as-is**, while **preserving the zero-bloat `11,264 B/side` `E5M2+RAW8` win (`S0=+9.5`, `S1=-327.8 cyc`)** to isolate and eliminate the `+638.3 cyc` `S3_a2_tri` regression in V104.
+
