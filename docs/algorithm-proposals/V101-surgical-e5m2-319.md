@@ -30,5 +30,22 @@
 ## Decision
 - **`APPROVE_FOR_TEST`** (authorized by user: "直接一起验证").
 
-## After execution
-- Pending RTX 4070 SUPER `--v101-bench 0` logs.
+## After execution (RTX 4070 SUPER SM89, commit `f4e11ef7`)
+- **Step 1 (`[V101_STEP1_GATE]`)**: **PASS** — All 3 V101 arms (`V101_A`, `V101_A_AHEAD`, `V101_B_SP25`) matched `CTRL_319` + 16 scalar CPU oracle tiles across 32,000 tiles (`diff_words=0`, `hits=125/125`, `nodig_hits=125`), `regs=78–80`, `smem=27008`, `local=0`, `3 CTAs/SM`.
+- **Step 2 (`[V101_STEP2_ABBA]`, 6 rounds / 12 samples per arm, `1600x10240x4096` Pearl-dist warm same-clock)**:
+  | ARM | packA_ms | packB_ms | scan_ms | full_ms | scan_TMAC | full_TMAC | scan_vs | full_vs | real_fb |
+  |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+  | `CTRL_319` | 0.0968 | 0.5744 | 9.4597 | 9.5585 | 7.0942 | 7.0208 | +0.00% | +0.00% | 0 |
+  | `V101_A` | 0.1121 | 0.6743 | 9.8365 | 9.9497 | 6.8224 | 6.7448 | -3.83% | -3.93% | 4 |
+  | `V101_A_AHEAD` | 0.1122 | 0.6735 | 9.7224 | 9.8365 | 6.9025 | 6.8224 | -2.70% | -2.83% | 4 |
+  | `V101_B_SP25` | 0.1116 | 0.6783 | 9.8703 | 9.9835 | 6.7990 | 6.7220 | -4.16% | -4.26% | 4 |
+- **Step 3 (`[V101_STEP3_XRAY]`, 1,024,000 warp-K32 samples)**:
+  - `CTRL_319`: `S0_StageBAR1=1137.8 (19.2%)`, `S1_AnchorMMA=873.5 (14.7%)`, `S2_IMMA_R240=662.6 (11.2%)`, `S3_a2_tri=3230.6 (54.5%)`, `S4_EndBAR2=23.1 (0.4%)`, `SUM=5927.6 cyc/K32`.
+  - `V101_A`: `S0_StageBAR1=1220.6 (21.0%)`, `S1_AnchorMMA=590.5 (10.1%)`, `S2_IMMA_R240=672.4 (11.5%)`, `S3_a2_tri=3317.5 (57.0%)`, `S4_EndBAR2=22.4 (0.4%)`, `SUM=5823.4 cyc/K32`.
+  - `Delta (V101_A - 319)`: `S0=+82.8`, **`S1_Anchor=-283.0`**, `S2=+9.8`, `S3_a2_tri=+86.9`, `S4=-0.7`, `SUM=-104.2 cyc`.
+- **Decision**: **`PARK`** V101 (`13,312 B/side` dual `tags+E5M2` layout regressed `-2.70%..-4.16%` in ABBA). **CRITICAL DISCOVERY FROM X-RAY**:
+  1. `S3_a2_tri` is **`54.5%`** (`3,231 cyc/K32`) of `CTRL_319` even though 63.7% of `a2_tri` calls have 0 replay loop iterations (avg 0.42 warp iters)!
+  2. `S0_StageBAR1` is **`19.2%`** (`1,138 cyc/K32`), and carrying BOTH `tags` (`4096 B`) and `E5M2` (`2048 B`) increased L2/DRAM traffic `+18.2%` (`13,312` vs `11,264 B/side`), wiping out `E5M2`'s proven `-283 cyc` anchor win at 3 CTAs/SM.
+  3. `V101_A_AHEAD` beat `V101_A` by `+1.17%`; `V101_B_SP25` lost `-0.34%` vs `V101_A` (confirming `folded_tile` > `single_pass_tile`).
+  4. **Next target (V102)**: Attack `S3_a2_tri` (`54.5%` — single-`I2F.RZ` `a2_tri_end_fast` + 0-branch predicated `B5` + sub-stage X-ray of `S3`) AND eliminate `4,096 B/side` `tags` traffic in `E5M2-319` (`9,216 B/side`, `18,688 B` SMEM, `S1` kept in SMEM, `72 KiB` L1 free).
+
