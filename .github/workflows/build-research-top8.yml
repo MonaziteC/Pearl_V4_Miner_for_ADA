@@ -1,0 +1,97 @@
+name: Astra TOP8 Offline SM89 Trial
+on:
+  push:
+    branches: ['research']
+    paths:
+      - 'research/experiments/Astra-TOP8/**'
+      - '.github/workflows/build-research-top8.yml'
+permissions:
+  contents: read
+concurrency:
+  group: research-astra-top8
+  cancel-in-progress: false
+jobs:
+  offline-trial:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          path: research-input
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 'f3e95f7904472d1c49500b69a480e32c26056886'
+          path: pinned-v106
+          persist-credentials: false
+      - uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
+        with:
+          cuda: '12.8.1'
+          method: 'network'
+          sub-packages: '["nvcc","cudart","cuobjdump","nvdisasm","nvprune"]'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Prepare immutable V106 comparison and independent offline trial
+        run: |
+          python research-input/research/experiments/Astra-TOP8/prepare.py pinned-v106
+          if ($LASTEXITCODE -ne 0) { throw 'Source pin or generation failed' }
+          Push-Location pinned-v106
+          try {
+            python experiments/fp8/gen_scan_common32.py
+            if ($LASTEXITCODE -ne 0) { throw 'Pinned helper generation failed' }
+            git diff --exit-code -- kernels/ada_v106_kernels.cuh kernels/scan_v106.cu kernels/scan_fallback38.cu
+            if ($LASTEXITCODE -ne 0) { throw 'Frozen V106 source drift' }
+          } finally { Pop-Location }
+      - name: Compile frozen V106, exact arithmetic oracle and TOP8 SM89 objects
+        working-directory: pinned-v106
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          New-Item -ItemType Directory -Force build/trial,build/audit,build/dist | Out-Null
+          nvcc --version | Set-Content -Encoding utf8 build/audit/cuda-version.txt
+          $flags = @('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1','-DADA_A3_RTZ_LOWACC=1','-DADA_A3_REPLAY_ALU=1')
+          & nvcc @flags -DADA_V106_BUILD=1 -c kernels/scan_v106.cu -o build/trial/frozen-v106.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/frozen-v106-ptxas.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Frozen V106 compile failed' }
+          & nvcc @flags -c kernels/scan_fallback38.cu -o build/trial/oracle.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/oracle-ptxas.txt
+          if ($LASTEXITCODE -ne 0) { throw 'CTRL319 compile failed' }
+          & nvcc @flags -DADA_V106_BUILD=1 -c kernels/scan_astra_top8_trial.cu -o build/trial/top8.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/top8-ptxas.txt
+          if ($LASTEXITCODE -ne 0) { throw 'TOP8 trial compile failed' }
+          & nvcc -cudart static -gencode arch=compute_89,code=sm_89 build/trial/top8.obj build/trial/oracle.obj -o build/dist/Astra-TOP8.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Offline trial link failed' }
+      - name: Offline CPU self-test and linked SM89 SASS audit
+        working-directory: pinned-v106
+        run: |
+          & ./build/dist/Astra-TOP8.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Offline version failed' }
+          & ./build/dist/Astra-TOP8.exe --selftest | Tee-Object build/audit/cpu-selftest.txt
+          if ($LASTEXITCODE -ne 0) { throw 'CPU bit-exact representation self-test failed' }
+          python ../research-input/research/experiments/Astra-TOP8/audit.py --root . --exe build/dist/Astra-TOP8.exe --frozen-obj build/trial/frozen-v106.obj --frozen-ptxas build/audit/frozen-v106-ptxas.txt --trial-ptxas build/audit/top8-ptxas.txt --oracle-ptxas build/audit/oracle-ptxas.txt --out build/audit
+          if ($LASTEXITCODE -ne 0) { throw 'Static audit failed' }
+      - name: Stage passing offline test package
+        run: |
+          New-Item -ItemType Directory -Force bundle/audit | Out-Null
+          Copy-Item pinned-v106/build/dist/Astra-TOP8.exe bundle/
+          Copy-Item pinned-v106/build/audit/* bundle/audit/
+          Copy-Item research-input/research/experiments/Astra-TOP8/README.md bundle/README.md
+          "research_commit=$env:GITHUB_SHA" | Set-Content -Encoding ascii bundle/COMMIT.txt
+          "baseline_commit=f3e95f7904472d1c49500b69a480e32c26056886" | Add-Content -Encoding ascii bundle/COMMIT.txt
+          $h=(Get-FileHash bundle/Astra-TOP8.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$h  Astra-TOP8.exe" | Set-Content -Encoding ascii bundle/SHA256SUMS.txt
+          Get-Content bundle/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Astra-TOP8-static-evidence-${{ github.sha }}
+          path: pinned-v106/build/audit/
+          retention-days: 7
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Astra-TOP8-Windows-OFFLINE-${{ github.sha }}
+          path: bundle/
+          retention-days: 14
+          if-no-files-found: error
