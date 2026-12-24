@@ -65,7 +65,50 @@ static bool tri_prepare_b(XPlane64Buffers& z,const std::shared_ptr<Buffer<uint8_
     z.tri_owner_b=b;
     return true;
 }
-#ifdef ADA_V106_BUILD
+#ifdef ADA_V107_BUILD
+struct V107LiveBuffers {
+    int device;
+    v107::Arm active_arm = v107::ARM_HOIST2_X4;
+    std::unique_ptr<Buffer<uint8_t>> pa, pb;
+    std::shared_ptr<Buffer<uint8_t>> owner_b;
+    explicit V107LiveBuffers(int dev) : device(dev) {}
+    void ensure() {
+        if (!pa) pa = std::make_unique<Buffer<uint8_t>>(25u * 128u * v107::STRIDE);
+        if (!pb) pb = std::make_unique<Buffer<uint8_t>>(160u * 128u * v107::STRIDE);
+    }
+    const char* scan_name(v107::Arm arm) const {
+        if (arm == v107::ARM_BASE_P8HOIST) return "v107_base_p8hoist";
+        if (arm == v107::ARM_HOIST2)       return "v107_hoist2";
+        if (arm == v107::ARM_LDSMX4)       return "v107_ldsmx4";
+        if (arm == v107::ARM_HOIST2_X4)    return "v107_hoist2_x4";
+        return "v107_ahead3cta";
+    }
+};
+static V107LiveBuffers& v107_live_buffers(int dev) {
+    static std::unique_ptr<V107LiveBuffers> slot;
+    if (!slot) slot = std::make_unique<V107LiveBuffers>(dev);
+    if (slot->device != dev) throw std::runtime_error("V107 live buffers changed GPU");
+    return *slot;
+}
+static bool v107_arm_is_e5m2(v107::Arm arm) {
+    return arm == v107::ARM_BASE_P8HOIST || arm == v107::ARM_HOIST2 ||
+           arm == v107::ARM_LDSMX4 || arm == v107::ARM_HOIST2_X4;
+}
+static void v107_prepare_a(V107LiveBuffers& v, const uint8_t* raw) {
+    v.ensure();
+    scan_launch32(scan_ref32("v107_pack_a"), 1600 * 128 / 32, 256, raw, v.pa->p);
+    ck(cudaGetLastError());
+}
+static bool v107_prepare_b(V107LiveBuffers& v, const std::shared_ptr<Buffer<uint8_t>>& b) {
+    v.ensure();
+    if (v.owner_b == b) return false;
+    v.owner_b.reset();
+    scan_launch32(scan_ref32("v107_pack_b"), 10240 * 128 / 32, 256, b->p, v.pb->p);
+    ck(cudaGetLastError());
+    v.owner_b = b;
+    return true;
+}
+#elif defined(ADA_V106_BUILD)
 struct V106LiveBuffers {
     int device;
     v106::Arm active_arm = v106::ARM_SPREAD_P8FAST;
@@ -560,7 +603,51 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
         throw std::runtime_error("Ada RTZ admission differs from independent original V82 full digest/hit set");
     if(run(fn,nullptr)!=expected)
         throw std::runtime_error("V82 pure admission digest/plain hit set mismatch");
-#ifdef ADA_V106_BUILD
+#ifdef ADA_V107_BUILD
+    {
+        auto& v107b = v107_live_buffers(dev);
+        v107b.active_arm = v107_selected_arm();
+        if (v107b.active_arm != v107::ARM_319) {
+            const bool is_e5m2 = v107_arm_is_e5m2(v107b.active_arm);
+            const void* vfn = scan_ref32(v107b.scan_name(v107b.active_arm));
+            v107_check_resource(vfn, v107_arm_name(v107b.active_arm), 3, false);
+            const uint8_t* pa_p = nullptr;
+            const uint8_t* pb_p = nullptr;
+            if (is_e5m2) {
+                v107_prepare_a(v107b, job->a->p);
+                v107_prepare_b(v107b, job->b);
+                pa_p = v107b.pa->p;
+                pb_p = v107b.pb->p;
+            } else {
+                pa_p = xp.tri_a->p;
+                pb_p = xp.tri_b->p;
+            }
+            auto run_v107 = [&](uint32_t* digest_dst) {
+                ck(cudaMemsetAsync(z.count.p, 0, 4));
+                v107_launch_scan_on(vfn, unsigned((m/64)*(n/64)), nullptr,
+                    pa_p, pb_p, z.dk.p, z.dt.p, z.count.p, z.hits.p, digest_dst, nullptr, nullptr);
+                ck(cudaGetLastError()); ck(cudaDeviceSynchronize());
+                uint32_t c = 0; ck(cudaMemcpy(&c, z.count.p, 4, cudaMemcpyDeviceToHost));
+                if (c > uint32_t(tiles)) throw std::runtime_error("V107 admission hit overflow");
+                std::vector<uint32_t> ids(c);
+                if (c) ck(cudaMemcpy(ids.data(), z.hits.p, ids.size()*4, cudaMemcpyDeviceToHost));
+                std::sort(ids.begin(), ids.end()); return ids;
+            };
+            ck(cudaMemsetAsync(z.dig.p, 0xff, size_t(tiles)*8*4));
+            const auto v107_hits = run_v107(z.dig.p);
+            std::vector<uint32_t> v107_dig(size_t(tiles)*8);
+            ck(cudaMemcpy(v107_dig.data(), z.dig.p, v107_dig.size()*4, cudaMemcpyDeviceToHost));
+            if (v107_dig != reference_digest || v107_hits != expected)
+                throw std::runtime_error("V107 admission differs from independent V82 arm63 full digest/hit set");
+            if (run_v107(nullptr) != expected)
+                throw std::runtime_error("V107 admission digest-disabled hit set mismatch");
+            std::printf("[ADA_V107_ADMISSION] arm=%s all_tiles=32000 digest_words=256000 oracle=arm63 PASS\n",
+                v107_arm_name(v107b.active_arm));
+        } else {
+            std::printf("[ADA_V107_ADMISSION] arm=CTRL_319 all_tiles=32000 digest_words=256000 oracle=arm63 PASS\n");
+        }
+    }
+#elif defined(ADA_V106_BUILD)
     {
         auto& v106b = v106_live_buffers(dev);
         v106b.active_arm = v106_selected_arm();
@@ -1088,7 +1175,39 @@ int queue_batch28(const Batch28& batch,const std::map<unsigned,ResidentJob27>& j
         params28<<<1,32>>>(slot.params,slot.key.p,slot.bound.p,slot.count.p);ck(cudaGetLastError());
         auto& xp=xplane64_buffers(dev,true);
         ck(cudaEventRecord(slot.xplane_a.a));
-#ifdef ADA_V106_BUILD
+#ifdef ADA_V107_BUILD
+        auto& v107b = v107_live_buffers(dev);
+        const bool is_e5m2 = v107_arm_is_e5m2(v107b.active_arm);
+        const bool is_319  = (v107b.active_arm == v107::ARM_319);
+        const uint64_t* live_lut = z.r15_lut();
+        const Meta15* arg_a = nullptr;
+        const Meta15* arg_b = nullptr;
+        if (is_e5m2) {
+            v107_prepare_a(v107b, ap);
+            ck(cudaEventRecord(slot.xplane_a.b));
+            slot.xplane_b_rebuilt = v107_prepare_b(v107b, job.b);
+            b_reuse += !slot.xplane_b_rebuilt;
+        } else {
+            arg_a = tri_prepare_a(xp, ap);
+            ck(cudaEventRecord(slot.xplane_a.b));
+            slot.xplane_b_rebuilt = tri_prepare_b(xp, job.b);
+            b_reuse += !slot.xplane_b_rebuilt;
+            arg_b = reinterpret_cast<const Meta15*>(xp.tri_b->p);
+        }
+        ck(cudaEventRecord(slot.split.a));
+        if (scan_stream) ck(cudaStreamWaitEvent(scan_stream, slot.split.a, 0));
+        if (is_319) {
+            scan_launch32_on(scan_ref32(ADA_V79_FN), (m/64)*(n/64), 256, scan_stream, ap, bp,
+                reinterpret_cast<const uint8_t*>(xp.a.p), reinterpret_cast<const uint8_t*>(xp.b.p),
+                arg_a, arg_b, live_lut, m, n, k, slot.key.p, slot.bound.p, slot.count.p, slot.hits.p, slot.dig.p, nullptr, nullptr);
+        } else {
+            const uint8_t* pa_p = is_e5m2 ? v107b.pa->p : xp.tri_a->p;
+            const uint8_t* pb_p = is_e5m2 ? v107b.pb->p : xp.tri_b->p;
+            v107_launch_scan_on(scan_ref32(v107b.scan_name(v107b.active_arm)),
+                unsigned((m/64)*(n/64)), scan_stream,
+                pa_p, pb_p, slot.key.p, slot.bound.p, slot.count.p, slot.hits.p, slot.dig.p, nullptr, nullptr);
+        }
+#elif defined(ADA_V106_BUILD)
         auto& v106b = v106_live_buffers(dev);
         const bool is_e5m2 = v106_arm_is_e5m2(v106b.active_arm);
         const bool use_p106 = v106_arm_uses_p106(v106b.active_arm);
