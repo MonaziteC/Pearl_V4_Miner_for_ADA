@@ -29,6 +29,33 @@
   - Any arm with `diff_words != 0`, `hits != ref_hits`, `local > 0`, `max_blocks_per_sm < 3`, `SGXT > 0`, or `k32_loop_insts >= 1024` is immediately rejected.
   - Any candidate arm failing to beat `V107_BASE_P8HOIST` (`V106_SPREAD_P8HOIST`) in Step 2B steady-state 175 W `scan_TMAC/s` (or Step 2 iso-clock `scan_TMAC/s`) is parked and recorded as a negative result.
 
-## Measured Results (RTX 4070 SUPER SM89)
+## Measured Results (RTX 4070 SUPER SM89, `b19b2b94`, CI `51519536194`, `PL = 175.0 W`, `nvml=ON`)
 
-- Pending Windows CI build and user RTX 4070 SUPER `--v107-bench 0` execution.
+- **Step 0 & Step 1 (PASS)**: All 16 kernels `sm=89`, `local=0`, `3 CTAs/SM` (`24,960 B`), `0 SGXT`, `VOTE=1`, `<16 KiB` L0 I-Cache. `CTRL_319` oracle matched `16/16` CPU scalar tiles (`hits=119`); all 5 arms passed 32,000-tile exactness gate (`diff_words=0`, `hits=119/119`, `nodig_hits=119`, `stress_fb=21,068,765`, `real_fb=490`).
+- **Step 2B Unblended Steady-State Power (`PL = 175.0 W`, 80 scans/arm, last 60 timed — PRIMARY METRIC vs `V107_BASE_P8HOIST`)**:
+
+| Arm | `scan_ms` | `scan_TMAC/s` | `vs_BASE` (`V106_SPREAD_P8HOIST`) | `SM_MHz` | `Power_W` | `TMAC/W` | Decision |
+|---|---:|---:|---:|---:|---:|---:|---|
+| **`V107_BASE_P8HOIST` (`V106_SPREAD_P8HOIST`)** | **`9.9748`** | **`6.7278`** | **`+0.00%`** | **`2406.0`** | **`173.05`** | **`0.03888`** | **RETAINED 175 W CHAMPION** |
+| `V107_HOIST2` (`10 LDS.128`) | `10.0892` | `6.6516` | `-1.13%` | `2460.0` | `174.50` | `0.03812` | PARK (negative result) |
+| `V107_LDSMX4` (`12 LDSM`) | `10.1583` | `6.6063` | `-1.81%` | `2424.0` | `174.75` | `0.03780` | PARK (negative result) |
+| `V107_HOIST2_X4` (`10 LDS.128, 14 LDSM`) | `10.2136` | `6.5705` | `-2.34%` | `2478.0` | `174.92` | `0.03756` | PARK (negative result) |
+| `V107_AHEAD3CTA` (245 W comparator) | `10.3587` | `6.4785` | `-3.71%` | `2328.0` | `174.91` | `0.03704` | 245 W comparator |
+
+- **Step 2 Iso-Clock Rotated ABBA (6 rounds, 12 samples/arm, vs `V107_BASE_P8HOIST`)**:
+  - **`V107_BASE_P8HOIST`**: `9.5959 ms` scan / `9.6952 ms` full (`6.9935` / `6.9218 TMAC/s`, `+0.00%`, `real_fb=490`)
+  - `V107_HOIST2`: `9.7705 ms` (`6.8685`, `-1.79%`)
+  - `V107_LDSMX4`: `9.7044 ms` (`6.9153`, `-1.12%`)
+  - `V107_HOIST2_X4`: `9.8596 ms` (`6.8065`, `-2.67%`)
+  - `V107_AHEAD3CTA`: `9.5457 ms` (`7.0303`, `+0.53%`)
+- **Step 3 X-Ray (`4,096,000` samples, `iters=0.187`, deltas vs `V107_BASE_P8HOIST`)**:
+  - `V107_BASE_P8HOIST`: `S0=1449.6 | S1=794.6 | S2=656.2 | S3=4028.0 | K32_TOT=8256.9`
+  - `V107_HOIST2`: `S0=-17.3 | S1=-3.8 | S2=-2.8 | S3=-27.5 | K32_TOT=-7.4`
+  - `V107_LDSMX4`: `S0=+144.8 | S1=+123.0 | S2=+85.4 | S3=+559.6 | K32_TOT=+1080.4`
+  - `V107_HOIST2_X4`: `S0=+18.8 | S1=+20.9 | S2=+6.1 | S3=+136.8 | K32_TOT=+266.8`
+  - `V107_AHEAD3CTA`: `S0=-10.4 | S1=+205.9 | S2=+214.9 | S3=-301.3 | K32_TOT=+399.4`
+- **Root-Cause Analysis**:
+  1. `V107_HOIST2` boosted 175 W SM clock `+54 MHz` (`2460` vs `2406 MHz`) by cutting 3× `LDS.128`, yet lost `-3.3%` IPC (`-1.79%` iso-clock / `-1.13%` @ 175 W) because pinning `ap1_h` (+4 regs) alongside `t0..t7` (8 regs) + `ap0_h` (4 regs) slammed `ptxas` against the 80-register ceiling and serialized scheduling.
+  2. `V107_LDSMX4` read the exact same 48 SMEM matrices while adding 4-register barrier dependencies and `bw1/bw3` live-range pressure (`+1080.4 cyc` X-Ray, `-1.81%` @ 175 W). **PARK `LDSM.X4` B-merging.**
+  3. **Key breakthrough diagnosis**: `V107_BASE_P8HOIST` ALREADY beats `AHEAD3CTA` by **`-399.4 cyc` overall** (`S1+S2 = -420.8 cyc`) while STILL losing **`+301.3 cyc` in `S3_a2_tri`** (`4028.0` vs `3726.7`) purely because holding all 8 `t0..t7` regs alive across `j=0..3` starves `S3` of registers. Switching to true 4-step `E5M2_AHEAD` (`cur/nxt` = 2–4 regs instead of `t0..t7` = 8 regs, using 4 fewer live regs than `AHEAD3CTA`!) with compact `#pragma unroll 1` 2-pair cold fallbacks directly targets that `+301 cyc` `S3` gap AND opens register headroom for `ap0+ap1` hoisting without hitting the 80-reg cliff.
+
