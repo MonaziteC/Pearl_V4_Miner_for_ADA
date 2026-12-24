@@ -182,6 +182,35 @@ __device__ __forceinline__ void patch_all_e5m2_tops_once(
     }
 }
 
+// Compact 4-word cold fallback for Early-TPACK (tp0..tp3): halves live anchor regs (8 -> 4)
+// across the fallback path and patches byte = 0x28 + (d_raw << 2) == ((0x2800 + (d_raw << 10)) >> 8).
+template<bool COUNT_FB>
+__device__ __forceinline__ void patch_all_tp_once(
+    uint32_t da0, uint32_t db0, uint32_t* fb_count,
+    uint32_t& tp0, uint32_t& tp1, uint32_t& tp2, uint32_t& tp3) {
+#pragma unroll 1
+    for (int jj = 0; jj < 4; ++jj) {
+        uint32_t tp = tp0;
+        if (((tp + 0x44444444u) & 0x80808080u) != 0x80808080u) {
+            const uint32_t b_base = db0 + unsigned(jj) * 128u + 32u;
+            uint32_t out = 0u;
+#pragma unroll 1
+            for (int lane_b = 0; lane_b < 4; ++lane_b) {
+                uint32_t b = (tp >> (8 * lane_b)) & 0xffu;
+                if (b < 0x3cu) {
+                    const uint32_t a_ptr = da0 + ((lane_b & 2) ? 160u : 32u);
+                    const uint32_t b_ptr = b_base + ((lane_b & 1) ? 1040u : 0u);
+                    const uint32_t d_raw = pack8_fallback_d<COUNT_FB>(a_ptr, b_ptr, fb_count);
+                    b = 0x28u + (d_raw << 2);
+                }
+                out |= (b << (8 * lane_b));
+            }
+            tp = out;
+        }
+        tp0 = tp1; tp1 = tp2; tp2 = tp3; tp3 = tp;
+    }
+}
+
 template<bool USE_E5M2, bool XRAY>
 __device__ __forceinline__ void a2_tri_v109(
     bool early_hi, uint32_t da, uint32_t db, uint32_t oa, uint32_t ob,
@@ -464,8 +493,8 @@ __global__ void __launch_bounds__(256, 3) v109_scan_3cta(
         __syncthreads();
         if constexpr (XRAY) xc[0] += xclock() - ck_t;
 
-        if constexpr (MODE == 0 || MODE == 1) {
-            // Shared S1+S2 interleaved schedule + 1x VOTE.ANY single-site fallback (verbatim V106_SPREAD_P8HOIST).
+        if constexpr (MODE == 0) {
+            // PRIMARY +0.00% BASELINE: verbatim V106_SPREAD_P8HOIST (8 regs t0..t7, 7 HMNMX2, 13 LDS.128, VOTE=1).
             uint32_t t0, t1, t2, t3, t4, t5, t6, t7;
             AFrag aq[3];
             int vv0[4] = {}, uu0[4] = {}, mm0[4] = {};
@@ -508,131 +537,153 @@ __global__ void __launch_bounds__(256, 3) v109_scan_3cta(
                 patch_all_e5m2_tops_once<COUNT_FB>(
                     da0, db0, fb_count, t0, t1, t2, t3, t4, t5, t6, t7);
             }
+            if constexpr (XRAY) xc[1] += xclock() - ck_t;
 
-            if constexpr (MODE == 0) {
-                if constexpr (XRAY) xc[1] += xclock() - ck_t;
-                const ExpPlanes ap0_h = a2p(da0 + delta_s1);
-                const uint32_t ta0_h = ap0_h.b[2] & ~ap0_h.b[1];
+            const ExpPlanes ap0_h = a2p(da0 + delta_s1);
+            const uint32_t ta0_h = ap0_h.b[2] & ~ap0_h.b[1];
 
 #pragma unroll
-                for (int j = 0; j < 4; ++j) {
-                    int vv[4] = {}, uu[4] = {}, mm[4] = {};
-                    if (j == 0) {
+            for (int j = 0; j < 4; ++j) {
+                int vv[4] = {}, uu[4] = {}, mm[4] = {};
+                if (j == 0) {
 #pragma unroll
-                        for (int i = 0; i < 4; ++i) { vv[i] = vv0[i]; mm[i] = mm0[i]; }
-                    } else {
-                        if constexpr (XRAY) ck_t = xclock();
-                        adj_mma8(aq[0], bsingle(bv + 128u * unsigned(j)), vv);
-                        adj_mma8(aq[1], bsingle(bv + 32u + 128u * unsigned(j)), uu);
-#pragma unroll
-                        for (int i = 0; i < 4; ++i) mm[i] = vv[i];
-                        adj_mma8(aq[2], bsingle(bw + 128u * unsigned(j)), mm);
-#pragma unroll
-                        for (int i = 0; i < 4; ++i) asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
-                        if constexpr (XRAY) xc[2] += xclock() - ck_t;
-                    }
-
+                    for (int i = 0; i < 4; ++i) { vv[i] = vv0[i]; mm[i] = mm0[i]; }
+                } else {
                     if constexpr (XRAY) ck_t = xclock();
-                    const uint32_t pair0 = (j == 0) ? t0 : (j == 1 ? t2 : (j == 2 ? t4 : t6));
-                    const uint32_t pair1 = (j == 0) ? t1 : (j == 1 ? t3 : (j == 2 ? t5 : t7));
-                    const ExpPlanes bp0 = a2p(db0 + unsigned(j) * 128u + delta_s1);
-                    const ExpPlanes bp1 = a2p(db0 + unsigned(j) * 128u + 1040u + delta_s1);
-                    const uint32_t tb0 = bp0.b[2] & ~bp0.b[1];
-                    const uint32_t tb1 = bp1.b[2] & ~bp1.b[1];
-                    a2_tri_v109<true, XRAY>(false, da0, db0, 0u, unsigned(j) * 128u,
-                        ap0_h, bp0, bp1, ta0_h, tb0, tb1, pair0,
-                        prev[j][0], prev[j][1], 64 * vv[0], mm[0], 64 * vv[1], mm[1], xc);
+                    adj_mma8(aq[0], bsingle(bv + 128u * unsigned(j)), vv);
+                    adj_mma8(aq[1], bsingle(bv + 32u + 128u * unsigned(j)), uu);
+#pragma unroll
+                    for (int i = 0; i < 4; ++i) mm[i] = vv[i];
+                    adj_mma8(aq[2], bsingle(bw + 128u * unsigned(j)), mm);
+#pragma unroll
+                    for (int i = 0; i < 4; ++i) asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
+                    if constexpr (XRAY) xc[2] += xclock() - ck_t;
+                }
+
+                if constexpr (XRAY) ck_t = xclock();
+                const uint32_t pair0 = (j == 0) ? t0 : (j == 1 ? t2 : (j == 2 ? t4 : t6));
+                const uint32_t pair1 = (j == 0) ? t1 : (j == 1 ? t3 : (j == 2 ? t5 : t7));
+                const ExpPlanes bp0 = a2p(db0 + unsigned(j) * 128u + delta_s1);
+                const ExpPlanes bp1 = a2p(db0 + unsigned(j) * 128u + 1040u + delta_s1);
+                const uint32_t tb0 = bp0.b[2] & ~bp0.b[1];
+                const uint32_t tb1 = bp1.b[2] & ~bp1.b[1];
+                a2_tri_v109<true, XRAY>(false, da0, db0, 0u, unsigned(j) * 128u,
+                    ap0_h, bp0, bp1, ta0_h, tb0, tb1, pair0,
+                    prev[j][0], prev[j][1], 64 * vv[0], mm[0], 64 * vv[1], mm[1], xc);
+                const ExpPlanes ap1 = a2p(da0 + 128u + delta_s1);
+                a2_tri_v109<true, XRAY>(j == 0, da0, db0, 128u, unsigned(j) * 128u,
+                    ap1, bp0, bp1, ap1.b[2] & ~ap1.b[1], tb0, tb1, pair1,
+                    prev[j][2], prev[j][3], 64 * vv[2], mm[2], 64 * vv[3], mm[3], xc);
+                if constexpr (XRAY) xc[3] += xclock() - ck_t;
+            }
+        } else if constexpr (MODE == 1) {
+            // V109 Early-TPACK + Universal SWAR 0x44444444 Gate:
+            // All E5M2 QMMA outputs satisfy 0.0f <= a[i] <= 2^30 -> top byte b in [0x00, 0x4e].
+            // Pack all 4 top bytes immediately into tp0..tp3 (4 live regs instead of 8 across S1+S2+fb+S3!).
+            // SWAR gate: b < 0x3c <=> ((b + 0x44) & 0x80) == 0 (zero carry/borrow across all 4 bytes).
+            uint32_t tp0, tp1, tp2, tp3;
+            AFrag aq[3];
+            int vv0[4] = {}, uu0[4] = {}, mm0[4] = {};
+
+            if constexpr (XRAY) ck_t = xclock();
+            const AFrag a_e5 = v70_a_matrix<0>(aux_a);
+            auto run_e5_tp = [&](int jj, uint32_t& tp_out) {
+                float a[4] = {};
+                e5m2_qmma(a_e5, bsingle(aux_b + 128u * unsigned(jj)), a);
+                uint32_t lo, hi;
+                asm("prmt.b32 %0,%1,%2,0x0073;" : "=r"(lo) : "r"(__float_as_uint(a[0])), "r"(__float_as_uint(a[1])));
+                asm("prmt.b32 %0,%1,%2,0x0073;" : "=r"(hi) : "r"(__float_as_uint(a[2])), "r"(__float_as_uint(a[3])));
+                asm("prmt.b32 %0,%1,%2,0x5410;" : "=r"(tp_out) : "r"(lo), "r"(hi));
+            };
+            aq[0] = v70_a_matrix<0>(av);
+            run_e5_tp(0, tp0);
+            adj_mma8(aq[0], bsingle(bv), vv0);
+            aq[1] = v70_a_matrix<32>(av);
+            run_e5_tp(1, tp1);
+            adj_mma8(aq[1], bsingle(bv + 32u), uu0);
+#pragma unroll
+            for (int i = 0; i < 4; ++i) mm0[i] = vv0[i];
+            aq[2] = v70_a_matrix<0>(aw);
+            run_e5_tp(2, tp2);
+            adj_mma8(aq[2], bsingle(bw), mm0);
+            run_e5_tp(3, tp3);
+#pragma unroll
+            for (int i = 0; i < 4; ++i) asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm0[i]) : "r"(uu0[i]));
+
+            const uint32_t ok_all =
+                (tp0 + 0x44444444u) & (tp1 + 0x44444444u) &
+                (tp2 + 0x44444444u) & (tp3 + 0x44444444u);
+            uint32_t any_fb;
+            asm("{ .reg .pred f;\n\t"
+                "setp.ne.u32 f,%1,0x80808080;\n\t"
+                "vote.sync.any.pred f,f,0xffffffff;\n\t"
+                "selp.u32 %0,1,0,f; }"
+                : "=r"(any_fb) : "r"(ok_all & 0x80808080u));
+            if (__builtin_expect(any_fb != 0u, 0)) {
+                patch_all_tp_once<COUNT_FB>(da0, db0, fb_count, tp0, tp1, tp2, tp3);
+            }
+            if constexpr (XRAY) xc[1] += xclock() - ck_t;
+
+            const ExpPlanes ap0_h = a2p(da0 + delta_s1);
+            ExpPlanes ap1_h{};
+            if constexpr (HOIST_MODE >= 2 && !HOIST_TA) ap1_h = a2p(da0 + 128u + delta_s1);
+            uint32_t ta0_h = 0u, ta1_h = 0u;
+            if constexpr (HOIST_TA) {
+                ta0_h = ap0_h.b[2] & ~ap0_h.b[1];
+            }
+
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                int vv[4] = {}, uu[4] = {}, mm[4] = {};
+                if (j == 0) {
+#pragma unroll
+                    for (int i = 0; i < 4; ++i) { vv[i] = vv0[i]; mm[i] = mm0[i]; }
+                } else {
+                    if constexpr (XRAY) ck_t = xclock();
+                    adj_mma8(aq[0], bsingle(bv + 128u * unsigned(j)), vv);
+                    adj_mma8(aq[1], bsingle(bv + 32u + 128u * unsigned(j)), uu);
+#pragma unroll
+                    for (int i = 0; i < 4; ++i) mm[i] = vv[i];
+                    adj_mma8(aq[2], bsingle(bw + 128u * unsigned(j)), mm);
+#pragma unroll
+                    for (int i = 0; i < 4; ++i) asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
+                    if constexpr (XRAY) xc[2] += xclock() - ck_t;
+                }
+
+                if constexpr (XRAY) ck_t = xclock();
+                const ExpPlanes bp0 = a2p(db0 + unsigned(j) * 128u + delta_s1);
+                const ExpPlanes bp1 = a2p(db0 + unsigned(j) * 128u + 1040u + delta_s1);
+                const uint32_t tb0 = bp0.b[2] & ~bp0.b[1];
+                const uint32_t tb1 = bp1.b[2] & ~bp1.b[1];
+                const uint32_t tp = (j == 0) ? tp0 : (j == 1 ? tp1 : (j == 2 ? tp2 : tp3));
+
+                uint32_t pair0;
+                asm("prmt.b32 %0,%1,0,0x1404;" : "=r"(pair0) : "r"(tp));
+                const uint32_t ta0 = HOIST_TA ? ta0_h : (ap0_h.b[2] & ~ap0_h.b[1]);
+                a2_tri_v109<true, XRAY>(false, da0, db0, 0u, unsigned(j) * 128u,
+                    ap0_h, bp0, bp1, ta0, tb0, tb1, pair0,
+                    prev[j][0], prev[j][1], 64 * vv[0], mm[0], 64 * vv[1], mm[1], xc);
+
+                uint32_t pair1;
+                asm("prmt.b32 %0,%1,0,0x3424;" : "=r"(pair1) : "r"(tp));
+                if constexpr (HOIST_MODE >= 2) {
+                    if constexpr (HOIST_TA) {
+                        if (j == 0) {
+                            ap1_h = a2p(da0 + 128u + delta_s1);
+                            ta1_h = ap1_h.b[2] & ~ap1_h.b[1];
+                        }
+                    }
+                    const uint32_t ta1 = HOIST_TA ? ta1_h : (ap1_h.b[2] & ~ap1_h.b[1]);
+                    a2_tri_v109<true, XRAY>(j == 0, da0, db0, 128u, unsigned(j) * 128u,
+                        ap1_h, bp0, bp1, ta1, tb0, tb1, pair1,
+                        prev[j][2], prev[j][3], 64 * vv[2], mm[2], 64 * vv[3], mm[3], xc);
+                } else {
                     const ExpPlanes ap1 = a2p(da0 + 128u + delta_s1);
                     a2_tri_v109<true, XRAY>(j == 0, da0, db0, 128u, unsigned(j) * 128u,
                         ap1, bp0, bp1, ap1.b[2] & ~ap1.b[1], tb0, tb1, pair1,
                         prev[j][2], prev[j][3], 64 * vv[2], mm[2], 64 * vv[3], mm[3], xc);
-                    if constexpr (XRAY) xc[3] += xclock() - ck_t;
                 }
-            } else {
-                // V109 TPACK: All 16 anchor half-words have low byte identically 0x00.
-                // Losslessly pack t2..t7 (6 regs) into tp1, tp2, tp3 (3 regs) right after VOTE/fallback;
-                // t0, t1 are consumed immediately at j=0 and die before j=1..3.
-                uint32_t tp1, tp2, tp3;
-                asm volatile("prmt.b32 %0,%1,%2,0x7531;" : "=r"(tp1) : "r"(t2), "r"(t3));
-                asm volatile("prmt.b32 %0,%1,%2,0x7531;" : "=r"(tp2) : "r"(t4), "r"(t5));
-                asm volatile("prmt.b32 %0,%1,%2,0x7531;" : "=r"(tp3) : "r"(t6), "r"(t7));
-                if constexpr (XRAY) xc[1] += xclock() - ck_t;
-
-                const ExpPlanes ap0_h = a2p(da0 + delta_s1);
-                ExpPlanes ap1_h{};
-                if constexpr (HOIST_MODE >= 2) ap1_h = a2p(da0 + 128u + delta_s1);
-                uint32_t ta0_h = 0u, ta1_h = 0u;
-                if constexpr (HOIST_TA) {
-                    ta0_h = ap0_h.b[2] & ~ap0_h.b[1];
-                    if constexpr (HOIST_MODE >= 2) ta1_h = ap1_h.b[2] & ~ap1_h.b[1];
-                }
-
-#pragma unroll
-                for (int j = 0; j < 4; ++j) {
-                    int vv[4] = {}, uu[4] = {}, mm[4] = {};
-                    if (j == 0) {
-#pragma unroll
-                        for (int i = 0; i < 4; ++i) { vv[i] = vv0[i]; mm[i] = mm0[i]; }
-                    } else {
-                        if constexpr (XRAY) ck_t = xclock();
-                        adj_mma8(aq[0], bsingle(bv + 128u * unsigned(j)), vv);
-                        adj_mma8(aq[1], bsingle(bv + 32u + 128u * unsigned(j)), uu);
-#pragma unroll
-                        for (int i = 0; i < 4; ++i) mm[i] = vv[i];
-                        adj_mma8(aq[2], bsingle(bw + 128u * unsigned(j)), mm);
-#pragma unroll
-                        for (int i = 0; i < 4; ++i) asm volatile("mad.lo.s32 %0,%1,241,%0;" : "+r"(mm[i]) : "r"(uu[i]));
-                        if constexpr (XRAY) xc[2] += xclock() - ck_t;
-                    }
-
-                    if constexpr (XRAY) ck_t = xclock();
-                    const ExpPlanes bp0 = a2p(db0 + unsigned(j) * 128u + delta_s1);
-                    const ExpPlanes bp1 = a2p(db0 + unsigned(j) * 128u + 1040u + delta_s1);
-                    const uint32_t tb0 = bp0.b[2] & ~bp0.b[1];
-                    const uint32_t tb1 = bp1.b[2] & ~bp1.b[1];
-
-                    uint32_t pair0;
-                    if (j == 0) {
-                        pair0 = t0;
-                    } else {
-                        const uint32_t tp = (j == 1) ? tp1 : (j == 2 ? tp2 : tp3);
-                        asm volatile("prmt.b32 %0,%1,0,0x1404;" : "=r"(pair0) : "r"(tp));
-                    }
-                    uint32_t ta0;
-                    if constexpr (HOIST_TA) {
-                        ta0 = ta0_h;
-                    } else {
-                        asm volatile("lop3.b32 %0,%1,%2,0,0x30;" : "=r"(ta0) : "r"(ap0_h.b[2]), "r"(ap0_h.b[1]));
-                    }
-                    a2_tri_v109<true, XRAY>(false, da0, db0, 0u, unsigned(j) * 128u,
-                        ap0_h, bp0, bp1, ta0, tb0, tb1, pair0,
-                        prev[j][0], prev[j][1], 64 * vv[0], mm[0], 64 * vv[1], mm[1], xc);
-
-                    uint32_t pair1;
-                    if (j == 0) {
-                        pair1 = t1;
-                    } else {
-                        const uint32_t tp = (j == 1) ? tp1 : (j == 2 ? tp2 : tp3);
-                        asm volatile("prmt.b32 %0,%1,0,0x3424;" : "=r"(pair1) : "r"(tp));
-                    }
-                    if constexpr (HOIST_MODE >= 2) {
-                        uint32_t ta1;
-                        if constexpr (HOIST_TA) {
-                            ta1 = ta1_h;
-                        } else {
-                            asm volatile("lop3.b32 %0,%1,%2,0,0x30;" : "=r"(ta1) : "r"(ap1_h.b[2]), "r"(ap1_h.b[1]));
-                        }
-                        a2_tri_v109<true, XRAY>(j == 0, da0, db0, 128u, unsigned(j) * 128u,
-                            ap1_h, bp0, bp1, ta1, tb0, tb1, pair1,
-                            prev[j][2], prev[j][3], 64 * vv[2], mm[2], 64 * vv[3], mm[3], xc);
-                    } else {
-                        const ExpPlanes ap1 = a2p(da0 + 128u + delta_s1);
-                        a2_tri_v109<true, XRAY>(j == 0, da0, db0, 128u, unsigned(j) * 128u,
-                            ap1, bp0, bp1, ap1.b[2] & ~ap1.b[1], tb0, tb1, pair1,
-                            prev[j][2], prev[j][3], 64 * vv[2], mm[2], 64 * vv[3], mm[3], xc);
-                    }
-                    if constexpr (XRAY) xc[3] += xclock() - ck_t;
-                }
+                if constexpr (XRAY) xc[3] += xclock() - ck_t;
             }
         } else {
             // Retained 245 W iso-clock comparator: BF16 8x HMMA + PackedTops AHEAD.

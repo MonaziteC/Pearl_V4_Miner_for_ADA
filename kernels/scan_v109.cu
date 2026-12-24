@@ -52,7 +52,7 @@ const void* scan_lookup_v109(const char* name) {
 
 v109::Arm v109_selected_arm() {
     const char* env = std::getenv("ADA_V109_ARM");
-    if (!env || !*env) return v109::ARM_TPACK_H2;
+    if (!env || !*env) return v109::ARM_BASE_P8HOIST;
     const std::string s(env);
     if (s == "base_p8hoist" || s == "base" || s == "p8hoist") return v109::ARM_BASE_P8HOIST;
     if (s == "tpack_h1" || s == "h1")                         return v109::ARM_TPACK_H1;
