@@ -31,6 +31,23 @@
   - Any arm with `diff_words != 0`, `hits != ref_hits`, `local > 0`, `max_blocks_per_sm < 3`, `SGXT > 0`, `VOTE != 1` (for E5M2 arms), or `k32_loop_insts >= 1024` is immediately rejected.
   - Any candidate failing to beat `V109_BASE_P8HOIST` (`V106_SPREAD_P8HOIST`) in Step 2B steady-state 175 W `scan_TMAC/s` (or Step 2 iso-clock) is parked and recorded as a negative result.
 
-## Measured Results (RTX 4070 SUPER SM89)
+## Measured Results (RTX 4070 SUPER SM89 — 3 Consecutive Runs)
 
-- Pending Windows CI build and user RTX 4070 SUPER `--v109-bench 0` execution.
+- **Build**: `v109-tpack-hoist2` @ `7335daa89431fe18e90b82aa2f271786f6ff2011`, Windows CI Run `51549081615` (all-green at full `-O3`), Artifact `Pearl-Ada-V109-Windows-7335daa89431fe18e90b82aa2f271786f6ff2011` (ID `17751659772`, `fp8-payload.dll` SHA256 `411ac28dcc3ae062ec136357d21e248f712753023541d800cb2c4e17da44ff56`).
+- **Step 0 & Step 1 (all 3 runs)**: **PASS** — all 16 kernels `sm=89`, `0 spill`, `0 LDL/STL`, `3 CTAs/SM`, `<16 KiB` L0 I-Cache (`V109_TPACK_H2` & `H2_TA` = `922` K32 insts / `14.41 KiB` < BASE `925`); `CTRL_319` matched `16/16` CPU oracle tiles (`hits=162`), all 5 arms `32,000/32,000` tiles `diff_words=0`, `hits=162/162`, `stress_fb=21,054,263`, `real_fb=459`. Early-TPACK + universal SWAR `0x44444444` gate + 4-reg cold fallback proved 100% bit-exact.
+- **Step 2 Iso-Clock ABBA (`1600×10240×4096`, 3-run mean vs `V109_BASE_P8HOIST`)**:
+  - **`V109_BASE_P8HOIST`**: `9.4336 / 9.4633 / 9.4874 ms` (mean **`7.0929 scan_TMAC/s`**, `+0.00%` — **RETAINED**)
+  - `V109_AHEAD3CTA`: `9.4761 / 9.4413 / 9.4853 ms` (mean `7.0883`, `-0.07%`)
+  - `V109_TPACK_H2`: `9.7075 / 9.6430 / 9.6686 ms` (mean `6.9378`, **`-2.18%`** — **PARK**)
+  - `V109_TPACK_H1`: `9.7316 / 9.7418 / 9.8007 ms` (mean `6.8774`, **`-3.04%`** — **PARK**)
+  - `V109_TPACK_H2_TA`: `9.7725 / 9.7137 / 9.8079 ms` (mean `6.8727`, **`-3.11%`** — **PARK**)
+- **Step 2B Steady-State @ `PL=175.0 W` (NVML, 3-run mean vs `V109_BASE_P8HOIST`)**:
+  - **`V109_BASE_P8HOIST` (`V106_SPREAD_P8HOIST`)**: `6.8858 / 6.7393 / 6.8127` (mean **`6.8126 scan_TMAC/s`**, `2431.7 MHz`, **`171.72 W`**, **`0.03968 TMAC/W`**, peaking at `0.04010 TMAC/W` — **RETAINED CHAMPION**, `+4.62%` vs `AHEAD3CTA`)
+  - `V109_TPACK_H2_TA`: `6.7298 / 6.7833 / 6.6991` (mean `6.7374`, **`-1.09%`**, **`2516.0 MHz (+84 MHz)`**, `174.91 W`, `0.03852 TMAC/W` — **PARK**)
+  - `V109_TPACK_H2`: `6.6860 / 6.7493 / 6.6957` (mean `6.7103`, **`-1.49%`**, `2451.7 MHz`, `174.79 W`, `0.03839 TMAC/W` — **PARK**)
+  - `V109_TPACK_H1`: `6.6960 / 6.7208 / 6.6706` (mean `6.6958`, **`-1.71%`**, `2468.7 MHz`, `174.50 W`, `0.03837 TMAC/W` — **PARK**)
+  - `V109_AHEAD3CTA`: `6.4926 / 6.4949 / 6.5051` (mean `6.4975`, `-4.62%`, `2335.7 MHz`, `174.95 W`, `0.03714 TMAC/W`)
+- **Root-Cause Findings (SASS + NVML)**:
+  1. `V109_TPACK_H1` vs `V109_BASE_P8HOIST` (identical `HOIST=1` / `13 LDS.128`) shifted `7× HMNMX2` off the mostly-idle FP16 pipe (`15 → 8`) and added **`+12 PRMT + 4 IADD3 + 4 LOP3 = +20` INT/ALU/SHF instructions** (`PRMT: 16 → 28`) onto the 100%-saturated INT/ALU pipe (`644 / 925 = 70%` of K32), costing `-3.04%` iso-clock and `-4.5%` `TMAC/W` — closing byte-packing `TPACK` / `Astra-TOP8`-style `PRMT` compression on Ada SM89.
+  2. `V109_TPACK_H2` beat `H1` by `+0.88%` iso-clock and `H2_TA` reached **`2516 MHz` (`+84 MHz` over BASE)**, confirming again that cutting `LDS.128` (`13 → 10`) unlocks massive 175 W clock headroom whenever register relief does NOT tax the INT/ALU (`PRMT`) pipe.
+  3. **Decision**: **PARK** all `TPACK` byte-packing arms (`V109_TPACK_H1`, `H2`, `H2_TA`); **RETAIN** `V106_SPREAD_P8HOIST` (`V109_BASE_P8HOIST`) as primary 175 W champion (`6.8126 scan_TMAC/s`, `0.03968 TMAC/W`).
