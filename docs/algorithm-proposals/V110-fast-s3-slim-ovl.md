@@ -28,6 +28,24 @@
   - Step 1 exactness: `32,000/32,000` tiles `diff_words = 0`, `hits == ref_hits` vs `CTRL_319` + `16/16` CPU scalar oracle (including adversarial `tiny != 0` & large `|prev|` rows).
   - Step 2 & Step 2B: Report iso-clock ABBA and 175 W steady-state NVML (`TMAC/s`, `SM_MHz`, `Power_W`, `TMAC/W`) for every arm vs `V110_BASE_P8HOIST`; park and record any arm that fails to beat baseline.
 
-## Measured Results (RTX 4070 SUPER SM89)
+## Measured Results (RTX 4070 SUPER SM89, commit `e9544138`, CI `#51560706557`, `PL=175.0 W`)
 
-- Pending Windows CI build and user RTX 4070 SUPER `--v110-bench 0` execution.
+- **Step 0 / Resource Gate**: PASS (`sm=89`, all 9 production/`_fb` kernels `80 regs`, `24,960 B` SMEM, `local=0`, `3 CTAs/SM`, `0 SGXT`, `PRMT=16`, executed L0 I-Cache `10.88–12.75 KiB < 16 KiB`; all 4 packers `33–36 regs`, `6 CTAs/SM`).
+- **Step 1 Exactness Gate**: PASS (`CTRL_319` matched `16/16` CPU scalar oracle tiles `hits=133`; all 5 arms `32,000/32,000` tiles `diff_words=0`, `hits=133/133`, `nodig_hits=133`; E5M2 arms `stress_fb=21,041,263`, `real_fb=506`).
+- **Step 2 Iso-Clock ABBA (`1600×10240×4096`, vs primary baseline `V110_BASE_P8HOIST`)**:
+  - **`V110_BASE_P8HOIST`** (`= V106_SPREAD_P8HOIST`): `scan=9.3148 ms` (`7.2045 scan_TMAC/s`, `full=9.4131 ms` / `7.1293 full_TMAC/s`, `+0.00%`)
+  - `V110_FAST_S3`: `scan=9.5718 ms` (`7.0111`, `-2.69%`) — **PARK**
+  - `V110_SLIM_OVL`: `scan=10.9768 ms` (`6.1137`, `-15.14%`) — **PARK**
+  - `V110_TURBO`: `scan=10.7367 ms` (`6.2504`, `-13.24%`) — **PARK**
+  - `V110_AHEAD3CTA`: `scan=9.2749 ms` (`7.2355`, `+0.43%`) — retained 245 W comparator
+- **Step 2B Steady-State Power Wall (`80`-scan burst, `NVML=ON`, `PL=175.0 W`)**:
+  - **`V110_BASE_P8HOIST` RETAINED as 175 W champion**: `9.9421 ms` / `6.7500 scan_TMAC/s` / `2456.0 MHz` / `171.92 W` / **`0.03926 TMAC/W`** (`+4.12%` vs `AHEAD3CTA` `6.4720` @ `2324 MHz`)
+  - `V110_FAST_S3`: `10.2475 ms` / `6.5488` (`-2.98%`, `2429 MHz`, `174.77 W`, `0.03747 TMAC/W`) — **PARK**
+  - `V110_SLIM_OVL`: `10.5066 ms` / `6.3873` (`-5.37%`, `2682 MHz`, `174.66 W`, `0.03657 TMAC/W`) — **PARK**
+  - `V110_TURBO`: `10.3023 ms` / `6.5140` (`-3.50%`, `2679 MHz`, `174.65 W`, `0.03730 TMAC/W`) — **PARK**
+- **Step 3 X-Ray (`4,096,000` samples, `iters=0.184`) Root-Cause Diagnosis**:
+  - `V110_BASE_P8HOIST`: `S0=1418.2 | S1=789.6 | S2=648.0 | S3=3901.1 | K32_TOT=8053.4` (`GAP = K32_TOT - sum(S0..S3) = 1296.5 cyc = 16.1%` at `BAR.SYNC #2`!).
+  - `V110_FAST_S3`: **ALL FOUR measured stages beat baseline** (`S0=-56.2`, `S1=-58.3`, `S2=-13.7`, `S3=-97.4`, sum **`-225.6 cyc`**!), YET `K32_TOT` rose `+111.2 cyc` (`GAP = 1633.3 cyc`, **`+336.8 cyc`**!) because (a) two untimed `__ldg(tiny_a/b)` loads sat outside `S0..S3`, and (b) CTA-level `BAR.SYNC #2` waits for `max_w(8 warps)`: whenever even 1 of 8 warps in a CTA failed `warp_fast` (`|prev| >= 32768` or `tiny != 0`) and took the heavier `else` path (`+LDS.32 apDp`), all 7 fast warps stalled at `BAR.SYNC #2`.
+  - `V110_SLIM_OVL`: Uncoalesced 1-byte global `__ldg(p8_a/b)` inside `S3` replay (`48.5 MiB` flat arrays) stalled `S3` by `+788.6 cyc` and trashed L2, inflating `K32_TOT` by `+1219.6 cyc` (raising SM clock to `2682 MHz` due to memory-stall IPC drop).
+  - **Key architectural takeaway**: Moving `PACK8` to global `__ldg` is closed (`PARK`), and per-warp conditional `if (warp_fast)` inside an 8-warp `BAR.SYNC` CTA fails because `CTA time = max(8 warps)`. Any speedup must reduce **every warp's unconditional worst-case work** (especially `V110_BASE_P8HOIST`'s `48× IMAD.WIDE + 16× F2I + 28× I2FP` in `tri_end` and `1,296 cyc` `BAR.SYNC` warp skew).
+
