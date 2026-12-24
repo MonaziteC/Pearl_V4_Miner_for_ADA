@@ -403,7 +403,7 @@ fn settings()->Result<Option<Settings>>{
         worker:"Ada-FP8".into(),password:std::env::var("PEARL_POOL_PASS").unwrap_or_else(|_|"x".into()),gpu:0,seconds:0,host_flow:None,ack_mode:false,proof_flow:false};
     while let Some(k)=args.next(){
         if k=="--help"||k=="-h"{println!("{HELP}");return Ok(None);}
-        if k=="--version"{println!("Pearl-Ada-Online 1.3.0-compatible host=V104 (V92-base, CUDA SM89, payload ABI 1 / pipe v1, rev 83|100|101|102|103|104, cert=4)");return Ok(None);}
+        if k=="--version"{println!("Pearl-Ada-Online 1.3.0-compatible host=V105 (V92-base, CUDA SM89, payload ABI 1 / pipe v1, rev 83|100|101|102|103|104|105, cert=4)");return Ok(None);}
         if k=="--check-pipe-contract"{
             let path=args.next().context("contract fixture path missing")?;
             ensure!(args.next().is_none(),"only one contract fixture path is permitted");
@@ -863,7 +863,7 @@ impl Gpu{
         trace!("[ADA_PAYLOAD] c_abi=1 pipe=1 algorithm={} sm=89 geometry=1600x10240x4096 tile=16x32 gates=0x{:x}",pin.revision,pin.gates);
         // This is a capability check, not a claim about the selected
         // CUDA variant. Its build marker comes from actual job admission.
-        ensure!(pin.revision==83||pin.revision==100||pin.revision==101||pin.revision==102||pin.revision==103||pin.revision==104,"payload revision {} is not supported; expected 83, 100, 101, 102, 103, or 104",pin.revision);
+        ensure!(pin.revision==83||pin.revision==100||pin.revision==101||pin.revision==102||pin.revision==103||pin.revision==104||pin.revision==105,"payload revision {} is not supported; expected 83, 100, 101, 102, 103, 104, or 105",pin.revision);
         match flow{
             K2IoV1=>{
                 ensure!(pin.gates==K2_GATES,"K2 requires gates=0x{K2_GATES:08x}; got 0x{:08x}",pin.gates);
@@ -912,7 +912,7 @@ impl Gpu{
         let k2=matches!(request,ScanInput::K2(_));
         let pin=self.contract.context("CUDA scan without a negotiated contract")?;
         let window=offer.is_some();
-        ensure!(!window||(!admission&&(pin.revision==83||pin.revision==100||pin.revision==101||pin.revision==102||pin.revision==103||pin.revision==104)&&(pin.gates&NEXT_A_CAP)!=0&&self.backend.is_some()),
+        ensure!(!window||(!admission&&(pin.revision==83||pin.revision==100||pin.revision==101||pin.revision==102||pin.revision==103||pin.revision==104||pin.revision==105)&&(pin.gates&NEXT_A_CAP)!=0&&self.backend.is_some()),
             "unnegotiated A window");
         let framed=pool.is_some();
         ensure!(!framed||(window&&pin.gates&SAMPLE_FRAME_CAP!=0),"unnegotiated J samples");
@@ -1276,8 +1276,8 @@ fn session(s:&Settings,engine:&Path,start:Instant,session_id:u64,stats:&mut Stat
             }
             gpu.scan(sequence,&dir.0,true)?;
             let (revision,backend)=gpu.active()?;
-            ensure!((revision==83||revision==100||revision==101||revision==102||revision==103||revision==104)&&backend=="SCAN32_4x2_V82_B_LUT_TRANSPOSE",
-                "fixed V104/V92 requires admitted V82/V104 backend, payload ABI revision 83, 100, 101, 102, 103, or 104");
+            ensure!((revision==83||revision==100||revision==101||revision==102||revision==103||revision==104||revision==105)&&backend=="SCAN32_4x2_V82_B_LUT_TRANSPOSE",
+                "fixed V105/V92 requires admitted V82/V105 backend, payload ABI revision 83, 100, 101, 102, 103, 104, or 105");
             ui::phase(ui::Phase::Mining);
             trace!("[ADA_ADMISSION] epoch={epoch} gpu_all_tiles={TILES} official_samples=16 credit=0 PASS");
             return pipeline::run(s,&mut wire,stats,start,gpu,cache,sequence,None);
