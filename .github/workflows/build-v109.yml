@@ -57,7 +57,7 @@ jobs:
           & nvcc @fbArgs -c kernels/scan_fallback38.cu -o build/v109/fallback38.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/rtz-fallback-ptxas.txt
           if ($LASTEXITCODE -ne 0) { throw 'fallback38 compile failed' }
 
-          & nvcc @fbArgs -DADA_V109_BUILD=1 -c kernels/scan_v109.cu -o build/v109/scan_v109.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/v109-ptxas.txt
+          & nvcc @fbArgs -Xptxas=-O2 -DADA_V109_BUILD=1 -c kernels/scan_v109.cu -o build/v109/scan_v109.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/v109-ptxas.txt
           if ($LASTEXITCODE -ne 0) { throw 'scan_v109 compile failed' }
 
           $drvArgs = @('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1','-DADA_V109_BUILD=1')
