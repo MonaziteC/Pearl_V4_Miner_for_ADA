@@ -16,8 +16,8 @@
 namespace v104 {
 
 constexpr size_t STRIDE = 11264u;       // V+U(4096) + W(2048) + aux(4096: tags OR E5M2+RAW8) + S1(1024)
-constexpr size_t SMEM_BASE = 24960u;    // enc(16640) + aux[1](8320)
-constexpr size_t SMEM_PDB  = 33280u;    // enc(16640) + aux[2](16640), 3*33280 = 99,840 <= 102,400 B (3 CTAs/SM)
+constexpr size_t SMEM_BASE = 24960u;    // enc(16640) + aux[1](8320); +1024 reserved -> 26,112 B x 3 = 78,336 B <= 102,400 B
+constexpr size_t SMEM_PDB  = 31104u;    // V+U(8320) + W_xor(4096) + S1_lin(2048) + aux[2](16640); +1024 reserved = 32,128 B x 3 = 96,384 B <= 102,400 B
 
 enum Arm : int {
     ARM_319 = 0,          // real CTRL_319 (registered ADA_V79_FN)
@@ -403,8 +403,8 @@ __global__ __launch_bounds__(256, 3) void v104_scan_3cta(
     uint32_t* __restrict__ digests,
     uint32_t* __restrict__ fb_count,
     unsigned long long* __restrict__ diag) {
-    __shared__ __align__(128) uint8_t enc[4][130][32];                // 16,640 B (0..1: V+U, 2..3: W+S1)
-    __shared__ __align__(128) uint16_t aux[PDB ? 2 : 1][130][32];     //  8,320 B or 16,640 B (total 24,960 or 33,280 B)
+    __shared__ __align__(128) uint8_t enc_buf[PDB ? 14464 : 16640];   // PDB=false: V+U(8320)+W+S1(8320); PDB=true: V+U(8320)+W_xor(4096)+S1_lin(2048)
+    __shared__ __align__(128) uint16_t aux[PDB ? 2 : 1][130][32];     // 8,320 B or 16,640 B (total 24,960 B or 31,104 B -> 3 CTAs/SM on SM89!)
 
     const unsigned cta = blockIdx.x;
     if (cta >= 4000u) return;
@@ -413,11 +413,11 @@ __global__ __launch_bounds__(256, 3) void v104_scan_3cta(
     const unsigned wr = warp >> 1, wc = warp & 1u;
     const unsigned g = lane >> 2, t = lane & 3u;
 
-    const uint32_t enc_base = smem_addr(enc);
+    const uint32_t enc_base = smem_addr(enc_buf);
     const uint32_t aux_base0 = smem_addr(&aux[0][0][0]);
-    const uint32_t delta_s1 = enc_base + 8352u - aux_base0;  // maps da0/db0 (relative to aux[0]) -> S1 in enc[2..3]
+    const uint32_t delta_s1 = enc_base + 8352u - aux_base0;  // PDB=false: maps da0/db0 -> S1 in enc[2..3]
 
-    uint32_t da0, db0, pc, pd;
+    uint32_t da0, db0, pc, pd, pe = 0u;
     {
         const unsigned row0 = wr * 16u + g, col0 = 64u + wc * 32u + 2u * t;
         const unsigned rA = 16u * row0 + 1024u * (row0 & 3u) + aux_base0;
@@ -427,8 +427,10 @@ __global__ __launch_bounds__(256, 3) void v104_scan_3cta(
         const unsigned kline = (tx & 127u) * 16u, side = tx >> 7;
         const auto tc = v100::folded_tile(cta);
         const unsigned tile = side ? tc.col : tc.row;
-        const unsigned qa = 16u * ((tx >> 6) * 16u + v70::a_row(int(lane))) + 1024u * (lane & 3u) + 16u * v70::a_half(int(lane));
-        const unsigned qb = 16u * (wc * 32u + (lane & 7u)) + 1024u * (lane & 3u) + 16u * ((lane >> 3) & 1u);
+        const unsigned row_a = (tx >> 6) * 16u + v70::a_row(int(lane));
+        const unsigned qa = 16u * row_a + 1024u * (lane & 3u) + 16u * v70::a_half(int(lane));
+        const unsigned col_b0 = wc * 32u + (lane & 7u);
+        const unsigned qb = 16u * col_b0 + 1024u * (lane & 3u) + 16u * ((lane >> 3) & 1u);
         const unsigned line = kline + ((kline & 1024u) >> 6), xy = line + side * 4160u;
         const unsigned ww = xy + 1024u * (tx & 2u);
         const unsigned src = tile * (128u * 11264u) + kline;
@@ -436,6 +438,16 @@ __global__ __launch_bounds__(256, 3) void v104_scan_3cta(
         const unsigned py = (qa << 19) | (qb << 10) | ww;
         asm volatile("mov.u32 %0,%1;" : "=r"(pc) : "r"(px));
         asm volatile("mov.u32 %0,%1;" : "=r"(pd) : "r"(py));
+        if constexpr (PDB) {
+            const unsigned kline_a = 16u * (row_a & ~1u) + 1024u * (row_a & 1u) + 16u * v70::a_half(int(lane));
+            const unsigned qa_w = kline_a ^ ((kline_a & 1024u) >> 6);
+            const unsigned kline_b0 = 16u * (col_b0 & ~1u) + 1024u * (col_b0 & 1u) + 16u * ((lane >> 3) & 1u);
+            const unsigned qb_w = kline_b0 ^ ((kline_b0 & 1024u) >> 6);
+            const unsigned s1_a_off = 16u * row0;
+            const unsigned s1_b_off = 16u * (wc * 32u + 2u * t);
+            const unsigned pz = ((qa_w >> 4) << 19) | ((qb_w >> 4) << 12) | ((s1_a_off >> 4) << 6) | (s1_b_off >> 4);
+            asm volatile("mov.u32 %0,%1;" : "=r"(pe) : "r"(pz));
+        }
     }
 
     auto issue_aux = [&](int step, uint32_t aux_off) {
@@ -450,17 +462,18 @@ __global__ __launch_bounds__(256, 3) void v104_scan_3cta(
     };
 
     auto issue_enc = [&](int step) {
-        const uint8_t* panel = (pc >> 31) ? pack_b : pack_a;
+        const unsigned side = pc >> 31;
+        const uint8_t* panel = side ? pack_b : pack_a;
         const uint8_t* base = panel + (size_t(pc & 0x0fffffffu) + size_t(step) * 11264u);
         const unsigned ww = pd & 0x3fffu;
         const unsigned xy = ww - 64u * (pc & 32u);
-        const unsigned ws = ww + 64u * (pc & 16u);
+        const unsigned kline = pc & 0x7f0u;
         const unsigned de = enc_base + xy;
-        const unsigned dw = enc_base + 8320u;
+        const unsigned dw_off = (side << 11) + (kline ^ ((kline & 1024u) >> 6));
         cp_async16(de, base);
         cp_async16(de + 2080u, base + 2048u);
-        cp_async16(dw + ww, base + 4096u);
-        if (!(pc & 1024u)) cp_async16(dw + ws + 32u, base + 10240u);
+        cp_async16(enc_base + 8320u + dw_off, base + 4096u);
+        if (!(pc & 1024u)) cp_async16(enc_base + 12416u + (side << 10) + kline, base + 10240u);
         asm volatile("cp.async.commit_group;" ::: "memory");
     };
 
@@ -511,7 +524,8 @@ __global__ __launch_bounds__(256, 3) void v104_scan_3cta(
         const unsigned aux_a = aux_base0 + aux_cur_off + qa;
         const unsigned aux_b = aux_base0 + aux_cur_off + 4160u + qb;
         const unsigned av = enc_base + qa, bv = enc_base + 4160u + qb;
-        const unsigned aw = enc_base + 8320u + qa, bw = enc_base + 12480u + qb;
+        const unsigned aw = PDB ? (enc_base + 8320u + ((pe >> 15) & 0x7f0u)) : (enc_base + 8320u + qa);
+        const unsigned bw = PDB ? (enc_base + 10368u + ((pe >> 8) & 0x7f0u)) : (enc_base + 12480u + qb);
 
         if constexpr (PDB) {
             // Phase A1: issue enc(s) [group A] and next aux(s+1) [group B] BEFORE computing anchors on resident aux[cur]!
@@ -573,6 +587,8 @@ __global__ __launch_bounds__(256, 3) void v104_scan_3cta(
             }
 
             // aq[3]/aq[4] are dead before j=0! Only aq[0..2] live across j=0..3.
+            const uint32_t s1_a = PDB ? (enc_base + 12416u + ((pe >> 2) & 0x3f0u)) : (da0 + delta_s1);
+            const uint32_t s1_b0 = PDB ? (enc_base + 13440u + ((pe & 0x3fu) << 4)) : (db0 + delta_s1);
             AFrag aq[3];
 #pragma unroll
             for (int j = 0; j < 4; ++j) {
@@ -593,15 +609,16 @@ __global__ __launch_bounds__(256, 3) void v104_scan_3cta(
                 if constexpr (XRAY) ck_t = xclock();
                 const uint32_t pair0 = (j == 0) ? t0 : (j == 1 ? t2 : (j == 2 ? t4 : t6));
                 const uint32_t pair1 = (j == 0) ? t1 : (j == 1 ? t3 : (j == 2 ? t5 : t7));
-                const ExpPlanes bp0 = a2p(db0 + unsigned(j) * 128u + delta_s1);
-                const ExpPlanes bp1 = a2p(db0 + unsigned(j) * 128u + 1040u + delta_s1);
+                const uint32_t s1_b = s1_b0 + unsigned(j) * 128u;
+                const ExpPlanes bp0 = a2p(s1_b);
+                const ExpPlanes bp1 = a2p(s1_b + (PDB ? 16u : 1040u));
                 const uint32_t tb0 = bp0.b[2] & ~bp0.b[1];
                 const uint32_t tb1 = bp1.b[2] & ~bp1.b[1];
-                const ExpPlanes ap0 = a2p(da0 + delta_s1);
+                const ExpPlanes ap0 = a2p(s1_a);
                 a2_tri_v104<true, XRAY>(false, da0, db0, aux_cur_off, aux_cur_off + unsigned(j) * 128u,
                     ap0, bp0, bp1, ap0.b[2] & ~ap0.b[1], tb0, tb1, pair0,
                     prev[j][0], prev[j][1], 64 * vv[0], mm[0], 64 * vv[1], mm[1], xc);
-                const ExpPlanes ap1 = a2p(da0 + 128u + delta_s1);
+                const ExpPlanes ap1 = a2p(s1_a + 128u);
                 a2_tri_v104<true, XRAY>(j == 0, da0, db0, aux_cur_off + 128u, aux_cur_off + unsigned(j) * 128u,
                     ap1, bp0, bp1, ap1.b[2] & ~ap1.b[1], tb0, tb1, pair1,
                     prev[j][2], prev[j][3], 64 * vv[2], mm[2], 64 * vv[3], mm[3], xc);
@@ -636,6 +653,8 @@ __global__ __launch_bounds__(256, 3) void v104_scan_3cta(
                 if constexpr (XRAY) xc[0] += xclock() - ck_t;
             }
 
+            const uint32_t s1_a = PDB ? (enc_base + 12416u + ((pe >> 2) & 0x3f0u)) : (da0 + delta_s1);
+            const uint32_t s1_b0 = PDB ? (enc_base + 13440u + ((pe & 0x3fu) << 4)) : (db0 + delta_s1);
 #pragma unroll
             for (int j = 0; j < 4; ++j) {
                 if constexpr (XRAY) ck_t = xclock();
@@ -653,11 +672,12 @@ __global__ __launch_bounds__(256, 3) void v104_scan_3cta(
                 if constexpr (XRAY) xc[2] += xclock() - ck_t;
 
                 if constexpr (XRAY) ck_t = xclock();
-                const ExpPlanes bp0 = a2p(db0 + unsigned(j) * 128u + delta_s1);
-                const ExpPlanes bp1 = a2p(db0 + unsigned(j) * 128u + 1040u + delta_s1);
+                const uint32_t s1_b = s1_b0 + unsigned(j) * 128u;
+                const ExpPlanes bp0 = a2p(s1_b);
+                const ExpPlanes bp1 = a2p(s1_b + (PDB ? 16u : 1040u));
                 const uint32_t tb0 = bp0.b[2] & ~bp0.b[1];
                 const uint32_t tb1 = bp1.b[2] & ~bp1.b[1];
-                const ExpPlanes ap0 = a2p(da0 + delta_s1);
+                const ExpPlanes ap0 = a2p(s1_a);
                 a2_tri_v104<false, XRAY>(false, da0, db0, aux_cur_off, aux_cur_off + unsigned(j) * 128u,
                     ap0, bp0, bp1, ap0.b[2] & ~ap0.b[1], tb0, tb1, cur.pair0,
                     prev[j][0], prev[j][1], 64 * vv[0], mm[0], 64 * vv[1], mm[1], xc);
@@ -671,7 +691,7 @@ __global__ __launch_bounds__(256, 3) void v104_scan_3cta(
                 }
 
                 if constexpr (XRAY) ck_t = xclock();
-                const ExpPlanes ap1 = a2p(da0 + 128u + delta_s1);
+                const ExpPlanes ap1 = a2p(s1_a + 128u);
                 a2_tri_v104<false, XRAY>(j == 0, da0, db0, aux_cur_off + 128u, aux_cur_off + unsigned(j) * 128u,
                     ap1, bp0, bp1, ap1.b[2] & ~ap1.b[1], tb0, tb1, cur.pair1,
                     prev[j][2], prev[j][3], 64 * vv[2], mm[2], 64 * vv[3], mm[3], xc);
