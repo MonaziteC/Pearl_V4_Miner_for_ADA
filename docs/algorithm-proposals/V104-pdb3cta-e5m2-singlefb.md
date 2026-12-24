@@ -55,4 +55,34 @@
 - **`APPROVE_FOR_TEST`** (authorized by user: "开发104").
 
 ## After execution
-- Pending RTX 4070 SUPER `--v104-bench 0` logs (245 W and 175 W).
+- **Source commit / CI / Artifact**: `910998c110bfdda4fba02ef9f6df9d9c2c6b6e06` (after compacting PDB SMEM from `33,280 B` to `31,104 B` via `W_xor (4,096 B) + S1_lin (2,048 B)` to account for SM89's `+1,024 B` `reservedSharedMemPerBlock`, achieving `32,128 × 3 = 96,384 B ≤ 102,400 B` → `3 CTAs/SM`), Windows CI Run `51507315501` (`v104-payload`, `v104-host`, `v104-package` all green), artifact `Pearl-Ada-V104-Windows-910998c110bfdda4fba02ef9f6df9d9c2c6b6e06` (`abi=1 algorithm=104`, `host=V104`, `sm_89` only, `0` spill across all 4 production arms).
+- **Hardware**: NVIDIA GeForce RTX 4070 SUPER (`sm=89`, `56 SMs`, `48.00 MB L2`, `102,400 B SMEM/SM`).
+- **Step 0 Resource & Occupancy Gate (PASS)**:
+  - `CTRL_319`: `80 regs | 24,960 B | local=0 | 3 CTAs/SM`
+  - `V104_AHEAD3CTA`: `80 regs | 24,960 B | local=0 | 3 CTAs/SM`
+  - `V104_E5M2_SFB`: `80 regs | 24,960 B | local=0 | 3 CTAs/SM`
+  - `V104_PDB3CTA`: `80 regs | 31,104 B | local=0 | 3 CTAs/SM`
+  - `V104_E5M2_PDB3CTA`: `80 regs | 31,104 B | local=0 | 3 CTAs/SM`
+- **Step 1 32,000-Tile Production + Adversarial Exactness Gate (PASS)**:
+  - `CTRL_319`: matched `16/16` scalar CPU oracle tiles (`hits=115`) PASS.
+  - All 4 arms: `all_tiles=32000 diff_words=0 hits=115/115 nodig_hits=115 PASS` (`V104_E5M2_SFB` & `V104_E5M2_PDB3CTA` `stress_fb=21,056,479`).
+- **Step 2 6-Round Warm ABBA (`1600×10240×4096`, `12` samples/arm)**:
+  - `CTRL_319`:          `packA=0.0973 | packB=0.5683 | scan=9.8729 ms | full=9.9717 ms | scan=6.7973 | full=6.7299 TMAC/s | +0.00% | real_fb=0`
+  - **`V104_AHEAD3CTA`**: **`packA=0.0963 | packB=0.5676 | scan=9.6415 ms | full=9.7398 ms | scan=6.9604 | full=6.8902 TMAC/s | +2.40% scan / +2.38% full | real_fb=0`**
+  - `V104_PDB3CTA`:      `packA=0.0973 | packB=0.5693 | scan=9.7741 ms | full=9.8729 ms | scan=6.8660 | full=6.7973 TMAC/s | +1.01% scan / +1.00% full | real_fb=0`
+  - `V104_E5M2_PDB3CTA`: `packA=0.0968 | packB=0.5668 | scan=9.9451 ms | full=10.0434 ms | scan=6.7479 | full=6.6819 TMAC/s | -0.73% scan / -0.71% full | real_fb=513`
+  - `V104_E5M2_SFB`:     `packA=0.0973 | packB=0.5668 | scan=9.9630 ms | full=10.0613 ms | scan=6.7358 | full=6.6700 TMAC/s | -0.90% scan / -0.89% full | real_fb=513`
+- **Step 3 5-Stage X-Ray (`4,096,000` warp-K32 samples, `iters=0.185`)**:
+  - `V104_AHEAD3CTA`:    `S0=1425.2 | S1=1012.0 | S2= 878.8 | S3=3768.3 | K32_TOT=8697.5`
+  - `V104_E5M2_SFB`:     `S0=1459.4 | S1= 644.1 | S2= 878.5 | S3=3956.4 | K32_TOT=8462.5` (**`-235.0 cyc / -2.70%` vs `AHEAD3CTA`**; `S1=-367.9`, `S3=+188.2`, down from V103's `+638.3`!)
+  - `V104_PDB3CTA`:      `S0=2238.3 | S1= 930.6 | S2= 901.3 | S3=3842.6 | K32_TOT=8868.1` (`+170.6 cyc`)
+  - `V104_E5M2_PDB3CTA`: `S0=2235.8 | S1= 657.3 | S2=1023.7 | S3=4735.0 | K32_TOT=9313.4` (`+615.9 cyc`)
+- **Key Physics Discovery**:
+  1. Single-site pre-loop fallback (`<16 KiB` L0 I-Cache) **succeeded in cycles**: `V104_E5M2_SFB` cut `S3` overhead by `-450.1 cyc` vs V103 and achieved **`K32_TOT = 8,462.5 cyc` (`-235.0 cyc / -2.70%` fewer cycles than `V104_AHEAD3CTA`)**!
+  2. Yet in wall-clock ABBA, `V104_E5M2_SFB` was `+3.33%` slower (`9.9630 ms` vs `9.6415 ms`, effective `849.4 cyc/ms` vs `902.1 cyc/ms`, a `-5.85%` clock/throughput gap), pointing to either SM89 `QMMA` FP8 power/clock throttling under TDP or `real_fb=513` (128× V103's `4`, because `tops < 0x3c00` was tested before `max(|P|, cut)`) / non-xray vs xray scheduling divergence.
+  3. Partial DB `31,104 B` at 3 CTAs/SM (`V104_PDB3CTA`) beat `CTRL_319` (`+1.00%`) but lost `-1.35%` to `V104_AHEAD3CTA` (`31,104×3 = 96.4 KiB` SMEM leaves less L1 cache + extra `DEPBAR` + `pe` unpacking).
+- **Decision**:
+  - **`RETAIN`** `V104_AHEAD3CTA` (`+2.38%` / `+3.70%` vs `CTRL_319`, `0` fb, `3 CTAs/SM`) as current best production arm.
+  - **`PARK`** `V104_PDB3CTA` and `V104_E5M2_PDB3CTA` (close SMEM double-buffering branch on SM89).
+  - **`PARK`** `V104_E5M2_SFB` as-is (retain the proven `-235 cyc` cycle-reduction result for controlled power/clock + `S3` investigation).
+
