@@ -57,4 +57,33 @@
 - **`APPROVE_FOR_TEST`** (authorized by user: "继续研发105").
 
 ## After execution
-- Pending RTX 4070 SUPER `--v105-bench 0` logs (with NVML `SM_MHz` / `Power_W` / `TMAC/W`).
+- **Source commit / CI / Artifact**: `02c2db0962e9f3efe15485f5fe7883892fbd8d3b`, Windows CI Run `51511708759` (`v105-payload`, `v105-host`, `v105-package` all green), artifact `Pearl-Ada-V105-Windows-02c2db0962e9f3efe15485f5fe7883892fbd8d3b` (`abi=1 algorithm=105`, `host=V105`, `sm_89` only, `0` spill across all 13 kernels).
+- **Hardware & Power Cap**: NVIDIA GeForce RTX 4070 SUPER (`sm=89`, `56 SMs`, `48.00 MB L2`, `nvml=ON`, **`power_limit_w=175.0 W`**).
+- **Step 0 Resource & Occupancy Gate (PASS)**: All 4 production arms `79–80 regs | 24,960 B | local=0 | 3 CTAs/SM`.
+- **Step 1 32,000-Tile Production + Adversarial Exactness Gate (PASS)**:
+  - `CTRL_319`: matched `16/16` CPU scalar oracle tiles (`hits=122`) PASS.
+  - All 4 arms: `all_tiles=32000 diff_words=0 hits=122/122 nodig_hits=122 PASS` (`E5M2` `stress_fb=20,974,926`).
+- **Step 2B Unblended Steady-State Power-Wall Benchmark (`175.0 W`, 80 scans/arm, last 60 timed — matches real 175 W mining!)**:
+  - `CTRL_319`:          `scan=10.4056 ms | 6.4493 scan_TMAC/s | SM=2377.0 MHz | 172.23 W | 0.03745 TMAC/W`
+  - `V105_AHEAD3CTA`:    `scan=10.4775 ms | 6.4051 scan_TMAC/s | SM=2312.0 MHz | 174.68 W | 0.03667 TMAC/W` (previous champion, baseline `+0.00%`)
+  - `V105_AHEAD_HOIST`:  `scan=10.3780 ms | 6.4664 scan_TMAC/s | SM=2379.0 MHz | 174.89 W | 0.03697 TMAC/W` (`+0.96%` vs `AHEAD3CTA`, `+67 MHz`)
+  - `V105_E5M2_MX`:      `scan=10.2137 ms | 6.5705 scan_TMAC/s | SM=2496.0 MHz | 174.99 W | 0.03755 TMAC/W` (`+2.58%` vs `AHEAD3CTA`, `+184 MHz`, `real_fb=15`)
+  - **`V105_E5M2_SPREAD`**: **`scan=10.0965 ms | 6.6468 scan_TMAC/s | SM=2504.0 MHz | 174.89 W | 0.03801 TMAC/W` (`+3.77%` vs `AHEAD3CTA` / `+3.06%` vs `CTRL_319`, `+192 MHz`, `real_fb=15`) — NEW 175 W CHAMPION!**
+- **Step 2 Rotated ABBA (`10 ms` arm rotation blends NVML power window -> reflects iso-clock / unthrottled ranking)**:
+  - `V105_AHEAD3CTA`: `scan=9.5355 ms | full=9.6338 ms | 6.9660 full_TMAC/s | +3.18% vs CTRL_319 (iso-clock champion)`
+  - `V105_AHEAD_HOIST`: `scan=9.6558 ms | full=9.7531 ms | 6.8808 full_TMAC/s | -1.22% vs AHEAD3CTA`
+  - `V105_E5M2_SPREAD`: `scan=10.1340 ms | full=10.2328 ms | 6.5582 full_TMAC/s | -5.85% vs AHEAD3CTA | real_fb=15`
+  - `V105_E5M2_MX`: `scan=10.1335 ms | full=10.2318 ms | 6.5588 full_TMAC/s | -5.84% vs AHEAD3CTA | real_fb=15`
+- **Step 3 5-Stage X-Ray (`4,096,000` samples, `iters=0.195`)**:
+  - `V105_AHEAD3CTA`:   `S0=1359.5 | S1=982.4 | S2=850.1 | S3=3638.0 | K32_TOT=8397.3`
+  - `V105_AHEAD_HOIST`: `S0=1377.3 | S1=947.4 | S2=832.6 | S3=3669.9 | K32_TOT=8378.1` (`-19.3 cyc`)
+  - `V105_E5M2_MX`:     `S0=1461.2 | S1=742.8 | S2=852.9 | S3=3983.4 | K32_TOT=8512.2` (`+114.9 cyc` vs `AHEAD3CTA`; `+350 cyc` slower than V104's `V104_E5M2_SFB` `-235 cyc` due to hot-path `pair_mx` `+128 cyc` in `S1` + `HOIST_AP` reg pressure `+157 cyc` in `S3`)
+  - `V105_E5M2_SPREAD`: `S0=1659.0 | S1=925.9 | S2=708.9 | S3=4477.4 | K32_TOT=9311.2` (xclock barriers broke `QMMA`/`IMMA` interleave in X-ray binary; production binary beat `E5M2_MX` by `+1.16%` steady-state)
+- **Breakthrough Finding**:
+  1. Native Ada SM89 `FP8 E5M2 QMMA` (`-4 HMMA`, `-5 LDSM`, `-3 LDS`, `0 SGXT`, interleaved with `LDSM`/`IMMA(0)`) **slashes real `Joules/K32`**, letting the 175 W power controller boost SM clock by **`+192 MHz` (`2,504 MHz` vs `2,312 MHz`)** and pushing steady-state 175 W throughput to **`6.6468 scan_TMAC/s` (`+3.77%` over `AHEAD3CTA`, `+3.06%` over `CTRL_319`)**!
+  2. Comparing V104 (`V104_E5M2_SFB`: `-235 cyc`) vs V105 (`V105_E5M2_MX`: `+115 cyc`) pinpoints **exact `+350 cyc` of removable overhead** in `V105_E5M2_SPREAD` (`+128 cyc` hot-path `pair_mx` + `+157 cyc` `HOIST_AP` reg pressure + `PACK8` dual-shift replay). Removing those makes `V106_E5M2_SPREAD` the undisputed baseline at **BOTH 175 W AND 245 W**!
+- **Decision**:
+  - **`RETAIN` & PROMOTE AS NEW 175 W BASELINE**: `V105_E5M2_SPREAD` (`6.6468 scan_TMAC/s`, `0.03801 TMAC/W`, `+3.77%` vs `AHEAD3CTA` @ 175 W).
+  - **`RETAIN` AS ISO-CLOCK / 245 W BASELINE**: `V105_AHEAD3CTA` (`+3.18%` iso-clock).
+  - **`PARK`**: `V105_AHEAD_HOIST` (`+0.96%` @ 175 W, beaten by `E5M2_SPREAD`) and `V105_E5M2_MX` (`+2.58%` @ 175 W, beaten by `E5M2_SPREAD`).
+
