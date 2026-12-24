@@ -31,6 +31,32 @@
   - Any arm with `diff_words != 0`, `hits != ref_hits`, `local > 0`, `max_blocks_per_sm < 3`, `SGXT > 0`, or `k32_loop_insts >= 1024` is immediately rejected.
   - Any candidate arm failing to beat `V106_BASE_SPREAD` (`V105_E5M2_SPREAD`) by `>= +0.5%` in Step 2B steady-state `scan_TMAC/s` at 175 W (or failing to reduce `K32_TOT` cycles in Step 3 X-Ray) is parked and recorded as a negative result.
 
-## Measured Results (RTX 4070 SUPER SM89)
+## Measured Results (RTX 4070 SUPER SM89, `f766260b`, CI `51516123332`, `PL = 175.0 W`, `nvml=ON`)
 
-- Pending Windows CI build and user RTX 4070 SUPER `--v106-bench 0` execution.
+- **Step 0 & Step 1 (PASS)**: All 18 kernels `sm=89`, `local=0`, `3 CTAs/SM` (`24,960 B`), `0 SGXT`, `VOTE=1`, `<16 KiB` L0 I-Cache (`V106_SPREAD_P8HOIST` = `925 insts / 14.45 KiB`). `CTRL_319` oracle matched `16/16` CPU scalar tiles (`hits=120`); all 5 arms passed 32,000-tile exactness gate (`diff_words=0`, `hits=120/120`, `nodig_hits=120`; `stress_fb=20,976,226` on `BASE_SPREAD`, `21,064,519` on lean-gate arms; `real_fb=10` on `BASE_SPREAD`, `495` on lean-gate arms).
+- **Step 2B Unblended Steady-State Power (`PL = 175.0 W`, 80 scans/arm, last 60 timed — PRIMARY METRIC vs `V106_BASE_SPREAD`)**:
+
+| Arm | `scan_ms` | `scan_TMAC/s` | `vs_BASE` (`V105_E5M2_SPREAD`) | `SM_MHz` | `Power_W` | `TMAC/W` | Decision |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `V106_BASE_SPREAD` (`V105_E5M2_SPREAD`) | `10.1019` | `6.6432` | `+0.00%` | `2501.0` | `174.90` | `0.03798` | Previous champion |
+| `V106_SPREAD_LEAN` (`HOIST=0`) | `10.1501` | `6.6116` | `-0.48%` | `2480.0` | `174.73` | `0.03784` | PARK |
+| `V106_SPREAD_P8FAST` (`HOIST=0`) | `10.1725` | `6.5971` | `-0.69%` | `2430.0` | `174.75` | `0.03775` | PARK |
+| **`V106_SPREAD_P8HOIST` (`HOIST=1`)** | **`10.0230`** | **`6.6955`** | **`+0.79%`** | **`2457.0`** | **`174.92`** | **`0.03828`** | **NEW 175 W CHAMPION (RETAIN)** |
+| `V106_AHEAD3CTA` (245 W comparator) | `10.3470` | `6.4858` | `-2.37%` | `2337.0` | `174.99` | `0.03706` | 245 W comparator |
+
+- **Step 2 Iso-Clock Rotated ABBA (6 rounds, 12 samples/arm, vs `V106_BASE_SPREAD`)**:
+  - `V106_BASE_SPREAD`: `9.9743 ms` scan / `10.0726 ms` full (`6.7282` / `6.6625 TMAC/s`, `+0.00%`, `real_fb=10`)
+  - `V106_SPREAD_LEAN`: `9.9553 ms` scan / `10.0547 ms` full (`6.7410` / `6.6744 TMAC/s`, `+0.19%`, `real_fb=495`)
+  - `V106_SPREAD_P8FAST`: `9.6435 ms` scan / `9.7418 ms` full (`6.9590` / `6.8887 TMAC/s`, `+3.43%`, `real_fb=495`)
+  - **`V106_SPREAD_P8HOIST`**: **`9.5539 ms` scan / `9.6522 ms` full (`7.0242` / `6.9527 TMAC/s`, `+4.40%` scan / `+4.35%` full**, closing 245 W iso-clock gap to `AHEAD3CTA` `7.0693` from `-5.91%` to `-0.64%`!)
+  - `V106_AHEAD3CTA`: `9.4930 ms` scan / `9.5923 ms` full (`7.0693` / `6.9961 TMAC/s`, `+5.07%`)
+- **Step 3 X-Ray (`4,096,000` samples, `iters=0.182`, deltas vs `V106_BASE_SPREAD`)**:
+  - `V106_BASE_SPREAD`: `S0=1441.3 | S1=867.3 | S2=631.8 | S3=4101.8 | K32_TOT=8465.0`
+  - `V106_SPREAD_LEAN`: `S0=-28.0 | S1=-87.9 | S2=+9.7 | S3=-178.0 | K32_TOT=-304.4`
+  - `V106_SPREAD_P8HOIST`: `S0=+63.0 | S1=-77.9 | S2=+30.6 | S3=-117.6 | K32_TOT=-130.1`
+  - `V106_AHEAD3CTA`: `S0=-10.5 | S1=+141.8 | S2=+237.7 | S3=-366.2 | K32_TOT=+186.0`
+- **Key Physics Discovery**:
+  1. `PACK8_V106` single-shift replay + `clear+1` live mask reuse delivered **`+4.40%` iso-clock IPC** (`985 → 925 insts`, `14.45 KiB`).
+  2. `HOIST_AP=true` (`-3× LDS.128` per K32) boosted **BOTH** iso-clock throughput (`+0.94%`: `P8HOIST` vs `P8FAST`) **AND** 175 W steady-state clock (`+27 MHz`: `2457` vs `2430 MHz`, `+1.49%` net at 175 W!), proving **SMEM `LDS.128` bandwidth/energy is a direct 175 W power-wall lever**.
+  3. **`V106_SPREAD_P8HOIST` is promoted to the new primary `+0.00%` baseline for V107.**
+
