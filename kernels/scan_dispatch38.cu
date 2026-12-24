@@ -4,7 +4,19 @@
 #include "scan_abi.cuh"
 bool cpu_gate32(const std::vector<uint8_t>&,const std::vector<uint8_t>&,int,int,int);
 const void* scan_lookup_38(const char*);
-#ifdef ADA_V103_BUILD
+#ifdef ADA_V104_BUILD
+#include "ada_v104_kernels.cuh"
+const void* scan_lookup_v104(const char*);
+v104::Arm v104_selected_arm();
+const char* v104_arm_name(v104::Arm arm);
+void v104_check_resource(const void* fn, const char* label, int min_cta, bool is_diag = false);
+void v104_launch_scan_on(
+    const void* fn, unsigned grid_x, cudaStream_t stream,
+    const uint8_t* pa, const uint8_t* pb,
+    const uint32_t* key, const uint32_t* bound,
+    uint32_t* count, uint32_t* hits, uint32_t* digests,
+    uint32_t* fb_count, unsigned long long* diag);
+#elif defined(ADA_V103_BUILD)
 #include "ada_v103_kernels.cuh"
 const void* scan_lookup_v103(const char*);
 v103::Arm v103_selected_arm();
@@ -40,7 +52,9 @@ extern "C" int pm_f780_launch(const void*,const void*,int,int,int,const void*,co
 static const void* scan_ref32(const char* name){
     const void* p=nullptr;
     if((p=scan_lookup_32(name))||(p=scan_lookup_38(name)))return p;
-#ifdef ADA_V103_BUILD
+#ifdef ADA_V104_BUILD
+    if((p=scan_lookup_v104(name)))return p;
+#elif defined(ADA_V103_BUILD)
     if((p=scan_lookup_v103(name)))return p;
 #elif defined(ADA_V102_BUILD)
     if((p=scan_lookup_v102(name)))return p;
