@@ -562,8 +562,8 @@ __device__ __forceinline__ void v122_flush_xray(
 // =========================================================================
 template<int LAZY_TINY, int EB_MODE, int JMAX, bool COUNT_FB, bool XRAY>
 __global__ void __launch_bounds__(256, 2) v122_scan_db2cta(
-    const uint8_t* __restrict__ pa,
-    const uint8_t* __restrict__ pb,
+    const uint8_t* __restrict__ pack_a,
+    const uint8_t* __restrict__ pack_b,
     const uint32_t* __restrict__ key,
     const uint32_t* __restrict__ bound,
     uint32_t* __restrict__ count,
@@ -571,64 +571,75 @@ __global__ void __launch_bounds__(256, 2) v122_scan_db2cta(
     uint32_t* __restrict__ digests,
     uint32_t* __restrict__ fb_count,
     unsigned long long* __restrict__ diag) {
-    extern __shared__ uint8_t smem_dyn[];
-    constexpr uint32_t STAGE_BYTES = 24960u;
-    constexpr uint32_t AUX_OFF     = 16640u;
-    constexpr uint32_t DELTA_S1    = 4128u - 16640u;
+
+    extern __shared__ __align__(128) uint8_t dyn_smem[]; // 2 x 24,960 B = 49,920 B -> 2 CTAs/SM
 
     const unsigned cta = blockIdx.x;
-    const auto tc = v100::single_pass_tile(cta);
-    const unsigned tid = threadIdx.x;
-    const unsigned w = tid >> 5, lane = tid & 31u;
-    const unsigned row = w >> 1, col = w & 1u;
+    if (cta >= 4000u) return;
+    const unsigned tx = threadIdx.x;
+    const unsigned lane = tx & 31u, warp = tx >> 5;
+    const unsigned wr = warp >> 1, wc = warp & 1u;
     const unsigned g = lane >> 2, t = lane & 3u;
-    const unsigned qa = 1040u * row + 64u * ((lane & 15u) >> 2) + 16u * ((lane & 3u) ^ (lane >> 4));
-    const unsigned qb = 2080u * col + 512u * (lane >> 3) + 16u * ((lane & 7u) ^ (lane >> 3));
 
-    const unsigned half_id = tid >> 7;
-    const unsigned htid = tid & 127u;
-    const unsigned slot_row = htid >> 2;
-    const unsigned slot_w = htid & 3u;
-    const unsigned g_vu = (slot_row << 6) | (slot_w << 4);
-    const unsigned s_vu = (slot_row << 6) | (slot_w << 4) + (slot_row >> 4) * 16u;
-    const unsigned g_w  = (slot_row << 5) | (slot_w << 3);
-    const unsigned s_w  = (slot_row << 5) | (slot_w << 3) + (slot_row >> 5) * 16u;
-    const unsigned g_meta_off = 10240u + 16u * (htid & 63u);
-    const unsigned g_dp_off   = 11264u + 4u  * (htid & 63u);
+    const uint32_t smem_base       = smem_addr(dyn_smem);
+    constexpr uint32_t STAGE_BYTES = 24960u;
+    constexpr uint32_t AUX_OFF     = 16640u;
+    constexpr uint32_t DELTA_S1    = 8352u - AUX_OFF;
 
-    const uint32_t smem_base = smem_addr(smem_dyn);
-    const uint32_t da0_base = smem_base + AUX_OFF + 1040u * row + 64u * (g >> 1) + 16u * (g & 1u);
-    const uint32_t db0_base = smem_base + AUX_OFF + 4160u + 2080u * col + 16u * t;
+    const unsigned row0 = wr * 16u + g, col0 = 64u + wc * 32u + 2u * t;
+    const uint32_t da0_base = 16u * row0 + 1024u * (row0 & 3u) + smem_base + AUX_OFF;
+    const uint32_t db0_base = 16u * col0 + 1024u * (col0 & 3u) + smem_base + AUX_OFF + 3136u;
 
-    const uint8_t* const panel_base = (half_id == 0u)
-        ? (pa + size_t(tc.row) * 128u * STRIDE_5P)
-        : (pb + size_t(tc.col) * 128u * STRIDE_5P);
+    const unsigned qa = 16u * ((tx >> 6) * 16u + v70::a_row(int(lane))) + 1024u * (lane & 3u) + 16u * v70::a_half(int(lane));
+    const unsigned qb = 16u * (wc * 32u + (lane & 7u)) + 1024u * (lane & 3u) + 16u * ((lane >> 3) & 1u);
 
-    const uint32_t s_vu_off   = half_id * 4160u + s_vu;
-    const uint32_t s_w_off    = half_id * 4160u + s_w;
-    const uint32_t s_meta_off = 4128u + half_id * 4160u + ((htid & 63u) >> 4) * 1040u + 16u * (htid & 15u);
-    const uint32_t s_dp_off   = s_meta_off + 16u;
-    const bool is_meta_th = (htid < 64u);
-    const uint32_t g_dp_sel   = is_meta_th ? g_dp_off : (4096u + g_w);
-    const uint32_t s_dp_sel   = is_meta_th ? (8320u + s_dp_off) : (8320u + s_w_off + 2080u);
-    const uint32_t g_meta_sel = is_meta_th ? g_meta_off : (10240u + 16u * (htid & 63u));
-    const uint32_t s_meta_sel = is_meta_th ? (8320u + s_meta_off) : (8320u + s_meta_off);
+    const unsigned kline = (tx & 127u) * 16u, side = tx >> 7;
+    const auto tc = v100::single_pass_tile(cta);
+    const unsigned tile = side ? tc.col : tc.row;
+    const unsigned line = kline + ((kline & 1024u) >> 6), xy = line + side * 4160u;
+    const unsigned ww = xy + 1024u * (tx & 2u);
+    const unsigned ws = ww + 64u * (kline & 16u);
+    const bool load_s1 = !(kline & 1024u);
+    const unsigned r_dp = tx & 63u;
+    const unsigned ws_dp = side * 4160u + 16u * r_dp + 1024u * (r_dp & 3u) + 48u;
+    const unsigned dp_src_off = 10240u - 12u * r_dp;
+    const uint8_t* panel_base = (side ? pack_b : pack_a) + size_t(tile) * (128u * STRIDE_5P) + kline;
+
+    auto issue_stage_all = [&](const uint8_t* base, uint32_t stage_off) {
+        const uint32_t enc_b = smem_base + stage_off;
+        const uint32_t aux_b = enc_b + AUX_OFF;
+        const uint32_t de = enc_b + xy;
+        const uint32_t dw = enc_b + 8320u;
+        const uint32_t dt = aux_b + xy;
+        cp_async16_ca(de, base);
+        cp_async16_ca(de + 2080u, base + 2048u);
+        cp_async16_ca(dw + ww, base + 4096u);
+        cp_async16_ca(dt, base + 6144u);
+        cp_async16_ca(dt + 2080u, base + 8192u);
+        if (load_s1) {
+            cp_async16_ca(dw + ws + 32u, base + 10240u);
+        } else {
+            cp_async4_ca(dw + ws_dp, base + dp_src_off);
+        }
+        asm volatile("cp.async.commit_group;" ::: "memory");
+    };
 
     auto issue_p3_a = [&](const uint8_t* base, uint32_t stage_off) {
-        const uint32_t dst = smem_base + stage_off;
-        cp_async16_ca(dst + s_vu_off, base + g_vu);
-        cp_async16_ca(dst + s_vu_off + 2080u, base + 2048u + g_vu);
-        cp_async16_ca(dst + 8320u + s_w_off, base + 4096u + g_w);
+        const uint32_t enc_b = smem_base + stage_off;
+        const uint32_t de = enc_b + xy;
+        cp_async16_ca(de, base);
+        cp_async16_ca(de + 2080u, base + 2048u);
+        cp_async16_ca(enc_b + 8320u + ww, base + 4096u);
     };
     auto issue_p3_b = [&](const uint8_t* base, uint32_t stage_off) {
-        const uint32_t dst = smem_base + stage_off;
-        cp_async16_ca(dst + AUX_OFF + s_vu_off, base + 6144u + g_vu);
-        cp_async16_ca(dst + AUX_OFF + s_vu_off + 2080u, base + 8192u + g_vu);
-        if (is_meta_th) {
-            cp_async16_ca(dst + s_meta_sel, base + g_meta_sel);
-            cp_async4_ca(dst + s_dp_sel, base + g_dp_sel);
+        const uint32_t enc_b = smem_base + stage_off;
+        const uint32_t dt = enc_b + AUX_OFF + xy;
+        cp_async16_ca(dt, base + 6144u);
+        cp_async16_ca(dt + 2080u, base + 8192u);
+        if (load_s1) {
+            cp_async16_ca(enc_b + 8320u + ws + 32u, base + 10240u);
         } else {
-            cp_async16_ca(dst + 8320u + s_w_off + 2080u, base + 4096u + 1024u + g_w);
+            cp_async4_ca(enc_b + 8320u + ws_dp, base + dp_src_off);
         }
         asm volatile("cp.async.commit_group;" ::: "memory");
     };
@@ -637,14 +648,14 @@ __global__ void __launch_bounds__(256, 2) v122_scan_db2cta(
     uint32_t xc[6] = {};
     uint32_t bar_pin_acc = 0u;
 
+    // Prime stage 0 before K32 loop
     {
-        uint32_t ck0 = 0;
-        if constexpr (XRAY) ck0 = xclock();
-        issue_p3_a(panel_base, 0u);
-        issue_p3_b(panel_base, 0u);
+        uint32_t ck_t = 0; (void)ck_t;
+        if constexpr (XRAY) ck_t = xclock();
+        issue_stage_all(panel_base, 0u);
         asm volatile("cp.async.wait_group 0;" ::: "memory");
         __syncthreads();
-        if constexpr (XRAY) xc[0] += xclock() - ck0;
+        if constexpr (XRAY) xc[0] += xclock() - ck_t;
     }
 
     auto compute_d_any_j = [&](uint32_t p00, uint32_t p01, uint32_t p10, uint32_t p11,
