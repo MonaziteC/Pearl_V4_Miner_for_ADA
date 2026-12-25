@@ -12,7 +12,7 @@ from pathlib import Path
 
 # (label, mangled_regex, max_regs, expect_smem, min_occ, is_diag, max_prmt, enforce_l0)
 KERNELS = [
-    ("CTRL_319",            r"scan32_kernelILi3ELi1ELi0ELi0ELi0ELi0ELi1E",  80,  24960, 3, False, 16, False),
+    ("CTRL_319",            r"ada_scan32_v79.*Li319",                       80,  24960, 3, False, 16, False),
     ("V121_BASE_SMEM5P_EB", r"v121_scan_db2ctaILi0ELi1ELb0ELb0E",          128,  49920, 2, False, 16, True),
     ("V121_SMEM5P_EB2",     r"v121_scan_db2ctaILi0ELi2ELb0ELb0E",          128,  49920, 2, False, 16, True),
     ("V121_K32VOTE",        r"v121_scan_db2ctaILi1ELi1ELb0ELb0E",          128,  49920, 2, False, 16, True),
