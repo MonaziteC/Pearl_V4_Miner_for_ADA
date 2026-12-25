@@ -33,4 +33,26 @@
 
 ## Measured Results (RTX 4070 SUPER SM89)
 
-- Pending GPU execution (`--v114-bench 0`).
+- **Source commit**: `b6609b9bd6ed96a7f868c80df3c627e17d6063bf` (branch `v114-sp25-db2pipe-defer-b2xmid`, Windows CI run `#51752623606`, Artifact `Pearl-Ada-V114-Windows-b6609b9bd6ed96a7f868c80df3c627e17d6063bf` ID `17834469064`, `abi=1`, `algorithm=v114`, `[V114_AUDIT_PASS]`, `CG=0` enforced across all 18 kernels).
+- **Step 0 Resources & Step 1 Exactness Gate (`PL=175.0 W`)**: **ALL 5 ARMS PASS**
+  - `CTRL_319` matched `16/16` scalar CPU oracle tiles (`hits=129`).
+  - All 5 arms passed `all_tiles=32000 diff_words=0 hits=129/129 nodig_hits=129 stress_fb=168,653,266` with `local=0` and exact `2 CTAs/SM` (`128/128/128/126/126 regs`, `49920 B` dyn SMEM).
+- **Step 2 Full-Power / Iso-Clock ABBA (`1600×10240×4096`, 6 rounds / 12 samples, vs PRIMARY BASELINE `V114_BASE_PMID`)**:
+  - `V114_BASE_PMID` (`= V113_DB2_PIPE_MID`): `packA=0.0973 | packB=0.5758 | scan=9.2862 ms (7.2268 TMAC/s) | full=9.3834 ms (7.1518 TMAC/s) | +0.00% | real_fb=507`
+  - `V114_PMID_SP25`: `scan=9.2867 ms (7.2263 TMAC/s) | full=9.3835 ms (7.1518 TMAC/s) | -0.01%` (ties in ABBA where `pack_b` flushes L2 each round; explodes in Step 2B continuous scanning!)
+  - `V114_PMID_DEFER`: `scan=9.2739 ms (7.2363 TMAC/s) | full=9.3711 ms (7.1612 TMAC/s) | +0.13%` — **PARK `DEFER_MAD`** (`+621.4 cyc` X-Ray regression & `-1.39%` sustained burst from `+12 IADD3` + `+4` live regs).
+  - `V114_PMID_PACED`: `scan=9.1341 ms (7.3471 TMAC/s) | full=9.2308 ms (7.2701 TMAC/s) | +1.66% scan / +1.65% full` (**`S0` slashed `-516.2 cyc` from `875.1 → 358.8`**, despite carrying `DEFER_MAD=true`!).
+  - **`V114_PMID_PACED_SP25`**: **`scan=9.0752 ms (7.3948 TMAC/s) | full=9.1720 ms (7.3167 TMAC/s) | +2.32% scan / +2.31% full | real_fb=507`** — **NEW ALL-TIME FULL-POWER / ISO-CLOCK CHAMPION (PROMOTE TO PRIMARY `+0.00%` BASELINE FOR V115 / RETAIN; achieved even while carrying `DEFER_MAD=true`!)**.
+- **Step 2B Sustained 80-Scan Continuous Burst (`30-scan pre-warmup`, last 60 timed, NVML `PL=175.0 W`, vs `V114_BASE_PMID`)**:
+  - **`V114_PMID_SP25`**: **`9.2388 ms` / `7.2638 scan_TMAC/s` (`+4.15%` vs `BASE_PMID` `6.9746`, `2280.0 MHz`, `173.31 W` UNDER CAP, `0.04191 TMAC/W` — ALL-TIME CONTINUOUS & POWER-EFFICIENCY RECORD, `8.8%` fewer wall SM-cycles/scan than `BASE_PMID`!) — RETAIN**.
+  - `V114_BASE_PMID`: `9.6219 ms` / `6.9746 scan_TMAC/s` (`+0.00%`) | `2400.0 MHz` | `177.00 W` | `0.03940 TMAC/W`.
+  - `V114_PMID_PACED_SP25`: `9.6323 ms` / `6.9670 scan_TMAC/s` (`-0.11%`) | `2385.0 MHz` | `175.39 W` | `0.03972 TMAC/W` (dragged down by `DEFER_MAD=true`; beat `PACED` folded by `+3.09%`!).
+  - `V114_PMID_DEFER`: `9.7571 ms` / `6.8780 scan_TMAC/s` (`-1.39%`) | `2430.0 MHz` | `175.27 W` | `0.03924 TMAC/W` — **PARK**.
+  - `V114_PMID_PACED`: `9.9304 ms` / `6.7579 scan_TMAC/s` (`-3.11%`) | `2370.0 MHz` | `175.21 W` | `0.03857 TMAC/W` — superseded by `PACED_SP25`.
+- **Step 3 5-Stage + GAP X-Ray (`4,096,000` samples on ALL 5 arms, `iters=0.183`)**:
+  - `V114_BASE_PMID`: `S0=875.1 | S1=583.2 | S2=517.7 | S3=2821.7 | GAP=569.5 | K32_TOT=5367.2`.
+  - `V114_PMID_SP25`: `S0=867.8 (-7.3) | S1=584.8 (+1.6) | S2=523.7 (+6.0) | S3=2824.3 (+2.6) | GAP=571.5 (+2.0) | K32_TOT=5372.0 (+4.9)` — zero L2 penalty at `41.25 MiB < 48 MiB`, massive `+4.15%` continuous mining win!
+  - `V114_PMID_DEFER`: `S0=955.5 (+80.5) | S1=638.3 (+55.1) | S2=658.2 (+140.5) | S3=3042.9 (+221.2) | GAP=693.7 (+124.2) | K32_TOT=5988.5 (+621.4)` — **PARK `DEFER_MAD`**.
+  - `V114_PMID_PACED`: `S0=358.8 (-516.2) | S1=566.9 (-16.3) | S2=576.3 (+58.7) | S3=2757.8 (-63.9) | GAP=1184.9 (+615.4) | K32_TOT=5444.8 (+77.7)`.
+  - `V114_PMID_PACED_SP25`: `S0=366.9 (-508.2) | S1=575.3 (-7.9) | S2=588.5 (+70.8) | S3=2815.2 (-6.5) | GAP=1214.0 (+644.5) | K32_TOT=5559.9 (+192.7)`.
+- **Immediate V115 conclusion**: Strip `DEFER_MAD` (`+621 cyc` dead weight) off `PACED` + `SP25`, test clean `2+2+2` / `3+3` / `TOP+MID+J0` pacing with `DEFER_MAD=false` against new full-power primary baseline `V114_PMID_PACED_SP25`, plus `S3` hot-body reduction.
