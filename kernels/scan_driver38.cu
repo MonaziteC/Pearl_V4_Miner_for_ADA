@@ -385,7 +385,10 @@ struct Q64 final {
 }
 #endif
 
-#ifdef ADA_V121_BUILD
+#ifdef ADA_V122_BUILD
+static constexpr unsigned payload_algorithm_version=122u;
+int v122_run_bench(int dev);
+#elif defined(ADA_V121_BUILD)
 static constexpr unsigned payload_algorithm_version=121u;
 int v121_run_bench(int dev);
 #elif defined(ADA_V120_BUILD)
@@ -861,6 +864,10 @@ extern "C" __declspec(dllexport) int pm_payload_run(int argc,char** argv){
  std::setvbuf(stdout,nullptr,_IONBF,0);std::setvbuf(stderr,nullptr,_IONBF,0);
  try{
     if(argc==3&&std::string(argv[1])=="--gpu-loop-online89")return gpu_loop26(std::stoi(argv[2]));
+#ifdef ADA_V122_BUILD
+    if(argc==3&&std::string(argv[1])=="--v122-bench")return v122_run_bench(std::stoi(argv[2]));
+    if(argc==2&&std::string(argv[1])=="--v122-bench")return v122_run_bench(0);
+#endif
 #ifdef ADA_V121_BUILD
     if(argc==3&&std::string(argv[1])=="--v121-bench")return v121_run_bench(std::stoi(argv[2]));
     if(argc==2&&std::string(argv[1])=="--v121-bench")return v121_run_bench(0);
