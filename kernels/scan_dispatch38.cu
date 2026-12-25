@@ -4,7 +4,22 @@
 #include "scan_abi.cuh"
 bool cpu_gate32(const std::vector<uint8_t>&,const std::vector<uint8_t>&,int,int,int);
 const void* scan_lookup_38(const char*);
-#ifdef ADA_V116_BUILD
+#ifdef ADA_V117_BUILD
+#include "ada_v117_kernels.cuh"
+const void* scan_lookup_v117(const char*);
+v117::Arm v117_selected_arm();
+const char* v117_arm_name(v117::Arm arm);
+unsigned v117_grid_x(v117::Arm arm);
+size_t v117_dyn_smem(v117::Arm arm);
+int v117_min_cta(v117::Arm arm);
+void v117_check_resource(const void* fn, const char* label, int min_cta, size_t dyn_smem = 0u, bool is_diag = false);
+void v117_launch_scan_on(
+    const void* fn, unsigned grid_x, size_t dyn_smem, cudaStream_t stream,
+    const uint8_t* pa, const uint8_t* pb,
+    const uint32_t* key, const uint32_t* bound,
+    uint32_t* count, uint32_t* hits, uint32_t* digests,
+    uint32_t* fb_count, unsigned long long* diag);
+#elif defined(ADA_V116_BUILD)
 #include "ada_v116_kernels.cuh"
 const void* scan_lookup_v116(const char*);
 v116::Arm v116_selected_arm();
@@ -216,7 +231,9 @@ extern "C" int pm_f780_launch(const void*,const void*,int,int,int,const void*,co
 static const void* scan_ref32(const char* name){
     const void* p=nullptr;
     if((p=scan_lookup_32(name))||(p=scan_lookup_38(name)))return p;
-#ifdef ADA_V116_BUILD
+#ifdef ADA_V117_BUILD
+    if((p=scan_lookup_v117(name)))return p;
+#elif defined(ADA_V116_BUILD)
     if((p=scan_lookup_v116(name)))return p;
 #elif defined(ADA_V115_BUILD)
     if((p=scan_lookup_v115(name)))return p;
