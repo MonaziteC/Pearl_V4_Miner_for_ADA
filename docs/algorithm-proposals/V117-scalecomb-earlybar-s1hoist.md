@@ -24,3 +24,14 @@ All 5 arms inherit `PACE_MODE=1 (3+3)`, `SP25`, `S3OPT2`, `PEEL (s=0..126 + peel
 3. **`V117_SCALECOMB_EARLYBAR`** (`<true, true, false>`): `SCALECOMB` + explicit dual-row `j=3` `tri_end` after `BAR.SYNC`.
 4. **`V117_SCALECOMB_S1HOIST`** (`<true, false, true>`): `SCALECOMB` + idle-LSU `S1` hoist (`4× LDS.128` + `issue_p3_a` after `LDSM`, before `VOTE.ANY`).
 5. **`V117_FULL_COMBO`** (`<true, true, true>`): Full orthogonal combination (`SCALECOMB` + `EARLYBAR` + `S1HOIST`).
+
+## RTX 4070 SUPER Measured Results (`2a9ba2ce`, CI `#51773032293`, Artifact `17843967376`, `CG=0`)
+
+- **Step 0/1 Exact Gate**: PASS across all 5 arms (`all_tiles=32000`, `diff_words=0`, `hits=119/119`, `nodig_hits=119`, `stress_fb=168652800`, `local=0`, `2 CTAs/SM`, `49,920 B` dyn SMEM).
+- **Important Harness Bug Caught**: `scan_v117.cu` accidentally used a wrong synthetic `sample_pearl_fp8` (`5% exp=15`, `30% exp=14` instead of V116's real Pearl distribution `0.4% exp=15`, `20.6% exp=14`), inflating replay `iters` 17× (`3.175` vs V116's `0.187`), inflating `S3` (`4490` vs `2671 cyc`), dropping absolute scan rate to `5.78 T`, and diluting hot-path gains. **Fixed immediately in V118** by restoring verbatim V116 `sample_pearl_fp8`.
+- **Step 2 ABBA & Step 2B Burst (even under 17× diluted replay, all 4 candidates monotonically beat `V117_BASE_PEEL`)**:
+  - `V117_BASE_PEEL`: `11.6122 ms` (`+0.00%`) | Burst `11.7450 ms` (`+0.00%`, `0.03271 TMAC/W`)
+  - `V117_SCALECOMB`: `11.5722 ms` (`+0.35%`) | Burst `11.6967 ms` (`+0.41%`, `K32_TOT -29.1 cyc`)
+  - `V117_SCALECOMB_EARLYBAR`: `11.5543 ms` (`+0.50%`) | Burst `11.6227 ms` (`+1.05%`)
+  - `V117_SCALECOMB_S1HOIST`: `11.5056 ms` (`+0.93%`) | Burst `11.6029 ms` (`+1.22%`, `S0 -55.3`, `S3 -44.3`, `GAP -74.8`)
+  - **`V117_FULL_COMBO`**: **`11.4995 ms` (`+0.98%`) | Burst `11.6016 ms` (`+1.24%`, `2760 MHz`, `173.94 W`, `0.03326 TMAC/W`)** — re-measured on real Pearl data (`iters ~ 0.185`) in V118 alongside the new `-58`-inst `COMPACT_B5` breakthrough.
