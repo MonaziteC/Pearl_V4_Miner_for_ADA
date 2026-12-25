@@ -26,5 +26,20 @@
   - `EB6_F2I` / `EB8_F2I`: `prev[j][k]` is unmodified until `tri_end_f2i_deferred`, so deferring `cvt.rzi.s32.f32(prev - sc - 0x40800000)` + `tri_end` past `BAR.SYNC` is bit-identical to computing `pre` before `replay`.
   - Immutable `CTRL_319` + canonical 16-tile CPU oracle (`dot`/`scan_fold21`/`blake3_keyed64`) + 32,000-tile all-digest (`diff_words=0`) + hit-set + digest-disabled hit-set + stress test (`stress_fb > 168M`) gates.
 - **Stop criterion**: Any arm failing Step 1 (`diff_words > 0` or hit mismatch) or regressing vs `V122_BASE_SMEM5P_EB` on full-power ABBA is PARKED and recorded verbatim.
-- **Decision**: `APPROVE_FOR_TEST`.
-- **After execution**: pending RTX 4070 SUPER results.
+- **Decision**: `PROMOTE_TO_V123_BASELINE` (`V122_LT_EB6F2I` = new full-power champion `+1.86%` scan / `+2.05%` full).
+- **After execution (RTX 4070 SUPER, commit `a1803d1`, CI `51835543239`, Artifact `17867514014`, real-Pearl `iters=0.182`, `real_fb=504`)**:
+  - **Step 0/1 PASS**: all 18 kernels `0/0` spill, `0 SGXT`, `CA=14`, `CG=0`, `CALL=0`, `LDG=0`, `regs=127`, `2 CTAs/SM`, `49,920 B` SMEM, strict `loopL0 = 15.36–15.52 KiB < 16.0 KiB`; all 5 arms matched `CTRL_319` + 16/16 scalar CPU oracle across `32,000` stress tiles (`diff_words=0`, `hits=130/130`, `nodig_hits=130`, `stress_fb=168,653,267`).
+  - **Step 2 Full-Power ABBA (PRIMARY, vs `V122_BASE_SMEM5P_EB` = `V121_BASE_SMEM5P_EB`)**:
+    - `V122_BASE_SMEM5P_EB`: `8.5596 ms` scan / `8.6429 ms` full (`7.8402` / `7.7646 TMAC/s`, `+0.00%`).
+    - `V122_LAZY_TINY`: `8.4454 ms` scan / `8.5130 ms` full (`7.9462` / `7.8831 TMAC/s`, **`+1.35%` scan / `+1.53%` full**) — isolated `LAZY_TINY (-16 hot LOP3)` confirmed cleanly positive!
+    - **`V122_LT_EB6F2I` (NEW FULL-POWER CHAMPION -> PROMOTE TO V123 `+0.00%` PRIMARY BASELINE & DEFAULT LIVE ARM)**: **`8.4029 ms` scan / `8.4690 ms` full (`7.9864` / `7.9241 TMAC/s`, `+1.86%` scan / `+2.05%` full)** — stacked `+0.51%` on top of `LAZY_TINY` via `BAR_AFT=59` (`2.81×` BASE `21`).
+    - `V122_LT_EB8F2I`: `8.4352 ms` scan / `8.5010 ms` full (`7.9558` / `7.8942 TMAC/s`, **`+1.47%` scan / `+1.67%` full**) — `BAR_AFT=79` slightly behind `EB6F2I` (`+6` hot INT from hoisting `IMMA(j=3)` + reg-pressure moves).
+    - `V122_LT_EB6F2I_JMAX`: `8.4439 ms` scan / `8.5078 ms` full (`7.9476` / `7.8879 TMAC/s`, **`+1.37%` scan / `+1.59%` full**).
+  - **Step 2B Steady-State 175 W Burst (diagnostic)**:
+    - `V122_BASE_SMEM5P_EB`: `8.6666 ms` / `7.7434 T` / `2400.0 MHz` / `175.32 W` / `0.04417 TMAC/W`.
+    - `V122_LT_EB6F2I_JMAX`: `8.6732 ms` / `7.7375 T` (`-0.08%`) / `2370.0 MHz` / `174.84 W` / **`0.04425 TMAC/W`** (tied all-time `TMAC/W` record!).
+    - `V122_LT_EB8F2I`: `8.7075 ms` (`-0.47%`) / `2385.0 MHz` / `0.04403 TMAC/W`.
+    - `V122_LAZY_TINY`: `8.7314 ms` (`-0.74%`) / `2317.5 MHz` (`-2.72%` SM-cycles/scan, higher IPC power draw) / `0.04412 TMAC/W`.
+    - `V122_LT_EB6F2I`: `8.8170 ms` (`-1.71%`) / `2355.0 MHz` / `0.04353 TMAC/W`.
+  - **Step 3 X-Ray**: `BASE = 4934.0`, `LT_EB6F2I = 4955.7` (`S1 -8.6`), `LT_EB8F2I = 4937.7` (`S1 -24.3`, `GAP -33.9`), `LAZY_TINY = 5490.0` / `JMAX = 5422.7` (thermal/clock droop on X-Ray pass; note `v122_xray_*` had `loopL0=16.59–16.77 KiB` because of X-Ray `S2UR` instrumentation).
+
