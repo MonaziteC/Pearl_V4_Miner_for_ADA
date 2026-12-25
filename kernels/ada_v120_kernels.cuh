@@ -252,12 +252,10 @@ __device__ __forceinline__ uint32_t pack8_fallback_d_smem(uint32_t a_ptr, uint32
 #pragma unroll 1
     for (unsigned k = 0u; k < 32u; ++k) {
         uint32_t xa, xb;
-        asm("ld.shared.u8 %0, [%1];" : "=r"(xa) : "r"(a_ptr + k) : "memory");
-        asm("ld.shared.u8 %0, [%1];" : "=r"(xb) : "r"(b_ptr + k) : "memory");
-        if ((xa & 15u) && (xb & 15u)) {
-            const int d = int(xa >> 4) + int(xb >> 4) + 1;
-            if (d > best_d) best_d = d;
-        }
+        asm volatile("ld.shared.u8 %0, [%1];" : "=r"(xa) : "r"(a_ptr + k) : "memory");
+        asm volatile("ld.shared.u8 %0, [%1];" : "=r"(xb) : "r"(b_ptr + k) : "memory");
+        const int d = int(xa >> 4) + int(xb >> 4) - 19;
+        if (d > best_d) best_d = d;
     }
     return uint32_t(best_d);
 }
