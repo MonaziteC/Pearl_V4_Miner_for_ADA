@@ -43,10 +43,10 @@ impl HostFlow {
         ensure!(!matches!(self,Self::StagedPair2L4IoAbNextFrameV1)||pin.gates&SAMPLE_FRAME_CAP!=0,
             "payload lacks the negotiated J sample route");
         ensure!(!self.k2()||pin.gates==K2_GATES,"payload lacks exact K2 contract");
-        ensure!((rev==83||rev==100||rev==101||rev==102||rev==103||rev==104||rev==105||rev==106||rev==107||rev==108||rev==109||rev==110||rev==111||rev==112||rev==113||rev==114||rev==115||rev==116||rev==117||rev==118) && pin.gates&7==7 && backend=="SCAN32_4x2_V82_B_LUT_TRANSPOSE"
+        ensure!((rev==83||rev==100||rev==101||rev==102||rev==103||rev==104||rev==105||rev==106||rev==107||rev==108||rev==109||rev==110||rev==111||rev==112||rev==113||rev==114||rev==115||rev==116||rev==117||rev==118||rev==119) && pin.gates&7==7 && backend=="SCAN32_4x2_V82_B_LUT_TRANSPOSE"
             && work::v86_has_avx2() && MAX_LEASES==3 && STAGED_LEASES==4
             && cap==match self{Self::StagedPair2V1=>MAX_LEASES,Self::StagedPair2L4V1|Self::StagedPair2L4IoV1|Self::StagedPair2L4IoAbV1|Self::StagedPair2L4IoAbNextV1|Self::StagedPair2L4IoAbNextFrameV1|Self::K2IoV1=>STAGED_LEASES},
-            "staged host requires admitted V1/(83|100|101|102|103|104|105|106|107|108|109|110|111|112|113|114|115|116|117|118), AVX2 and its exact lease depth");
+            "staged host requires admitted V1/(83|100|101|102|103|104|105|106|107|108|109|110|111|112|113|114|115|116|117|118|119), AVX2 and its exact lease depth");
         Ok(())
     }
 }
@@ -686,8 +686,8 @@ pub(super) fn run(s:&Settings,wire:&mut Wire,stats:&mut Stats,start:Instant,gpu:
     let child=gpu.child.clone();
     let cpu_meter=child.lock().map(|c|CpuMeter::attach(&c)).unwrap_or_default();
     let meter_ok=cpu_meter.snapshot().is_some();
-    ensure!((revision==83||revision==100||revision==101||revision==102||revision==103||revision==104||revision==105||revision==106||revision==107||revision==108||revision==109||revision==110||revision==111||revision==112||revision==113||revision==114||revision==115||revision==116||revision==117||revision==118)&&backend=="SCAN32_4x2_V82_B_LUT_TRANSPOSE",
-        "fixed V118/V92 requires admitted V82/V118 backend, payload ABI revision 83, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, or 118");
+    ensure!((revision==83||revision==100||revision==101||revision==102||revision==103||revision==104||revision==105||revision==106||revision==107||revision==108||revision==109||revision==110||revision==111||revision==112||revision==113||revision==114||revision==115||revision==116||revision==117||revision==118||revision==119)&&backend=="SCAN32_4x2_V82_B_LUT_TRANSPOSE",
+        "fixed V119/V92 requires admitted V82/V119 backend, payload ABI revision 83, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, or 119");
     ensure!(work::v86_has_avx2(),"fixed V92 requires AVX2; refusing a scalar fallback");
     let staged=s.host_flow.is_some();
     if let Some(flow)=s.host_flow{flow.admit(&gpu,cap)?;}
