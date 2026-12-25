@@ -40,4 +40,29 @@
 
 ## Measured Results (RTX 4070 SUPER SM89)
 
-- Pending local SM89 SASS audit, Windows CI build, and user RTX 4070 SUPER `--v112-bench 0` execution.
+- **Source commit**: `4792a82b9ec09d38dc19284034cb98d7d87eb8c4` (branch `v112-db2-pipe-stag-b2x`, Windows CI run `#51738507814`, Artifact `Pearl-Ada-V112-Windows-4792a82b9ec09d38dc19284034cb98d7d87eb8c4` ID `17830017521`, `abi=1`, `algorithm=v112`, `[V112_AUDIT_PASS]`).
+- **Step 0 Resources & Step 1 Exactness Gate (`PL=175.0 W`)**: **ALL 5 ARMS PASS**
+  - `CTRL_319` matched `16/16` scalar CPU oracle tiles (`hits=134`).
+  - All 5 arms passed `all_tiles=32000 diff_words=0 hits=134/134 nodig_hits=134 stress_fb=168,653,277` with `local=0` and exact occupancy (`2/2/2/2/3 CTAs/SM`, `128/128/128/128/80 regs`, `49920/49920/49920/49920/24960 B` SMEM).
+- **Step 2 Iso-Clock ABBA (`1600×10240×4096`, 6 rounds / 12 samples, vs NEW BASELINE `V112_BASE_DB2`)**:
+  - `V112_BASE_DB2`: `packA=0.0973 ms | packB=0.5688 ms | scan=10.1965 ms (6.5816 TMAC/s) | full=10.2938 ms (6.5194 TMAC/s) | +0.00% | real_fb=514`
+  - **`V112_DB2_PIPE`**: `scan=9.8427 ms (6.8181 TMAC/s) | full=9.9400 ms (6.7514 TMAC/s) | +3.59% scan / +3.56% full | real_fb=514` — **PROVED `+3.59%` ISO-CLOCK SPEEDUP** over `V112_BASE_DB2` even with the `cp.async.cg` bug!
+  - `V112_DB2_CTRLEND`: `scan=10.1279 ms (6.6262 TMAC/s) | +0.68%` (confirms `I32_END` beats `tri_end_ctrl` by `+2.89%` iso-clock).
+  - `V112_B2X_STAG_DB`: `scan=10.4637 ms (6.4135 TMAC/s) | -2.55%`.
+  - `V112_I32_OPT`: `scan=10.6353 ms (6.3100 TMAC/s) | -4.13%` (crippled by `cp.async.cg` L1 bypass: `S0` doubled `+1695 cyc`!).
+- **Step 2B Steady-State 80-Scan Burst @ `PL=175.0 W` (30-scan pre-warmup, last 60 timed, NVML, vs `V112_BASE_DB2`)**:
+  - **`V112_BASE_DB2` (`= V111_E5M2_DB2CTA`, `cp.async.ca`)**: **`9.7138 ms` / `6.9086 scan_TMAC/s` (`+0.00%`) | `2550.0 MHz` | `174.38 W` | `0.03962 TMAC/W` — RETAINED 175 W CHAMPION (NEW ALL-TIME VERIFIED READING `6.9086 TMAC/s` @ `174.38 W`!)**.
+  - `V112_B2X_STAG_DB` (`cp.async.cg`): `10.2301 ms` / `6.5600 scan_TMAC/s` (`-5.05%`) | `2355.0 MHz` | `174.44 W` | `0.03760 TMAC/W` — fastest of the 4 `cp.async.cg` arms (`+4.53%` over `DB2_PIPE` under identical `cg` bypass!).
+  - `V112_DB2_PIPE` (`cp.async.cg`): `10.6929 ms` / `6.2760 scan_TMAC/s` (`-9.16%`) | `2445.0 MHz` | `173.78 W` | `0.03611 TMAC/W`.
+  - `V112_DB2_CTRLEND` (`cp.async.cg`): `10.9163 ms` / `6.1476 scan_TMAC/s` (`-11.02%`) | `2160.0 MHz` | `174.20 W` | `0.03529 TMAC/W` — **PARK `tri_end_ctrl` permanently** (`I32_END` beat it by `+2.89%` iso, `+2.09%` / `+285 MHz` @ 175 W, and `-291.3 cyc` X-Ray).
+  - `V112_I32_OPT` (`cp.async.cg`): `11.0625 ms` / `6.0663 scan_TMAC/s` (`-12.19%`) | `2475.0 MHz` | `175.19 W` | `0.03463 TMAC/W`.
+- **Step 3 5-Stage + GAP X-Ray (`4,096,000` samples on ALL 5 arms, `iters=0.169`)**:
+  - `V112_BASE_DB2`: `S0=975.5 | S1=588.6 | S2=546.1 | S3=2802.0 | GAP=580.9 | K32_TOT=5493.1`.
+  - **`V112_DB2_PIPE`**: `S0=964.6 (-10.9) | S1=559.9 (-28.7) | S2=491.6 (-54.5) | S3=2749.6 (-52.4) | GAP=551.7 (-29.2) | K32_TOT=5317.3 (-175.8 cyc = -3.20% across ALL 5 stages!)`.
+  - `V112_DB2_CTRLEND`: `S0=946.5 | S1=587.9 | S2=520.7 | S3=2984.1 (+182.1) | GAP=569.4 | K32_TOT=5608.6 (+115.5)`.
+  - `V112_B2X_STAG_DB`: `S0=904.8 (-70.7) | S1=578.4 (-10.3) | S2=454.1 (-91.9) | S3=2922.9 (+120.9) | GAP=775.1 (+194.2) | K32_TOT=5635.3 (+142.2)`.
+  - `V112_I32_OPT`: `S0=3234.1 (+1695 cyc vs V111_I32_END 1539.1!) | S1=670.1 | S2=570.6 | S3=3109.2 | GAP=1115.9 | K32_TOT=8699.9`.
+- **Root-Cause Finding (`cp.async.cg` L1 Bypass Disaster on SM89)**:
+  - All 4 new V112 arms switched `cp.async.ca` → `cp.async.cg` (`LDGSTS.E.BYPASS`), forbidding intra-SM L1 caching across the 2–3 concurrent CTAs sharing the same `A`/`B` panel on an SM. This doubled/tripled L2 crossbar traffic and power during sustained 175 W bursts (`V112_I32_OPT` `S0` jumped `1539 → 3234 cyc`; `DB2_PIPE` lost `-9.16%` @ 175 W despite winning ABBA `+3.59%` and X-Ray `-3.20%` across every stage!).
+  - **Decision**: **RETAIN** `V112_BASE_DB2` (`6.9086 TMAC/s` @ 175 W) as primary baseline; **PARK** `cp.async.cg` permanently and **PARK** `V112_DB2_CTRLEND` (`tri_end_ctrl`); immediately re-test `DB2_PIPE`, `B2X_STAG_DB`, and `I32_OPT` with **`cp.async.ca` restored** in **V113**.
+
