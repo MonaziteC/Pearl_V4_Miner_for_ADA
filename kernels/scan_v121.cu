@@ -162,124 +162,6 @@ uint8_t sample_pearl_fp8(XorShift32& rng) {
     return uint8_t(sign | (exp << 3) | mm);
 }
 
-static uint32_t host_e4m3_to_f32_bits(uint8_t x) {
-    const uint32_t s = uint32_t(x & 0x80u) << 24;
-    const uint32_t e = (x >> 3) & 0xfu;
-    const uint32_t m = x & 7u;
-    if (e == 0u) {
-        if (m == 0u) return s;
-        float v = float(m) * (1.0f / 512.0f);
-        uint32_t bits;
-        std::memcpy(&bits, &v, 4);
-        return bits | s;
-    }
-    return s | ((e + 120u) << 23) | (m << 20);
-}
-
-static float host_bits_to_f32(uint32_t u) { float f; std::memcpy(&f, &u, 4); return f; }
-static uint32_t host_f32_to_bits(float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; }
-
-static uint32_t host_fold21(uint32_t acc, uint32_t w) {
-    acc ^= w;
-    acc = (acc << 13) | (acc >> 19);
-    return acc * 5u + 0xe6546b64u;
-}
-
-static void host_blake3_g(uint32_t v[16], int a, int b, int c, int d, uint32_t mx, uint32_t my) {
-    auto rotr = [](uint32_t x, int n) { return (x >> n) | (x << (32 - n)); };
-    v[a] += v[b] + mx; v[d] = rotr(v[d] ^ v[a], 16);
-    v[c] += v[d];      v[b] = rotr(v[b] ^ v[c], 12);
-    v[a] += v[b] + my; v[d] = rotr(v[d] ^ v[a], 8);
-    v[c] += v[d];      v[b] = rotr(v[b] ^ v[c], 7);
-}
-
-static void host_blake3_keyed64(const uint32_t key[8], const uint32_t words[16], uint32_t out[8]) {
-    static const uint32_t iv[8] = {
-        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
-        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
-    };
-    static const int perm[16] = {2,6,3,10,7,0,4,13,1,11,12,5,9,14,15,8};
-    uint32_t m[16];
-    for (int i = 0; i < 16; ++i) m[i] = words[i];
-    uint32_t v[16] = {
-        key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7],
-        iv[0], iv[1], iv[2], iv[3], 0u, 0u, 64u, 27u
-    };
-    for (int r = 0; r < 7; ++r) {
-        host_blake3_g(v, 0, 4, 8, 12, m[0], m[1]);
-        host_blake3_g(v, 1, 5, 9, 13, m[2], m[3]);
-        host_blake3_g(v, 2, 6, 10, 14, m[4], m[5]);
-        host_blake3_g(v, 3, 7, 11, 15, m[6], m[7]);
-        host_blake3_g(v, 0, 5, 10, 15, m[8], m[9]);
-        host_blake3_g(v, 1, 6, 11, 12, m[10], m[11]);
-        host_blake3_g(v, 2, 7, 8, 13, m[12], m[13]);
-        host_blake3_g(v, 3, 4, 9, 14, m[14], m[15]);
-        if (r != 6) {
-            uint32_t tmp[16];
-            for (int i = 0; i < 16; ++i) tmp[i] = m[perm[i]];
-            for (int i = 0; i < 16; ++i) m[i] = tmp[i];
-        }
-    }
-    for (int i = 0; i < 8; ++i) out[i] = v[i] ^ v[i + 8];
-}
-
-static void host_scalar_tile_digest(
-    const uint8_t* ha, const uint8_t* hb, const uint32_t key[8],
-    int tile_r, int tile_c, int K, uint32_t out_dig[8]) {
-    uint32_t words[16] = {};
-    for (int r = 0; r < 16; ++r) {
-        const uint8_t* arow = ha + size_t(tile_r * 16 + r) * size_t(K);
-        uint32_t acc_fold = 0u;
-        for (int c = 0; c < 32; ++c) {
-            const uint8_t* bcol = hb + size_t(tile_c * 32 + c) * size_t(K);
-            double prev = 0.0;
-            for (int ks = 0; ks < K; ks += 32) {
-                int max_exp = -1000;
-                double prods[32];
-                for (int k = 0; k < 32; ++k) {
-                    const float fa = host_bits_to_f32(host_e4m3_to_f32_bits(arow[ks + k]));
-                    const float fb = host_bits_to_f32(host_e4m3_to_f32_bits(bcol[ks + k]));
-                    const double p = double(fa) * double(fb);
-                    prods[k] = p;
-                    if (p != 0.0) {
-                        int e = 0;
-                        std::frexp(std::fabs(p), &e);
-                        if (e - 1 > max_exp) max_exp = e - 1;
-                    }
-                }
-                int prev_exp = -1000;
-                if (prev != 0.0) {
-                    int e = 0;
-                    std::frexp(std::fabs(prev), &e);
-                    prev_exp = e - 1;
-                }
-                int anchor = std::max(max_exp, prev_exp);
-                if (anchor > -1000) {
-                    const double step = std::ldexp(1.0, anchor - 25);
-                    long long isum = static_cast<long long>(std::trunc(prev / step));
-                    for (int k = 0; k < 32; ++k) {
-                        isum += static_cast<long long>(std::trunc(prods[k] / step));
-                    }
-                    double fval = double(isum) * step;
-                    uint32_t bits = 0u;
-                    if (fval != 0.0) {
-                        const bool neg = fval < 0.0;
-                        double mag = std::fabs(fval);
-                        int e = 0;
-                        double m = std::frexp(mag, &e);
-                        int fe = e - 1 + 127;
-                        uint32_t mant = static_cast<uint32_t>(std::floor(m * 16777216.0)) & 0x7fffffu;
-                        bits = (neg ? 0x80000000u : 0u) | (uint32_t(fe) << 23) | mant;
-                    }
-                    prev = double(host_bits_to_f32(bits));
-                }
-            }
-            acc_fold = host_fold21(acc_fold, host_f32_to_bits(float(prev)));
-        }
-        words[r] = acc_fold;
-    }
-    host_blake3_keyed64(key, words, out_dig);
-}
 
 struct NvmlHandle {
 #ifdef _WIN32
@@ -369,9 +251,9 @@ int v121_run_bench(int dev) {
         double(prop.l2CacheSize) / (1024.0 * 1024.0), prop.sharedMemPerMultiprocessor,
         nvml.ok ? "ON" : "OFF", nvml.power_limit_w());
 
-    const void* fn_arm319       = scan_lookup_32("arm63");
-    const void* fn_tri_a        = scan_lookup_32("v82_pack_a_tri");
-    const void* fn_tri_b        = scan_lookup_32("v82_pack_b_tri");
+    const void* fn_arm319       = scan_lookup_32(ADA_V79_FN);
+    const void* fn_tri_a        = scan_lookup_32("tri_z0_pack_a");
+    const void* fn_tri_b        = scan_lookup_32("tri_z0_pack_b");
     const void* fn_pack_a       = scan_lookup_v121("v121_pack_a");
     const void* fn_pack_b       = scan_lookup_v121("v121_pack_b");
     const void* fn_base         = scan_lookup_v121("v121_base_smem5p");
@@ -389,6 +271,9 @@ int v121_run_bench(int dev) {
     const void* fn_xray_k32     = scan_lookup_v121("v121_xray_k32vote");
     const void* fn_xray_k32_eb2 = scan_lookup_v121("v121_xray_k32_eb2");
     const void* fn_xray_jmax    = scan_lookup_v121("v121_xray_jmax_skip");
+    if (!fn_arm319 || !fn_tri_a || !fn_tri_b) {
+        throw std::runtime_error("V121 failed to resolve CTRL_319 or tri_z0_pack_a/b");
+    }
 
     v121_check_resource(fn_base,        "V121_BASE_SMEM5P_EB",  2, v121::SMEM_DB2, false);
     v121_check_resource(fn_base_fb,     "V121_BASE_SMEM5P_fb",  2, v121::SMEM_DB2, false);
@@ -418,30 +303,25 @@ int v121_run_bench(int dev) {
         for (size_t i = 0; i < hb_real.size(); ++i) hb_real[i] = sample_pearl_fp8(rng);
     }
 
-    // Stress dataset for Step 1: exercises fallback, high-magnitude d0/e0, and replay corners.
+    // Stress dataset for Step 1: verbatim V120 stress pattern exercising d0/e0, subnormals, fallback, and tail tiles.
     std::vector<uint8_t> ha_stress = ha_real, hb_stress = hb_real;
     {
         XorShift32 sr(0x1210FEEDu);
         for (int r = 0; r < 64; ++r) {
             for (int k = 0; k < K; ++k) {
                 const uint32_t v = sr.next();
-                if ((v & 7u) == 0u) ha_stress[size_t(r) * K + k] = uint8_t(((v >> 3) & 1u ? 0x80u : 0u) | ((v >> 4) & 0x1fu));
-                else if ((v & 15u) == 1u) ha_stress[size_t(r) * K + k] = uint8_t(0x76u);
+                ha_stress[size_t(r) * K + k] = (r < 4) ? uint8_t(((v >> 31) << 7) | 0x7eu)
+                    : uint8_t(((v >> 31) << 7) | (((v >> 4) & 3u) << 3) | (v & 7u));
+                ha_stress[size_t(1536 + r) * K + k] = (r < 4) ? uint8_t(((v >> 31) << 7) | 0x7eu)
+                    : uint8_t(((v >> 31) << 7) | (((v >> 4) & 3u) << 3) | (v & 7u));
             }
         }
-        for (int c = 0; c < 128; ++c) {
+        for (int r = 0; r < 64; ++r) {
             for (int k = 0; k < K; ++k) {
                 const uint32_t v = sr.next();
-                if ((v & 7u) == 0u) hb_stress[size_t(c) * K + k] = uint8_t(((v >> 3) & 1u ? 0x80u : 0u) | ((v >> 4) & 0x1fu));
-                else if ((v & 15u) == 1u) hb_stress[size_t(c) * K + k] = uint8_t(0x76u);
+                hb_stress[size_t(r) * K + k] = (r < 4) ? uint8_t(((v >> 31) << 7) | 0x7eu)
+                    : uint8_t(((v >> 31) << 7) | (((v >> 4) & 3u) << 3) | (v & 7u));
             }
-        }
-        // Explicitly force high-magnitude |prev| >= 32768 & >= 262144 on tile (0,0) and (2,3)
-        for (int r = 0; r < 32; ++r) {
-            for (int k = 0; k < K; ++k) ha_stress[size_t(r) * K + k] = (k & 3) ? 0x76u : 0x05u;
-        }
-        for (int c = 0; c < 64; ++c) {
-            for (int k = 0; k < K; ++k) hb_stress[size_t(c) * K + k] = (k & 3) ? 0x76u : 0x05u;
         }
     }
 
@@ -464,12 +344,21 @@ int v121_run_bench(int dev) {
     ck(cudaMemcpy(dbound.p, hbound, 32, cudaMemcpyHostToDevice));
 
     // =========================================================================
-    // STEP 1: IMMUTABLE CTRL_319 + SCALAR CPU ORACLE + 32,000-TILE EXACT GATE
+    // STEP 1: IMMUTABLE CTRL_319 + CANONICAL 16-TILE CPU ORACLE + 32,000-TILE GATE
     // =========================================================================
     ck(cudaMemcpy(da.p, ha_stress.data(), ha_stress.size(), cudaMemcpyHostToDevice));
     ck(cudaMemcpy(db.p, hb_stress.data(), hb_stress.size(), cudaMemcpyHostToDevice));
-    ck(cudaMemset(dcnt.p, 0, 4));
-    ck(cudaMemset(ddig.p, 0, TILES * 8 * 4));
+
+    const int cpu_tiles[16] = {0, 1, 17, 319, 1024, 5000, 12345, 20000, 31360, 31361, 31680, 31681, 31700, 31990, 31998, 31999};
+    uint32_t cpu_dig[16][8];
+    for (int ti = 0; ti < 16; ++ti) {
+        const int id = cpu_tiles[ti], r0 = (id / 320) * 16, c0 = (id % 320) * 32;
+        uint32_t msg[16] = {};
+        for (int r = 0; r < 16; ++r)
+            for (int c = 0; c < 32; ++c)
+                msg[r] = scan_fold21(msg[r], dot(ha_stress.data() + size_t(r0 + r) * K, hb_stress.data() + size_t(c0 + c) * K, K));
+        blake3_keyed64(hkey, msg, cpu_dig[ti]);
+    }
 
     v121_launch(fn_tri_a, dim3(1600 * 128 / 32), dim3(256), nullptr, da.p, tri_a.p);
     v121_launch(fn_tri_b, dim3(10240 * 128 / 32), dim3(256), nullptr, db.p, tri_b.p);
@@ -478,33 +367,29 @@ int v121_run_bench(int dev) {
     std::vector<uint32_t> ref_dig(TILES * 8);
     std::vector<uint32_t> ref_hits;
     {
-        const uint8_t* nul8 = nullptr;
-        const uint64_t* nul64 = nullptr;
-        unsigned long long* nuls = nullptr;
-        unsigned long long* nulp = nullptr;
+        ck(cudaMemset(dcnt.p, 0, 4));
+        ck(cudaMemset(ddig.p, 0xff, TILES * 8 * 4));
+        const uint8_t* nul8 = nullptr; const uint64_t* nul64 = nullptr;
+        WarpStats32* nuls = nullptr; uint32_t* nulp = nullptr;
         const Meta15* ma = reinterpret_cast<const Meta15*>(tri_a.p);
         const Meta15* mb = reinterpret_cast<const Meta15*>(tri_b.p);
         v121_launch(fn_arm319, dim3(4000), dim3(256), nullptr,
             da.p, db.p, nul8, nul8, ma, mb, nul64, M, N, K,
             dkey.p, dbound.p, dcnt.p, dhits.p, ddig.p, nuls, nulp);
+        ck(cudaGetLastError());
         ck(cudaDeviceSynchronize());
         uint32_t cnt = 0;
         ck(cudaMemcpy(&cnt, dcnt.p, 4, cudaMemcpyDeviceToHost));
-        ck(cudaMemcpy(ref_dig.data(), ddig.p, TILES * 8 * 4, cudaMemcpyDeviceToHost));
         ref_hits.resize(cnt);
         if (cnt) ck(cudaMemcpy(ref_hits.data(), dhits.p, cnt * 4, cudaMemcpyDeviceToHost));
         std::sort(ref_hits.begin(), ref_hits.end());
+        ck(cudaMemcpy(ref_dig.data(), ddig.p, TILES * 8 * 4, cudaMemcpyDeviceToHost));
     }
 
-    for (int i = 0; i < 16; ++i) {
-        const int tr = (i * 7) % 100;
-        const int tc = (i * 19) % 320;
-        uint32_t cpu_d[8];
-        host_scalar_tile_digest(ha_stress.data(), hb_stress.data(), hkey, tr, tc, K, cpu_d);
-        const size_t tid = size_t(tr) * 320u + size_t(tc);
+    for (int ti = 0; ti < 16; ++ti) {
         for (int w = 0; w < 8; ++w) {
-            if (cpu_d[w] != ref_dig[tid * 8 + w]) {
-                std::fprintf(stderr, "[ERROR] CTRL_319 mismatch vs CPU oracle at tile (%d,%d) word %d\n", tr, tc, w);
+            if (ref_dig[size_t(cpu_tiles[ti]) * 8u + unsigned(w)] != cpu_dig[ti][w]) {
+                std::fprintf(stderr, "[ERROR] CTRL_319 mismatch vs CPU oracle at tile %d word %d\n", cpu_tiles[ti], w);
                 return 2;
             }
         }
