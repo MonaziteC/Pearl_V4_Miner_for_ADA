@@ -37,3 +37,21 @@
 ## Measured Results (RTX 4070 SUPER SM89)
 
 - Pending GPU execution (`--v116-bench 0`).
+
+## RTX 4070 SUPER Measured Results (`d9a00586`, CI `#51762029872`, Artifact `17839621219`, `CG=0`)
+
+- **Step 0/1 Exact Gate**: PASS across all 5 arms (`all_tiles=32000`, `diff_words=0`, `hits=124/124`, `nodig_hits=124`, `stress_fb=168653277`, `local=0`, `2 CTAs/SM`, `49,920 B` dyn SMEM).
+- **Step 2 Full-Power ABBA** (`rounds=6`, `samples=12`, `epoch_packB_ms=0.6175`, vs `V116_BASE_S3OPT`):
+  | Arm | `packA_ms` | `scan_ms` | `full_ms` | `scan_TMAC` | `full_TMAC` | `vs_BASE` | `full_vs` | `real_fb` | Verdict |
+  |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+  | `V116_BASE_S3OPT` | `0.0742` | `9.0854` | `9.1601` | `7.3864` | `7.3262` | `+0.00%` | `+0.00%` | `528` | Previous baseline |
+  | `V116_PACED3_S3OPT` | `0.0650` | `9.0573` | `9.1182` | `7.4094` | `7.3599` | `+0.31%` | `+0.46%` | `528` | Positive (`+0.17%` burst / `0.04172 TMAC/W` / `K32_TOT=5224.0`) |
+  | `V116_MID_SP25_S3OPT` | `0.0676` | `9.1545` | `9.2288` | `7.3307` | `7.2717` | `-0.75%` | `-0.74%` | `528` | **PARK** (`-1.55%` burst) |
+  | `V116_PACED3_S3OPT2` | `0.0634` | `8.9708` | `9.0408` | `7.4808` | `7.4229` | `+1.28%` | `+1.32%` | `528` | Positive (`+0.97%` over `PACED3_S3OPT`) |
+  | **`V116_PACED3_S3OPT2_PEEL`** | **`0.0640`** | **`8.7875`** | **`8.8520`** | **`7.6369`** | **`7.5812`** | **`+3.39%`** | **`+3.48%`** | **`528`** | **NEW ALL-TIME FULL-POWER CHAMPION (PROMOTE TO V117 PRIMARY BASELINE)** |
+- **Step 2B Sustained Continuous Burst** (`PL=175.0 W`, NVML=ON): `V116_PACED3_S3OPT` `9.2451 ms / 7.2588 T (+0.17%, 2430 MHz, 173.99 W, 0.04172 TMAC/W)`; `V116_PACED3_S3OPT2_PEEL` `9.2720 ms / 7.2378 T (-0.12% at 2445 MHz vs BASE 2520 MHz -> -2.86% SM-cycles/scan, 0.04145 TMAC/W)`.
+- **Step 3 X-Ray (`4,096,000` samples, `iters=0.187`)**:
+  - `V116_BASE_S3OPT`: `S0=933.3 | S1=591.7 | S2=497.3 | S3=2679.1 | GAP=601.3 | K32_TOT=5302.6`
+  - `V116_PACED3_S3OPT`: `S0=879.7 (-53.6) | S1=594.6 | S2=499.3 | S3=2685.3 | GAP=565.2 (-36.1) | K32_TOT=5224.0 (-78.6)`
+  - `V116_PACED3_S3OPT2_PEEL`: `S0=858.2 (-75.0) | S1=570.3 (-21.3) | S2=501.4 | S3=2671.6 (-7.5) | GAP=669.9 (+68.6) | K32_TOT=5271.5 (-31.1)`
+- **Key mechanism verified in SASS**: Peeling `s=127` eliminated all `has_next` predicates on the 5 main `LDGSTS` (`hot=607`), AND allowed `ptxas` to hoist `DEPBAR.LE SB0 + BAR.SYNC` above `j=3 row1 tri_end_i32_sh`, cutting `S0` by `-75.0 cyc` and boosting full-power scan by `+3.39%` (`+2.09%` over `PACED3_S3OPT2` alone).
