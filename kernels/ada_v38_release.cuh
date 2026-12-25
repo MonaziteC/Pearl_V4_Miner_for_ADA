@@ -65,7 +65,46 @@ static bool tri_prepare_b(XPlane64Buffers& z,const std::shared_ptr<Buffer<uint8_
     z.tri_owner_b=b;
     return true;
 }
-#ifdef ADA_V112_BUILD
+#ifdef ADA_V113_BUILD
+struct V113LiveBuffers {
+    int device;
+    v113::Arm active_arm = v113::ARM_BASE_DB2;
+    std::unique_ptr<Buffer<uint8_t>> pa, pb;
+    std::shared_ptr<Buffer<uint8_t>> owner_b;
+    explicit V113LiveBuffers(int dev) : device(dev) {}
+    void ensure() {
+        if (!pa) pa = std::make_unique<Buffer<uint8_t>>(25u * 128u * v113::STRIDE);
+        if (!pb) pb = std::make_unique<Buffer<uint8_t>>(160u * 128u * v113::STRIDE);
+    }
+    const char* scan_name(v113::Arm arm) const {
+        if (arm == v113::ARM_BASE_DB2)     return "v113_base_db2";
+        if (arm == v113::ARM_DB2_PIPE_TOP) return "v113_db2_pipe_top";
+        if (arm == v113::ARM_DB2_PIPE_MID) return "v113_db2_pipe_mid";
+        if (arm == v113::ARM_B2X_STAG_CA)  return "v113_b2x_stag_ca";
+        return "v113_i32_opt_ca";
+    }
+};
+static V113LiveBuffers& v113_live_buffers(int dev) {
+    static std::unique_ptr<V113LiveBuffers> slot;
+    if (!slot) slot = std::make_unique<V113LiveBuffers>(dev);
+    if (slot->device != dev) throw std::runtime_error("V113 live buffers changed GPU");
+    return *slot;
+}
+static void v113_prepare_a(V113LiveBuffers& v, const uint8_t* raw) {
+    v.ensure();
+    scan_launch32(scan_ref32("v113_pack_a"), 1600 * 128 / 32, 256, raw, v.pa->p);
+    ck(cudaGetLastError());
+}
+static bool v113_prepare_b(V113LiveBuffers& v, const std::shared_ptr<Buffer<uint8_t>>& b) {
+    v.ensure();
+    if (v.owner_b == b) return false;
+    v.owner_b.reset();
+    scan_launch32(scan_ref32("v113_pack_b"), 10240 * 128 / 32, 256, b->p, v.pb->p);
+    ck(cudaGetLastError());
+    v.owner_b = b;
+    return true;
+}
+#elif defined(ADA_V112_BUILD)
 struct V112LiveBuffers {
     int device;
     v112::Arm active_arm = v112::ARM_BASE_DB2;
@@ -833,7 +872,44 @@ int production_scan21(const std::string& dir,bool cpu,const std::string& results
         throw std::runtime_error("Ada RTZ admission differs from independent original V82 full digest/hit set");
     if(run(fn,nullptr)!=expected)
         throw std::runtime_error("V82 pure admission digest/plain hit set mismatch");
-#ifdef ADA_V112_BUILD
+#ifdef ADA_V113_BUILD
+    {
+        auto& v113b = v113_live_buffers(dev);
+        v113b.active_arm = v113_selected_arm();
+        if (v113b.active_arm != v113::ARM_319) {
+            const unsigned gx = v113_grid_x(v113b.active_arm);
+            const size_t dsm  = v113_dyn_smem(v113b.active_arm);
+            const int min_cta = v113_min_cta(v113b.active_arm);
+            const void* vfn   = scan_ref32(v113b.scan_name(v113b.active_arm));
+            v113_check_resource(vfn, v113_arm_name(v113b.active_arm), min_cta, dsm, false);
+            v113_prepare_a(v113b, job->a->p);
+            v113_prepare_b(v113b, job->b);
+            auto run_v113 = [&](uint32_t* digest_dst) {
+                ck(cudaMemsetAsync(z.count.p, 0, 4));
+                v113_launch_scan_on(vfn, gx, dsm, nullptr,
+                    v113b.pa->p, v113b.pb->p, z.dk.p, z.dt.p, z.count.p, z.hits.p, digest_dst, nullptr, nullptr);
+                ck(cudaGetLastError()); ck(cudaDeviceSynchronize());
+                uint32_t c = 0; ck(cudaMemcpy(&c, z.count.p, 4, cudaMemcpyDeviceToHost));
+                if (c > uint32_t(tiles)) throw std::runtime_error("V113 admission hit overflow");
+                std::vector<uint32_t> ids(c);
+                if (c) ck(cudaMemcpy(ids.data(), z.hits.p, ids.size()*4, cudaMemcpyDeviceToHost));
+                std::sort(ids.begin(), ids.end()); return ids;
+            };
+            ck(cudaMemsetAsync(z.dig.p, 0xff, size_t(tiles)*8*4));
+            const auto v113_hits = run_v113(z.dig.p);
+            std::vector<uint32_t> v113_dig(size_t(tiles)*8);
+            ck(cudaMemcpy(v113_dig.data(), z.dig.p, v113_dig.size()*4, cudaMemcpyDeviceToHost));
+            if (v113_dig != reference_digest || v113_hits != expected)
+                throw std::runtime_error("V113 admission differs from independent V82 arm63 full digest/hit set");
+            if (run_v113(nullptr) != expected)
+                throw std::runtime_error("V113 admission digest-disabled hit set mismatch");
+            std::printf("[ADA_V113_ADMISSION] arm=%s all_tiles=32000 digest_words=256000 oracle=arm63 PASS\n",
+                v113_arm_name(v113b.active_arm));
+        } else {
+            std::printf("[ADA_V113_ADMISSION] arm=CTRL_319 all_tiles=32000 digest_words=256000 oracle=arm63 PASS\n");
+        }
+    }
+#elif defined(ADA_V112_BUILD)
     {
         auto& v112b = v112_live_buffers(dev);
         v112b.active_arm = v112_selected_arm();
@@ -1632,7 +1708,36 @@ int queue_batch28(const Batch28& batch,const std::map<unsigned,ResidentJob27>& j
         params28<<<1,32>>>(slot.params,slot.key.p,slot.bound.p,slot.count.p);ck(cudaGetLastError());
         auto& xp=xplane64_buffers(dev,true);
         ck(cudaEventRecord(slot.xplane_a.a));
-#ifdef ADA_V112_BUILD
+#ifdef ADA_V113_BUILD
+        auto& v113b = v113_live_buffers(dev);
+        const bool is_319 = (v113b.active_arm == v113::ARM_319);
+        const uint64_t* live_lut = z.r15_lut();
+        const Meta15* arg_a = nullptr;
+        const Meta15* arg_b = nullptr;
+        if (!is_319) {
+            v113_prepare_a(v113b, ap);
+            ck(cudaEventRecord(slot.xplane_a.b));
+            slot.xplane_b_rebuilt = v113_prepare_b(v113b, job.b);
+            b_reuse += !slot.xplane_b_rebuilt;
+        } else {
+            arg_a = tri_prepare_a(xp, ap);
+            ck(cudaEventRecord(slot.xplane_a.b));
+            slot.xplane_b_rebuilt = tri_prepare_b(xp, job.b);
+            b_reuse += !slot.xplane_b_rebuilt;
+            arg_b = reinterpret_cast<const Meta15*>(xp.tri_b->p);
+        }
+        ck(cudaEventRecord(slot.split.a));
+        if (scan_stream) ck(cudaStreamWaitEvent(scan_stream, slot.split.a, 0));
+        if (is_319) {
+            scan_launch32_on(scan_ref32(ADA_V79_FN), (m/64)*(n/64), 256, scan_stream, ap, bp,
+                reinterpret_cast<const uint8_t*>(xp.a.p), reinterpret_cast<const uint8_t*>(xp.b.p),
+                arg_a, arg_b, live_lut, m, n, k, slot.key.p, slot.bound.p, slot.count.p, slot.hits.p, slot.dig.p, nullptr, nullptr);
+        } else {
+            v113_launch_scan_on(scan_ref32(v113b.scan_name(v113b.active_arm)),
+                v113_grid_x(v113b.active_arm), v113_dyn_smem(v113b.active_arm), scan_stream,
+                v113b.pa->p, v113b.pb->p, slot.key.p, slot.bound.p, slot.count.p, slot.hits.p, slot.dig.p, nullptr, nullptr);
+        }
+#elif defined(ADA_V112_BUILD)
         auto& v112b = v112_live_buffers(dev);
         const bool is_319 = (v112b.active_arm == v112::ARM_319);
         const uint64_t* live_lut = z.r15_lut();
