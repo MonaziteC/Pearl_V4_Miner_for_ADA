@@ -1211,36 +1211,28 @@ __global__ void __maxnreg__(36) v111_pack(
     *reinterpret_cast<uint32_t*>(line + 6144u + 64u * tr + start) = vals[3];
     *reinterpret_cast<uint32_t*>(line + 6144u + 64u * tr + 32u + start) = p8_word;
 
-    const unsigned base_mask = 1u << (4u * part);
-    uint32_t m0 = 0u, m1 = 0u, m2 = 0u, m3 = 0u;
+    const uint32_t v = v74::packed_valuation(word);
+    uint32_t planes[4];
 #pragma unroll
-    for (int i = 0; i < 4; ++i) {
-        const uint8_t x = uint8_t(word >> (8 * i));
-        const unsigned e = (x >> 3) & 15u;
-        const unsigned bit = base_mask << i;
-        if (e < 12u) {
-            m0 |= bit;
-            if (e < 10u) m1 |= bit;
-            if (e < 9u || e < 4u) m2 |= bit;
-            if (e < 4u) m1 &= ~bit; // tiny: m2=1, m1=0 -> ta = b[2] & ~b[1]
-        }
-        if (x & 128u) m3 |= bit;
+    for (unsigned p = 0; p < 4; ++p) {
+        uint32_t bits = v74::local_plane(v, p, part);
+        bits |= __shfl_xor_sync(0xffffffffu, bits, 4, 8);
+        bits |= __shfl_xor_sync(0xffffffffu, bits, 2, 8);
+        bits |= __shfl_xor_sync(0xffffffffu, bits, 1, 8);
+        planes[p] = bits;
     }
-    const uint32_t b0 = m0 | __shfl_xor_sync(0xffffffffu, m0, 1);
-    const uint32_t b1 = m1 | __shfl_xor_sync(0xffffffffu, m1, 1);
-    const uint32_t b2 = m2 | __shfl_xor_sync(0xffffffffu, m2, 1);
-    const uint32_t b3 = m3 | __shfl_xor_sync(0xffffffffu, m3, 1);
-    const uint32_t c0 = b0 | __shfl_xor_sync(0xffffffffu, b0, 2);
-    const uint32_t c1 = b1 | __shfl_xor_sync(0xffffffffu, b1, 2);
-    const uint32_t c2 = b2 | __shfl_xor_sync(0xffffffffu, b2, 2);
-    const uint32_t c3 = b3 | __shfl_xor_sync(0xffffffffu, b3, 2);
-    const uint32_t d0 = c0 | __shfl_xor_sync(0xffffffffu, c0, 4);
-    const uint32_t d1 = c1 | __shfl_xor_sync(0xffffffffu, c1, 4);
-    const uint32_t d2 = c2 | __shfl_xor_sync(0xffffffffu, c2, 4);
-    const uint32_t d3 = c3 | __shfl_xor_sync(0xffffffffu, c3, 4);
-    if (part == 0u) {
-        uint4 out = make_uint4(d0, d1, d2, d3);
-        *reinterpret_cast<uint4*>(line + 10240u + 16u * tr) = out;
+    uint32_t signs = v74::local_plane(word, 7u, part);
+    signs |= __shfl_xor_sync(0xffffffffu, signs, 4, 8);
+    signs |= __shfl_xor_sync(0xffffffffu, signs, 2, 8);
+    signs |= __shfl_xor_sync(0xffffffffu, signs, 1, 8);
+    if (!part) {
+        const uint32_t a = planes[0], b = planes[1], c = planes[2], d = planes[3];
+        const uint32_t tiny = (a | b) & ~(c | d);
+        const uint32_t cross = (c ^ d) & ((c | a) ^ b);
+        const uint32_t N = (c & ~d) | (d & ~(a | b | c));
+        const uint32_t Dp = (c | d) & ~(a & b & c & d);
+        const uint32_t Y = tiny | cross;
+        *reinterpret_cast<uint4*>(line + 10240u + 16u * local) = make_uint4(N, Dp, Y, signs);
     }
 }
 
