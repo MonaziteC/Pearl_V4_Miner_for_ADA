@@ -105,5 +105,3 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
 
 - [R240 ContextWait](algorithm-proposals/V-R240-ContextWait.md) E05 opt-in context scheduling control, no device arithmetic delta. GPU results pending.
   Host stub test passed for option parsing and flag preservation. CUDA build pending.
-
-- [Astra V123](algorithm-proposals/Astra-V123.md) A09/E04 sign and split-end full-power trial. Pending hardware validation.
