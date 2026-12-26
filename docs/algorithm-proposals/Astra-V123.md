@@ -1,0 +1,7 @@
+# Astra V123 full-power SM89 comparison
+
+develop only. COMBINATION / VARIANT of A09, A10, E01, E02, E04. Parent [V122](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/tree/ae8fbf14c9ceaa7ca14bc1754390ca6e33542b75) kernels/ada_v122_kernels.cuh, s1_peel_opt and tri_end_f2i_v122. V57 one-hit residue, V121 EB2 and V122 LAZY_TINY are the closest prior work. V122 EB6 full 7.9241 vs EB8 7.8942, EB8 hoisted IMMA and had six extra hot INT instructions. No new arithmetic family.
+
+Sign variant folds sign XOR into a masked test on singleton lanes, reconstructs first-bit selection on exceptional lanes before applying correction. Target up to 16 fewer explicit XOR per K32, at risk of cold code growth and branch dependency. Split variants perform wide multiply and wrap shift early on two or four j2 accumulators without moving j3 IMMA forward. Up to 4/8 fewer live words across sync, possibly a longer critical path. No change in encoding, MMA count, shared layout, carry, RTZ, replay mathematics or proof. Preserve V122 ABI and frozen 319 reference. No shared exponent change without proof.
+
+Test on RTX 4070 SUPER at full power. Require zero spills, 2 CTA, production loop below 16 KiB, 16 scalar oracle tiles and full 32000 tile digests, hits with and without digests, fallback and real input pack/scan/full ABBA. Park on mismatch, regression or failure to exceed 8.2 full TMAC/s (~285 us saving required). Validate online separately. No hardware result yet.
