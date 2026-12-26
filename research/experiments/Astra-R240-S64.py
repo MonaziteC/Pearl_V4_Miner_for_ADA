@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: ISC
-"""Build helpers for Astra-R240-S64 from a clean, unmodified EB6 checkout."""
+"""Build the dual-mode Astra-R240-S64 miner on a pinned EB6 checkout."""
 import hashlib
 import importlib.util
 import json
@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import shutil
 
 PIN = 'ae8fbf14c9ceaa7ca14bc1754390ca6e33542b75'
 TRIAL = 'Astra-R240-S64'
@@ -21,6 +22,113 @@ BLOBS = {
 }
 
 
+HERE = Path(__file__).resolve().parent
+
+
+def once(text, old, new):
+    if text.count(old) != 1:
+        raise ValueError('Expected one frozen source anchor: ' + old[:100])
+    return text.replace(old, new)
+
+
+def patch_sources():
+    # Keep the registered V122 ABI and the original EB6 control. Do not
+    # change the miner host, proof verifier, reference or transport.
+    kernels = Path('kernels')
+    for ext in ('.cu', '.cuh', '-test.h'):
+        shutil.copyfile(HERE/(TRIAL+ext), kernels/(TRIAL+ext))
+
+    def edit(name, transform):
+        src = kernels / name
+        src.write_bytes(transform(src.read_text(encoding='utf8')).encode())
+
+    edit('ada_v122_kernels.cuh', lambda t: once(t, 'ARM_319              = 5 ',
+        'ARM_ASTRA_S64        = 6,\n    ARM_319              = 5 '))
+
+    def registry(t):
+        t = '#ifndef NOMINMAX\n#define NOMINMAX\n#endif\n' + t[:t.index('int v122_run_bench(int dev) {')]
+        t = once(t, '#include "ada_v122_kernels.cuh"',
+                 '#include "ada_v122_kernels.cuh"\n#include "Astra-R240-S64.cuh"')
+        marker = '    if (!std::strcmp(name, "v122_pack_a"))'
+        t = once(t, marker, '''    if (!std::strcmp(name, "astra_s64_scan"))   return reinterpret_cast<const void*>(astra_s64::astra_s64_scan);
+    if (!std::strcmp(name, "astra_s64_pack_a")) return reinterpret_cast<const void*>(astra_s64::astra_s64_pack<1600>);
+    if (!std::strcmp(name, "astra_s64_pack_b")) return reinterpret_cast<const void*>(astra_s64::astra_s64_pack<10240>);
+''' + marker)
+        t = once(t, 'if (!env || !*env) return v122::ARM_BASE_SMEM5P_EB;',
+                 'if (!env || !*env || !std::strcmp(env, "s64")) return v122::ARM_ASTRA_S64;')
+        t = once(t, 'ADA_V122_ARM must be one of: ', 'ADA_V122_ARM must be one of: s64, ')
+        t = once(t, 'case v122::ARM_319:', 'case v122::ARM_ASTRA_S64: return "ASTRA_R240_S64";\n        case v122::ARM_319:')
+        return t + '#include "Astra-R240-S64.cu"\n'
+
+    edit('scan_v122.cu', registry)
+    edit('scan_dispatch38.cu', lambda t: once(t, 'const void* scan_lookup_v122(const char*);',
+        '''void astra_s64_launch_live(cudaStream_t stream, const uint8_t* pa, const uint8_t* pb,
+    const uint8_t* a, const uint8_t* b, const uint32_t* key, const uint32_t* bound,
+    uint32_t* count, uint32_t* hits, uint32_t* dig);
+const void* scan_lookup_v122(const char*);'''))
+
+    def dispatch(t):
+        t = once(t, 'v122::Arm active_arm = v122::ARM_BASE_SMEM5P_EB;',
+                 'v122::Arm active_arm = v122::ARM_ASTRA_S64;')
+        t = once(t, 'const char* scan_name(v122::Arm arm) const {',
+                 'const char* scan_name(v122::Arm arm) const {\n        if (arm == v122::ARM_ASTRA_S64) return "astra_s64_scan";')
+        for side in ('a','b'):
+            t = once(t, f'scan_ref32("v122_pack_{side}")',
+                     f'scan_ref32(v.active_arm == v122::ARM_ASTRA_S64 ? "astra_s64_pack_{side}" : "v122_pack_{side}")')
+        t = once(t, 'v122b.active_arm = v122_selected_arm();',
+                 '''const auto selected = v122_selected_arm();
+        if (selected != v122b.active_arm) v122b.owner_b.reset();
+        v122b.active_arm = selected;''')
+        # Admission must exercise exactly the same queue and repair kernels as
+        # the scan stream. Original full digest and both hit-set checks stay.
+        t = once(t, '''                v122_launch_scan_on(vfn, gx, dsm, nullptr,
+                    v122b.pa->p, v122b.pb->p,
+                    z.dk.p, z.dt.p, z.count.p, z.hits.p, digest_dst, nullptr, nullptr);''',
+                 '''                if (v122b.active_arm == v122::ARM_ASTRA_S64) {
+                    astra_s64_launch_live(nullptr, v122b.pa->p, v122b.pb->p,
+                        job->a->p, job->b->p, z.dk.p, z.dt.p, z.count.p, z.hits.p, digest_dst);
+                } else {
+                    v122_launch_scan_on(vfn, gx, dsm, nullptr,
+                        v122b.pa->p, v122b.pb->p,
+                        z.dk.p, z.dt.p, z.count.p, z.hits.p, digest_dst, nullptr, nullptr);
+                }''')
+        t = once(t, '''            v122_launch_scan_on(scan_ref32(v122b.scan_name(v122b.active_arm)),
+                v122_grid_x(v122b.active_arm), v122_dyn_smem(v122b.active_arm), scan_stream,
+                v122b.pa->p, v122b.pb->p,
+                slot.key.p, slot.bound.p, slot.count.p, slot.hits.p, slot.dig.p, nullptr, nullptr);''',
+                 '''            if (v122b.active_arm == v122::ARM_ASTRA_S64) {
+                astra_s64_launch_live(scan_stream, v122b.pa->p, v122b.pb->p,
+                    ap, bp, slot.key.p, slot.bound.p, slot.count.p, slot.hits.p, slot.dig.p);
+            } else {
+                v122_launch_scan_on(scan_ref32(v122b.scan_name(v122b.active_arm)),
+                    v122_grid_x(v122b.active_arm), v122_dyn_smem(v122b.active_arm), scan_stream,
+                    v122b.pa->p, v122b.pb->p,
+                    slot.key.p, slot.bound.p, slot.count.p, slot.hits.p, slot.dig.p, nullptr, nullptr);
+            }''')
+        if t.count('astra_s64_launch_live(') != 2 or 'v122_dig != reference_digest || v122_hits != expected' not in t or 'run_v122(nullptr) != expected' not in t:
+            raise ValueError('S64 dispatch or independent admission missing')
+        return t
+
+    edit('ada_v38_release.cuh', dispatch)
+
+    def driver(t):
+        t = once(t, 'int v122_run_bench(int dev);',
+                 '''int v122_run_bench(int dev);
+int astra_s64_selftest();
+extern "C" const char* pm_payload_selected_arm();''')
+        anchor = '    if(argc==3&&std::string(argv[1])=="--v122-bench")'
+        return once(t, anchor, '''    if(argc==2&&std::string(argv[1])=="--s64-info"){
+        const std::string arm = pm_payload_selected_arm();
+        std::printf("[S64] arm=%s bench=60s live=V122\\n",arm.c_str());
+        return arm=="INVALID_ARM" ? 1 : 0;
+    }
+    if(argc==2&&std::string(argv[1])=="--s64-selftest")return astra_s64_selftest();
+    if(argc==3&&std::string(argv[1])=="--s64-bench")return v122_run_bench(std::stoi(argv[2]));
+''' + anchor)
+
+    edit('scan_driver38.cu', driver)
+
+
 def prepare(head):
     if not re.fullmatch('[0-9a-f]{40}', head):
         raise ValueError('Missing research commit')
@@ -31,14 +139,7 @@ def prepare(head):
         b = Path(name).read_bytes()
         if hashlib.sha1(b'blob %d\0' % len(b) + b).hexdigest() != digest:
             raise ValueError('Unexpected source ' + name)
-    subprocess.run([sys.executable, 'experiments/fp8/gen_scan_common32.py'], check=True)
-    # Retain includes, CTRL319 lookup declaration, launch helpers, distribution
-    # and telemetry. Omit the versioned arm selector and original benchmark.
-    src = Path('kernels/scan_v122.cu').read_text(encoding='utf8')
-    pre = src[:src.index('const void* scan_lookup_v122(')]
-    pre += src[src.index('void v122_check_resource('):src.index('int v122_run_bench(')]
-    pre += '#define S64_COMMIT "' + head + '"\n'
-    Path('build/generated/astra_s64_control.cuh').write_bytes(pre.encode())
+    patch_sources()
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT/'COMMIT.txt').write_text(f'research={head}\ncontrol={PIN}\n', encoding='ascii')
 
@@ -48,9 +149,9 @@ def audit():
     spec = importlib.util.spec_from_file_location('audit_eb6', 'scripts/audit_v122_dll.py')
     api = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(api)
-    ptx = api.parse_ptxas(str(OUT/'trial.txt'))
-    ptx.update(api.parse_ptxas(str(OUT/'reference.txt')))
-    exe = Path('build') / (TRIAL + '.exe')
+    ptx = api.parse_ptxas(str(OUT/'v122-ptxas.txt'))
+    ptx.update(api.parse_ptxas(str(OUT/'rtz-fallback-ptxas.txt')))
+    exe = Path('build/dist/fp8-payload.dll')
     blocks = api.parse_sass_blocks(api.run_cmd(['cuobjdump', '--dump-sass', str(exe)]))
     report = {}
     errors = []

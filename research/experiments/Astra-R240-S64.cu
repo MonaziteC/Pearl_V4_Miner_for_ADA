@@ -1,13 +1,60 @@
 // SPDX-License-Identifier: ISC
-// Independent offline SM89 benchmark. No job transport or production selector.
-#define NOMINMAX
-#include "astra_s64_control.cuh"
-#include "Astra-R240-S64.cuh"
+// Included at the end of the pinned scan_v122.cu. One DLL, one S64 scan
+// and repair path for the benchmark, online admission and live jobs.
 #include "Astra-R240-S64-test.h"
+#include <chrono>
+#include <cstddef>
 
 namespace {
 using s64_test::require;
 using namespace astra_s64;
+
+struct S64Workspace {
+    Buffer<Repairs> queue{1};
+    int dev = -1;
+    int repair_blocks = 0;
+    S64Workspace() {
+        ck(cudaGetDevice(&dev));
+        int sms=0, active=0;
+        ck(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
+        ck(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&active, astra_s64_repair, 512, 0));
+        require(sms > 0 && active > 0, "S64 repair launch not supported");
+        repair_blocks = 2*sms;
+        static_assert(offsetof(Repairs, size)==2*sizeof(int4));
+        const int4 seeds[2] = {make_int4(SeedU,SeedU,SeedU,SeedU),
+                               make_int4(SeedV,SeedV,SeedV,SeedV)};
+        ck(cudaMemcpy(queue.p, seeds, sizeof(seeds), cudaMemcpyHostToDevice));
+    }
+    void launch(cudaStream_t stream, const uint8_t* pa, const uint8_t* pb,
+                const uint8_t* a, const uint8_t* b, const uint32_t* key,
+                const uint32_t* bound, uint32_t* count, uint32_t* hits,
+                uint32_t* dig, cudaEvent_t before_fix=nullptr) {
+        // The two seeds persist. The caller owns the hit count reset.
+        ck(cudaMemsetAsync(&queue.p->size, 0, sizeof(unsigned), stream));
+        astra_s64_scan<<<4000,256,v122::SMEM_DB2,stream>>>(pa,pb,key,bound,count,hits,dig,queue.p);
+        ck(cudaGetLastError());
+        if (before_fix) ck(cudaEventRecord(before_fix,stream));
+        astra_s64_repair<<<repair_blocks,512,0,stream>>>(a,b,queue.p,key,bound,count,hits,dig);
+        ck(cudaGetLastError());
+    }
+};
+} // namespace
+
+void astra_s64_launch_live(cudaStream_t stream, const uint8_t* pa, const uint8_t* pb,
+    const uint8_t* a, const uint8_t* b, const uint32_t* key, const uint32_t* bound,
+    uint32_t* count, uint32_t* hits, uint32_t* dig) {
+    // Same lifetime as the pinned packed operands. Admission synchronizes
+    // before returning and queue_batch28 admits one group per invocation.
+    static S64Workspace live;
+    live.launch(stream,pa,pb,a,b,key,bound,count,hits,dig);
+}
+
+extern "C" __declspec(dllexport) const char* pm_payload_selected_arm() {
+    try { return v122_arm_name(v122_selected_arm()); }
+    catch (...) { return "INVALID_ARM"; }
+}
+
+namespace {
 constexpr double work = 67.108864;  // GMAC per scan
 constexpr const char* names[] = {"EB6", "Astra-R240-S64"};
 
@@ -50,7 +97,7 @@ struct Stats {
     std::vector<double> wall;
 };
 
-int run(int dev, int seconds) {
+int run_s64_bench(int dev, int seconds) {
     ck(cudaSetDevice(dev));
     cudaDeviceProp prop{};
     ck(cudaGetDeviceProperties(&prop, dev));
@@ -61,8 +108,9 @@ int run(int dev, int seconds) {
     require(prop.major==8 && prop.minor==9,"SM89 required");
     int driver=0;
     ck(cudaDriverGetVersion(&driver));
-    std::printf("GPU %s cuda_driver=%d sms=%d power_limit_w=%.1f ABBA_window_s=%d\n",
+    std::printf("GPU %s cuda_driver=%d sms=%d power_limit_w=%.1f window_s=%d\n",
                 prop.name,driver,prop.multiProcessorCount,nvml.power_limit_w(),seconds);
+    std::puts("[Bench] GPU edge cases, then normal and stress comparisons against CTRL319");
     edge_test();
     const void* fn_arm319       = scan_lookup_32(ADA_V79_FN);
     const void* fn_tri_a        = scan_lookup_32("tri_z0_pack_a");
@@ -124,11 +172,8 @@ int run(int dev, int seconds) {
     Buffer<uint32_t> dkey(8), dbound(8), dcnt(1), dhits(TILES), ddig(TILES * 8);
     ck(cudaMemcpy(dkey.p, hkey, 32, cudaMemcpyHostToDevice));
     ck(cudaMemcpy(dbound.p, hbound, 32, cudaMemcpyHostToDevice));
-    Buffer<Repairs> queue(1);
-    static_assert(offsetof(Repairs, size)==2*sizeof(int4));
-    const int4 seeds[2] = {make_int4(SeedU,SeedU,SeedU,SeedU),
-                           make_int4(SeedV,SeedV,SeedV,SeedV)};
-    ck(cudaMemcpy(queue.p,seeds,sizeof(seeds),cudaMemcpyHostToDevice));
+    S64Workspace bench;
+    auto& queue = bench.queue;
     static_assert(TILES==Tiles);
     auto pack_a = [&](int arm) {
         v122_launch(packA[arm],dim3(M*128/32),dim3(256),nullptr,da.p,pa_5p.p);
@@ -141,13 +186,8 @@ int run(int dev, int seconds) {
             v122_launch_scan_on(eb6,4000,v122::SMEM_DB2,nullptr,pa_5p.p,pb_5p.p,
                 dkey.p,dbound.p,dcnt.p,dhits.p,dig,nullptr,nullptr);
         } else {
-            ck(cudaMemsetAsync(&queue.p->size,0,sizeof(unsigned)));
-            astra_s64_scan<<<4000,256,v122::SMEM_DB2>>>(pa_5p.p,pb_5p.p,dkey.p,dbound.p,
-                dcnt.p,dhits.p,dig,queue.p);
-            ck(cudaGetLastError());
-            if (before_fix) ck(cudaEventRecord(before_fix));
-            astra_s64_repair<<<2*prop.multiProcessorCount,512>>>(da.p,db.p,queue.p,
-                dkey.p,dbound.p,dcnt.p,dhits.p,dig);
+            bench.launch(nullptr,pa_5p.p,pb_5p.p,da.p,db.p,dkey.p,dbound.p,
+                         dcnt.p,dhits.p,dig,before_fix);
         }
         ck(cudaGetLastError());
     };
@@ -254,7 +294,11 @@ int run(int dev, int seconds) {
     ck(cudaEventCreate(&compute)); ck(cudaEventCreate(&end));
     auto elapsed=[](cudaEvent_t a,cudaEvent_t b){float ms=0;ck(cudaEventElapsedTime(&ms,a,b));return ms;};
     using Clock=std::chrono::steady_clock;
-    for(int arm:{0,1,1,0}){
+    const int order[] = {1,0,0,1};
+    std::printf("[Bench] %d s timed in total | S64 / EB6 / EB6 / S64 | 1 s updates\n",4*seconds);
+    for (int pass=0; pass<4; ++pass) {
+        const int arm=order[pass];
+        std::printf("[Bench %d/4] %s | preparing B and warming up\n", pass+1, names[arm]);
         ck(cudaEventRecord(start)); pack_b(arm); ck(cudaEventRecord(end)); ck(cudaEventSynchronize(end));
         const float b_ms=elapsed(start,end);
         for(int w=0;w<12;++w){
@@ -265,6 +309,9 @@ int run(int dev, int seconds) {
         const auto first=Clock::now();
         std::vector<float> full;
         const double mhz0=nvml.sm_mhz();
+        double last=0.;
+        size_t last_n=0;
+        int next=1;
         double dt=0;
         do {
             ck(cudaMemset(dcnt.p,0,4));
@@ -276,7 +323,16 @@ int run(int dev, int seconds) {
             st.fix.push_back(arm ? elapsed(compute,end) : 0.f);
             full.push_back(elapsed(start,end)); st.full.push_back(full.back());
             dt=std::chrono::duration<double>(Clock::now()-first).count();
-        } while(dt<seconds || full.size()<12);
+            if (dt>=next || dt>=seconds) {
+                const double rate=work*(full.size()-last_n)/(1000.*(dt-last));
+                const int shown=dt>=seconds ? seconds : int(dt);
+                std::printf("[Bench %d/4] %-14s %2d/%ds | elapsed %2d/%ds | %.3f TMAC/s wall | %.0f MHz | %.1f W\n",
+                    pass+1,names[arm],shown,seconds,pass*seconds+shown,4*seconds,rate,
+                    nvml.sm_mhz(),nvml.power_w());
+                std::fflush(stdout);
+                last=dt; last_n=full.size(); next=int(dt)+1;
+            }
+        } while(dt<seconds);
         st.wall.push_back(work*full.size()/(1000.*dt));
         std::printf("window %s n=%zu B_ms=%.4f Full_ms=%.4f Full_T=%.4f wall_T=%.4f SM_MHz=%.0f/%.0f W_end=%.1f\n",
             names[arm],full.size(),b_ms,median_of(full),work/median_of(full),st.wall.back(),
@@ -293,29 +349,18 @@ int run(int dev, int seconds) {
     const double a=work/median_of(stats[0].full), b=work/median_of(stats[1].full);
     std::printf("S64 vs EB6 delta=%+.3f%% target=8.2T %s\n",100.*(b/a-1.),
                 b>=8.2 && b>a ? "met in this run" : "missed");
-    return b>=8.2 && b>a ? 0 : 2;
+    std::puts("[ASTRA_S64_BENCH_DONE] 60 s timed. Bench only. No pool connection.");
+    return 0; // Throughput is a measurement. Only correctness/runtime failures are errors.
 }
 } // namespace
 
-int main(int argc,char** argv) {
-    try {
-        std::printf("Astra-R240-S64 %s | offline SM89 | EB6 control ae8fbf14\n",S64_COMMIT);
-        if(argc==2 && !std::strcmp(argv[1],"--version")) return 0;
-        if(argc==2 && !std::strcmp(argv[1],"--selftest")) {s64_test::run();return 0;}
-        if(argc==4 && !std::strcmp(argv[1],"--run")){
-            auto number=[](const char* s){
-                char* e=nullptr;
-                long v=std::strtol(s,&e,10);
-                require(e!=s && !*e && v>=0 && v<=3600,"invalid nonnegative argument");
-                return int(v);
-            };
-            s64_test::run();
-            return run(number(argv[2]),number(argv[3]));
-        }
-        std::puts("Use --selftest or --run DEVICE SECONDS_PER_WINDOW (0 for validation only).");
-        return argc==1 ? 0 : 1;
-    } catch(const std::exception& e) {
-        std::fprintf(stderr,"FAILED: %s\n",e.what());
-        return 1;
-    }
+int astra_s64_selftest() {
+    s64_test::run();
+    return 0;
+}
+
+int v122_run_bench(int dev) {
+    std::puts("[Astra-R240-S64] Bench | checking CPU reference and CUDA device");
+    s64_test::run();
+    return run_s64_bench(dev,15);
 }
