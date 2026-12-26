@@ -1,0 +1,89 @@
+name: Astra R240 S64 Offline SM89 Trial
+on:
+  push:
+    branches: ['research']
+    paths:
+      - 'research/experiments/Astra-R240-S64.cu*'
+      - 'research/experiments/Astra-R240-S64-test.h'
+      - 'research/experiments/Astra-R240-S64.py'
+      - '.github/workflows/build-research-s64.yml'
+permissions:
+  contents: read
+concurrency:
+  group: research-astra-r240-s64
+  cancel-in-progress: false
+jobs:
+  offline-trial:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          path: research-input
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 'ae8fbf14c9ceaa7ca14bc1754390ca6e33542b75'
+          path: control
+          persist-credentials: false
+      - uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
+        with:
+          cuda: '12.8.1'
+          method: 'network'
+          sub-packages: '["nvcc","cudart","cuobjdump","nvdisasm","nvprune"]'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Validate source pins and regenerate unmodified scan helpers
+        working-directory: control
+        run: |
+          python ../research-input/research/experiments/Astra-R240-S64.py prepare $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Source check failed' }
+      - name: Build isolated SM89 benchmark with frozen CTRL319 and EB6 controls
+        working-directory: control
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          nvcc --version | Tee-Object build/audit/cuda.txt
+          $flags = @('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1','-DADA_A3_RTZ_LOWACC=1','-DADA_A3_REPLAY_ALU=1')
+          & nvcc @flags -c kernels/scan_fallback38.cu -o build/reference.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/reference.txt
+          if ($LASTEXITCODE -ne 0) { throw 'CTRL319 compile failed' }
+          & nvcc @flags -DADA_V122_BUILD=1 -c ../research-input/research/experiments/Astra-R240-S64.cu -o build/trial.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/trial.txt
+          if ($LASTEXITCODE -ne 0) { throw 'S64 compile failed' }
+          & nvcc -cudart static -gencode arch=compute_89,code=sm_89 build/trial.obj build/reference.obj -o build/Astra-R240-S64.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Link failed' }
+      - name: Check CPU arithmetic and inspect linked device code
+        working-directory: control
+        run: |
+          & ./build/Astra-R240-S64.exe --selftest | Tee-Object build/audit/cpu.txt
+          if ($LASTEXITCODE -ne 0) { throw 'CPU self-test failed' }
+          python ../research-input/research/experiments/Astra-R240-S64.py audit
+          if ($LASTEXITCODE -ne 0) { throw 'Assembly checks failed' }
+          git diff --exit-code HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Frozen checkout changed' }
+          Copy-Item ../research-input/research/experiments/Astra-R240-S64.md build/
+          $h=(Get-FileHash build/Astra-R240-S64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$h  Astra-R240-S64.exe" | Set-Content -Encoding ascii build/SHA256SUMS.txt
+          Get-Content build/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Astra-R240-S64-audit-${{ github.sha }}
+          path: control/build/audit/
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Astra-R240-S64-Windows-offline-${{ github.sha }}
+          path: |
+            control/build/Astra-R240-S64.exe
+            control/build/Astra-R240-S64.md
+            control/build/SHA256SUMS.txt
+            control/build/audit/COMMIT.txt
+            control/build/audit/audit.json
+            control/build/audit/cpu.txt
+          if-no-files-found: error
+          retention-days: 14
