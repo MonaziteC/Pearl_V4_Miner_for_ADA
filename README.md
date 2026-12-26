@@ -4,6 +4,7 @@ Build records, benchmark notes, and archives for the Windows x64 reference syste
 
 - [Research archive by commit](research/archive/README.md): changes, CI and verification evidence.
 - [319 build records](research/319-PROVENANCE.md): host and payload source commits and CI.
+- [Astra-R240-S64](research/experiments/Astra-R240-S64.md) tests scaled 32-bit reconstruction and exact lane repair against the frozen EB6 control.
 - [Benchmark notes](benchmarks/README.md): measurement records and context.
 - [Hardware and toolchain](research/HARDWARE.md): reference environment.
 - [Branch archive](BRANCH_ARCHIVE.md): original branch tips and the [historical tag inventory](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/blob/51351312d66476462ee69d59fc9f201794fe5900/research/archive/INDEX.md).
