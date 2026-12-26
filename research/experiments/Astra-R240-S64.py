@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import shutil
+import textwrap
 
 PIN = 'ae8fbf14c9ceaa7ca14bc1754390ca6e33542b75'
 TRIAL = 'Astra-R240-S64'
@@ -31,6 +32,100 @@ def once(text, old, new):
     return text.replace(old, new)
 
 
+def full_power(src):
+    """Extend the pinned v122_run_bench, retaining its actual Step 2 loop."""
+    # Preserve the five V122 controls. Run the original Step 1 twice so both
+    # input sets have independent 319 digests before using either packer.
+    first = src.index('    ck(cudaMemcpy(da.p, ha_stress.data()')
+    primary = src.index('    // STEP 2: PRIMARY FULL-POWER')
+    end = src.index('    // STEP 2B: STEADY-STATE')
+    header, gate, body = src[:first], src[first:primary], src[primary:end]
+    header = once(header, 'int v122_run_bench(int dev) {',
+                  '#include "Astra-R240-S64.cu"\n\nint v122_run_bench(int dev) {\n    s64_test::run();')
+    header = once(header, '    nvml.init(pci_id);',
+                  '    nvml.init(pci_id);\n    require(prop.major==8 && prop.minor==9,"SM89 required");')
+    header = header.replace('    Buffer<unsigned long long> ddiag(8);\n', '')
+    header += '''    v122_check_resource(fn_arm319, "CTRL_319", 3);
+    edge_test();
+    S64Bench s64(da.p,db.p,pa_5p.p,dkey.p,dbound.p,dcnt.p,dhits.p,ddig.p);
+    auto validate = [&](bool stress) -> int {
+        std::printf("[V122_STEP1] input=%s\\n", stress ? "stress" : "regular");
+        const auto& input_a = stress ? ha_stress : ha_real;
+        const auto& input_b = stress ? hb_stress : hb_real;
+'''
+    gate = gate[:gate.rindex('    // ====')].replace('ha_stress', 'input_a').replace('hb_stress', 'input_b')
+    for counter, anchor in [('cnt', 'ref_hits.resize(cnt);'),
+                            ('cnt', 'std::vector<uint32_t> hits(cnt);'),
+                            ('cnt2', 'std::vector<uint32_t> hits2(cnt2);')]:
+        gate = once(gate, anchor, f'require({counter}<=TILES,"V122 hit overflow");\n        '+anchor)
+    header += textwrap.indent(gate, '    ')
+    header += '''        s64.check(stress, ref_dig, ref_hits);
+        return 0;
+    };
+    if (int rc=validate(true)) return rc;
+    if (int rc=validate(false)) return rc;
+
+'''
+
+    # Step 2 is the full-power measurement. Step 2B (separate 175 W
+    # diagnostic) and Step 3 (cycle counters) do not run in this package.
+    body = body[:body.rindex('    // ====')]
+    body = once(body, 'const v122::Arm arms[5]', 'const v122::Arm arms[]')
+    body = once(body, 'v122::ARM_LT_EB6F2I_JMAX\n    };',
+                'v122::ARM_LT_EB6F2I_JMAX, v122::ARM_ASTRA_S64\n    };')
+    body = once(body, 'ArmStats stats[5];', '''constexpr int n_arms = int(sizeof(arms)/sizeof(arms[0]));
+    ArmStats stats[n_arms];''')
+    if body.count('a < 5;') != 3 or body.count('pack_a_now();') != 2:
+        raise ValueError('Unexpected V122 loop or pack sites')
+    body = body.replace('a < 5;', 'a < n_arms;').replace('a = 4; a >= 0;', 'a = n_arms - 1; a >= 0;')
+    body = once(body, 'auto pack_a_now = [&]() {', 'auto pack_a_now = [&](v122::Arm arm) {')
+    body = once(body, 'v122_launch(fn_pack_a,', 'v122_launch(arm == v122::ARM_ASTRA_S64 ? s64.fn_a : fn_pack_a,')
+    body = body.replace('pack_a_now();','pack_a_now(arms[a]);')
+    body = once(body, '        const void* fn = nullptr;', '''        if (arm == v122::ARM_ASTRA_S64) {
+            s64.scan(dig_dst,count_fb);
+            return;
+        }
+        const void* fn = nullptr;''')
+    anchor = 'ck(cudaEventElapsedTime(&packB_ms, ev0, ev1));'
+    body = once(body, anchor, anchor+'\n    s64.prepare_epoch(ev0,ev1);')
+    # Counted repair tiles and V122 fallback counters measure different units.
+    body = once(body, '%7u\\n",', '%7s\\n",')
+    body = once(body, 'vs_sc, vs_fu, stats[a].real_fb);',
+                'vs_sc, vs_fu, arms[a]==v122::ARM_ASTRA_S64 ? "-" : std::to_string(stats[a].real_fb).c_str());')
+    body = once(body, '    auto measure_one =',
+                '    std::puts("[Bench] V122 full-power ABBA | 6 rounds | 12 samples per arm");\n    auto measure_one =')
+    body += r'''    for (const auto& sample : stats) {
+        require(sample.pa.size()==2*ROUNDS && sample.sc.size()==2*ROUNDS &&
+                sample.fu.size()==2*ROUNDS, "incomplete ABBA samples");
+    }
+    auto full_ms = [&](v122::Arm arm) -> double {
+        for (int a=0; a<n_arms; ++a) if (arms[a]==arm) return median_of(stats[a].fu);
+        throw std::runtime_error("missing comparison arm");
+    };
+    const double eb6 = full_ms(v122::ARM_LT_EB6F2I);
+    const double trial = full_ms(v122::ARM_ASTRA_S64);
+    const double rate = macs / (trial * 1e9);
+    std::printf("[S64] epoch_packB_ms=%.4f repair_probe_ms=%.4f (repair included in scan and Full)\n",
+                s64.pack_b_ms,s64.repair_ms);
+    std::printf("[ASTRA_S64_BENCH_DONE] full_TMAC=%.4f EB6=%.4f delta=%+.3f%% target=8.2 %s\n",
+                rate,macs/(eb6*1e9),100.*(eb6/trial-1.),rate>=8.2 && trial<eb6 ? "met" : "missed");
+    ck(cudaEventDestroy(ev0)); ck(cudaEventDestroy(ev1)); ck(cudaEventDestroy(ev2));
+    return 0;
+}
+'''
+    # Fail the build if the V122 measurement or the ABBA order drifts.
+    a = src.index('    auto measure_one =')
+    b = src.index('    const double macs =', a)
+    original = src[a:b]
+    normalized = body[body.index('    auto measure_one ='):body.index('    const double macs =')]
+    normalized = normalized.replace('pack_a_now(arms[a]);', 'pack_a_now();')
+    normalized = normalized.replace('a < n_arms;', 'a < 5;').replace('a = n_arms - 1;', 'a = 4;')
+    if normalized != original or 'steady_clock' in body:
+        raise ValueError('V122 measurement loop changed')
+    print('Full-power V122 measure_one and ABBA schedule verified, 6 rounds, 12 samples per arm')
+    return header + body
+
+
 def patch_sources():
     # Keep the registered V122 ABI and the original EB6 control. Do not
     # change the miner host, proof verifier, reference or transport.
@@ -46,7 +141,7 @@ def patch_sources():
         'ARM_ASTRA_S64        = 6,\n    ARM_319              = 5 '))
 
     def registry(t):
-        t = '#ifndef NOMINMAX\n#define NOMINMAX\n#endif\n' + t[:t.index('int v122_run_bench(int dev) {')]
+        t = '#ifndef NOMINMAX\n#define NOMINMAX\n#endif\n' + t
         t = once(t, '#include "ada_v122_kernels.cuh"',
                  '#include "ada_v122_kernels.cuh"\n#include "Astra-R240-S64.cuh"')
         marker = '    if (!std::strcmp(name, "v122_pack_a"))'
@@ -58,7 +153,7 @@ def patch_sources():
                  'if (!env || !*env || !std::strcmp(env, "s64")) return v122::ARM_ASTRA_S64;')
         t = once(t, 'ADA_V122_ARM must be one of: ', 'ADA_V122_ARM must be one of: s64, ')
         t = once(t, 'case v122::ARM_319:', 'case v122::ARM_ASTRA_S64: return "ASTRA_R240_S64";\n        case v122::ARM_319:')
-        return t + '#include "Astra-R240-S64.cu"\n'
+        return full_power(t)
 
     edit('scan_v122.cu', registry)
     edit('scan_dispatch38.cu', lambda t: once(t, 'const void* scan_lookup_v122(const char*);',
@@ -119,7 +214,7 @@ extern "C" const char* pm_payload_selected_arm();''')
         anchor = '    if(argc==3&&std::string(argv[1])=="--v122-bench")'
         return once(t, anchor, '''    if(argc==2&&std::string(argv[1])=="--s64-info"){
         const std::string arm = pm_payload_selected_arm();
-        std::printf("[S64] arm=%s bench=60s live=V122\\n",arm.c_str());
+        std::printf("[S64] arm=%s bench=V122_ABBA rounds=6 samples=12 live=V122\\n",arm.c_str());
         return arm=="INVALID_ARM" ? 1 : 0;
     }
     if(argc==2&&std::string(argv[1])=="--s64-selftest")return astra_s64_selftest();

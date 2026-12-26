@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: ISC
-// Included at the end of the pinned scan_v122.cu. One DLL, one S64 scan
+// Included before v122_run_bench in the pinned scan_v122.cu. One DLL, one S64 scan
 // and repair path for the benchmark, online admission and live jobs.
 #include "Astra-R240-S64-test.h"
-#include <chrono>
 #include <cstddef>
 
 namespace {
@@ -55,8 +54,6 @@ extern "C" __declspec(dllexport) const char* pm_payload_selected_arm() {
 }
 
 namespace {
-constexpr double work = 67.108864;  // GMAC per scan
-constexpr const char* names[] = {"EB6", "Astra-R240-S64"};
 
 __global__ void edge_dots(const uint8_t* a, const uint8_t* b, uint32_t* out) {
     const unsigned offset = 4096u*blockIdx.x;
@@ -92,121 +89,68 @@ void edge_test() {
     std::puts("GPU repair edge cases PASS");
 }
 
-struct Stats {
-    std::vector<float> pack, scan, fix, full;
-    std::vector<double> wall;
-};
+// Extension for the original V122 benchmark. The original code still owns
+// its fixtures, CTRL319, warmups, sample loop, events and median table.
+// The S64 anchor differs on BOTH sides. Never feed EB6 data to S64.
+struct S64Bench {
+    S64Workspace engine;
+    Buffer<uint8_t> pb{160u * 128u * STRIDE_5P};
+    const uint8_t *a, *b;
+    uint8_t* pa;   // safe to reuse: the harness repacks A before each sample
+    const uint32_t *key, *bound;
+    uint32_t *count, *hits, *dig;
+    const void* fn_a = scan_lookup_v122("astra_s64_pack_a");
+    const void* fn_b = scan_lookup_v122("astra_s64_pack_b");
+    float repair_ms = 0, pack_b_ms = 0;
 
-int run_s64_bench(int dev, int seconds) {
-    ck(cudaSetDevice(dev));
-    cudaDeviceProp prop{};
-    ck(cudaGetDeviceProperties(&prop, dev));
-    char pci_id[32] = {};
-    ck(cudaDeviceGetPCIBusId(pci_id, sizeof(pci_id), dev));
-    NvmlHandle nvml;
-    nvml.init(pci_id);
-    require(prop.major==8 && prop.minor==9,"SM89 required");
-    int driver=0;
-    ck(cudaDriverGetVersion(&driver));
-    std::printf("GPU %s cuda_driver=%d sms=%d power_limit_w=%.1f window_s=%d\n",
-                prop.name,driver,prop.multiProcessorCount,nvml.power_limit_w(),seconds);
-    std::puts("[Bench] GPU edge cases, then normal and stress comparisons against CTRL319");
-    edge_test();
-    const void* fn_arm319       = scan_lookup_32(ADA_V79_FN);
-    const void* fn_tri_a        = scan_lookup_32("tri_z0_pack_a");
-    const void* fn_tri_b        = scan_lookup_32("tri_z0_pack_b");
-    require(fn_arm319 && fn_tri_a && fn_tri_b,"CTRL319 unavailable");
-    const void* eb6 = reinterpret_cast<const void*>(v122::v122_scan_db2cta<1,1,0,false,false>);
-    const void* trial = reinterpret_cast<const void*>(astra_s64_scan);
-    v122_check_resource(fn_arm319, "CTRL_319", 3);
-    v122_check_resource(eb6, names[0], 2, v122::SMEM_DB2);
-    v122_check_resource(trial, names[1], 2, v122::SMEM_DB2);
-    const void* packA[2] = {reinterpret_cast<const void*>(v122::v122_pack<1600>),
-                            reinterpret_cast<const void*>(astra_s64_pack<1600>)};
-    const void* packB[2] = {reinterpret_cast<const void*>(v122::v122_pack<10240>),
-                            reinterpret_cast<const void*>(astra_s64_pack<10240>)};
-    constexpr int M = 1600, N = 10240, K = 4096;
-    constexpr size_t TILES = size_t(M / 16) * size_t(N / 32); // 32,000
-
-    std::vector<uint8_t> ha_real(size_t(M) * K), hb_real(size_t(N) * K);
-    {
-        XorShift32 rng(0x12200001u);
-        for (size_t i = 0; i < ha_real.size(); ++i) ha_real[i] = sample_pearl_fp8(rng);
-        for (size_t i = 0; i < hb_real.size(); ++i) hb_real[i] = sample_pearl_fp8(rng);
+    S64Bench(const uint8_t* da, const uint8_t* db, uint8_t* packed_a,
+             const uint32_t* k, const uint32_t* t, uint32_t* c, uint32_t* h, uint32_t* d)
+        : a(da), b(db), pa(packed_a), key(k), bound(t), count(c), hits(h), dig(d) {
+        require(fn_a && fn_b, "S64 pack kernels unavailable");
+        v122_check_resource(scan_lookup_v122("astra_s64_scan"), "ASTRA_R240_S64", 2, v122::SMEM_DB2);
     }
-
-    // Stress dataset for Step 1: verbatim V120/V121 stress pattern exercising d0/e0, subnormals/tiny, fallback, tail tiles.
-    std::vector<uint8_t> ha_stress = ha_real, hb_stress = hb_real;
-    {
-        XorShift32 sr(0x1220FEEDu);
-        for (int r = 0; r < 64; ++r) {
-            for (int k = 0; k < K; ++k) {
-                const uint32_t v = sr.next();
-                ha_stress[size_t(r) * K + k] = (r < 4) ? uint8_t(((v >> 31) << 7) | 0x7eu)
-                    : uint8_t(((v >> 31) << 7) | (((v >> 4) & 3u) << 3) | (v & 7u));
-                ha_stress[size_t(1536 + r) * K + k] = (r < 4) ? uint8_t(((v >> 31) << 7) | 0x7eu)
-                    : uint8_t(((v >> 31) << 7) | (((v >> 4) & 3u) << 3) | (v & 7u));
-            }
-        }
-        for (int r = 0; r < 64; ++r) {
-            for (int k = 0; k < K; ++k) {
-                const uint32_t v = sr.next();
-                hb_stress[size_t(r) * K + k] = (r < 4) ? uint8_t(((v >> 31) << 7) | 0x7eu)
-                    : uint8_t(((v >> 31) << 7) | (((v >> 4) & 3u) << 3) | (v & 7u));
-            }
-        }
-    }
-
-    uint32_t hkey[8] = {
-        0x12200001u, 0x22334455u, 0x66778899u, 0xaabbccddu,
-        0xdeadbeefu, 0x13579bdfu, 0x2468ace0u, 0x0fedcba9u
-    };
-    uint32_t hbound[8] = {
-        0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
-        0xffffffffu, 0xffffffffu, 0xffffffffu, 0x01000000u
-    };
-
-    Buffer<uint8_t>  da(ha_real.size()), db(hb_real.size());
-    Buffer<uint8_t>  tri_a(25u * 128u * v122::STRIDE_ORIG), tri_b(160u * 128u * v122::STRIDE_ORIG);
-    Buffer<uint8_t>  pa_5p(25u * 128u * v122::STRIDE_5P),   pb_5p(160u * 128u * v122::STRIDE_5P);
-    Buffer<uint32_t> dkey(8), dbound(8), dcnt(1), dhits(TILES), ddig(TILES * 8);
-    ck(cudaMemcpy(dkey.p, hkey, 32, cudaMemcpyHostToDevice));
-    ck(cudaMemcpy(dbound.p, hbound, 32, cudaMemcpyHostToDevice));
-    S64Workspace bench;
-    auto& queue = bench.queue;
-    static_assert(TILES==Tiles);
-    auto pack_a = [&](int arm) {
-        v122_launch(packA[arm],dim3(M*128/32),dim3(256),nullptr,da.p,pa_5p.p);
-    };
-    auto pack_b = [&](int arm) {
-        v122_launch(packB[arm],dim3(N*128/32),dim3(256),nullptr,db.p,pb_5p.p);
-    };
-    auto scan = [&](int arm, uint32_t* dig, cudaEvent_t before_fix) {
-        if (!arm) {
-            v122_launch_scan_on(eb6,4000,v122::SMEM_DB2,nullptr,pa_5p.p,pb_5p.p,
-                dkey.p,dbound.p,dcnt.p,dhits.p,dig,nullptr,nullptr);
-        } else {
-            bench.launch(nullptr,pa_5p.p,pb_5p.p,da.p,db.p,dkey.p,dbound.p,
-                         dcnt.p,dhits.p,dig,before_fix);
-        }
+    void pack_b() {
+        v122_launch(fn_b,dim3(10240*128/32),dim3(256),nullptr,b,pb.p);
         ck(cudaGetLastError());
-    };
-    auto hits = [&]() {
+    }
+    void prepare_epoch(cudaEvent_t start, cudaEvent_t end) {
+        ck(cudaEventRecord(start));
+        pack_b();
+        ck(cudaEventRecord(end));
+        ck(cudaEventSynchronize(end));
+        ck(cudaEventElapsedTime(&pack_b_ms,start,end));
+    }
+    void scan(uint32_t* dst, bool diagnostic=false) {
+        if (!diagnostic) {
+            engine.launch(nullptr,pa,pb.p,a,b,key,bound,count,hits,dst);
+            return;
+        }
+        // Only V122's unmeasured fallback-count pass marks the repair boundary.
+        // No extra event between scan and repair in the 12 timed Full samples.
+        cudaEvent_t before, after;
+        ck(cudaEventCreate(&before)); ck(cudaEventCreate(&after));
+        engine.launch(nullptr,pa,pb.p,a,b,key,bound,count,hits,dst,before);
+        ck(cudaEventRecord(after));
+        ck(cudaEventSynchronize(after));
+        ck(cudaEventElapsedTime(&repair_ms,before,after));
+        ck(cudaEventDestroy(before)); ck(cudaEventDestroy(after));
+    }
+    std::vector<uint32_t> results() const {
         uint32_t n=0;
-        ck(cudaMemcpy(&n,dcnt.p,4,cudaMemcpyDeviceToHost));
+        ck(cudaMemcpy(&n,count,4,cudaMemcpyDeviceToHost));
         require(n<=Tiles,"too many results");
         std::vector<uint32_t> v(n);
-        if (n) ck(cudaMemcpy(v.data(),dhits.p,n*4,cudaMemcpyDeviceToHost));
+        if (n) ck(cudaMemcpy(v.data(),hits,n*4,cudaMemcpyDeviceToHost));
         std::sort(v.begin(),v.end());
         require(std::adjacent_find(v.begin(),v.end())==v.end(),"duplicate hit");
         return v;
-    };
-    auto report = [&](bool stress) {
+    }
+    void report(bool stress) const {
         unsigned n=0, ranges=0, small=0, lanes=0;
-        ck(cudaMemcpy(&n,&queue.p->size,4,cudaMemcpyDeviceToHost));
+        ck(cudaMemcpy(&n,&engine.queue.p->size,4,cudaMemcpyDeviceToHost));
         require(n<=Tiles,"repair overflow");
         std::vector<Ticket> jobs(n);
-        if (n) ck(cudaMemcpy(jobs.data(),queue.p->work,n*sizeof(Ticket),cudaMemcpyDeviceToHost));
+        if (n) ck(cudaMemcpy(jobs.data(),engine.queue.p->work,n*sizeof(Ticket),cudaMemcpyDeviceToHost));
         std::vector<bool> seen(Tiles);
         auto pop=[](unsigned x) { unsigned r=0; while(x){++r;x&=x-1;} return r; };
         for (auto job:jobs) {
@@ -219,148 +163,36 @@ int run_s64_bench(int dev, int seconds) {
                     stress?"stress":"normal",n,lanes,ranges,small,16u*lanes);
         if (!stress) require(ranges==17 && small==18 && lanes==35 && n==35,
                              "fixed-seed repair counts differ from CPU model");
-    };
-
-    auto verify = [&](bool stress){
-        const auto& aa=stress?ha_stress:ha_real;
-        const auto& bb=stress?hb_stress:hb_real;
-        ck(cudaMemcpy(da.p,aa.data(),aa.size(),cudaMemcpyHostToDevice));
-        ck(cudaMemcpy(db.p,bb.data(),bb.size(),cudaMemcpyHostToDevice));
-        const int cpu_tiles[16] = {0, 1, 17, 319, 1024, 5000, 12345, 20000, 31360, 31361, 31680, 31681, 31700, 31990, 31998, 31999};
-        uint32_t cpu_dig[16][8];
-        for (int ti = 0; ti < 16; ++ti) {
-            const int id = cpu_tiles[ti], r0 = (id / 320) * 16, c0 = (id % 320) * 32;
-            uint32_t msg[16] = {};
-            for (int r = 0; r < 16; ++r)
-                for (int c = 0; c < 32; ++c)
-                    msg[r] = scan_fold21(msg[r], dot(aa.data() + size_t(r0 + r) * K, bb.data() + size_t(c0 + c) * K, K));
-            blake3_keyed64(hkey, msg, cpu_dig[ti]);
-        }
-
-        v122_launch(fn_tri_a, dim3(1600 * 128 / 32), dim3(256), nullptr, da.p, tri_a.p);
-        v122_launch(fn_tri_b, dim3(10240 * 128 / 32), dim3(256), nullptr, db.p, tri_b.p);
-        ck(cudaDeviceSynchronize());
-
-        std::vector<uint32_t> ref_dig(TILES * 8);
-        {
-            ck(cudaMemset(dcnt.p, 0, 4));
-            ck(cudaMemset(ddig.p, 0xff, TILES * 8 * 4));
-            const uint8_t* nul8 = nullptr; const uint64_t* nul64 = nullptr;
-            WarpStats32* nuls = nullptr; uint32_t* nulp = nullptr;
-            const Meta15* ma = reinterpret_cast<const Meta15*>(tri_a.p);
-            const Meta15* mb = reinterpret_cast<const Meta15*>(tri_b.p);
-            v122_launch(fn_arm319, dim3(4000), dim3(256), nullptr,
-                da.p, db.p, nul8, nul8, ma, mb, nul64, M, N, K,
-                dkey.p, dbound.p, dcnt.p, dhits.p, ddig.p, nuls, nulp);
-            ck(cudaGetLastError());
+    }
+    void check(bool stress, const std::vector<uint32_t>& ref_dig,
+               const std::vector<uint32_t>& ref_hits) {
+        pack_b();
+        v122_launch(fn_a,dim3(1600*128/32),dim3(256),nullptr,a,pa);
+        ck(cudaGetLastError());
+        for (int write=1; write>=0; --write) {
+            ck(cudaMemset(count,0,4));
+            ck(cudaMemset(dig,0xa5,ref_dig.size()*4));
+            scan(write ? dig : nullptr);
             ck(cudaDeviceSynchronize());
-        }
-        const auto ref_hits = hits();
-        ck(cudaMemcpy(ref_dig.data(),ddig.p,ref_dig.size()*4,cudaMemcpyDeviceToHost));
-        for(int ti=0;ti<16;++ti)
-            require(std::equal(cpu_dig[ti],cpu_dig[ti]+8,ref_dig.data()+8*cpu_tiles[ti]),
-                    "CTRL319 vs CPU mismatch");
-        for (int arm=0;arm<2;++arm) {
-            pack_a(arm); pack_b(arm);
-            for(int write=1;write>=0;--write){
-                ck(cudaMemset(dcnt.p,0,4));
-                ck(cudaMemset(ddig.p,0xa5,ref_dig.size()*4));
-                scan(arm,write?ddig.p:nullptr,nullptr);
-                ck(cudaDeviceSynchronize());
-                require(hits()==ref_hits,"hit-set mismatch");
-                if(write) {
-                    std::vector<uint32_t> actual(ref_dig.size());
-                    ck(cudaMemcpy(actual.data(),ddig.p,actual.size()*4,cudaMemcpyDeviceToHost));
-                    auto diff=std::mismatch(actual.begin(),actual.end(),ref_dig.begin());
-                    if(diff.first!=actual.end()) {
-                        std::fprintf(stderr,"arm=%s stress=%d first_bad_word=%zu\n",
-                                     names[arm],int(stress),size_t(diff.first-actual.begin()));
-                        throw std::runtime_error("digest mismatch");
-                    }
-                    if(arm) report(stress);
-                }
+            require(results()==ref_hits,"S64 vs CTRL319 hit-set mismatch");
+            if (!write) continue;
+            std::vector<uint32_t> got(ref_dig.size());
+            ck(cudaMemcpy(got.data(),dig,got.size()*4,cudaMemcpyDeviceToHost));
+            auto diff=std::mismatch(got.begin(),got.end(),ref_dig.begin());
+            if (diff.first!=got.end()) {
+                std::fprintf(stderr,"S64 stress=%d first_bad_word=%zu\n",int(stress),
+                             size_t(diff.first-got.begin()));
+                throw std::runtime_error("S64 vs CTRL319 digest mismatch");
             }
-            std::printf("PASS %s stress=%d CPU=16/16 tiles=32000 diff_words=0 hits=%zu with/without digest\n",
-                        names[arm],int(stress),ref_hits.size());
+            report(stress);
         }
-    };
-    verify(true);
-    verify(false);
-    if (!seconds) return 0;
-
-    Stats stats[2];
-    cudaEvent_t start, packed, compute, end;
-    ck(cudaEventCreate(&start)); ck(cudaEventCreate(&packed));
-    ck(cudaEventCreate(&compute)); ck(cudaEventCreate(&end));
-    auto elapsed=[](cudaEvent_t a,cudaEvent_t b){float ms=0;ck(cudaEventElapsedTime(&ms,a,b));return ms;};
-    using Clock=std::chrono::steady_clock;
-    const int order[] = {1,0,0,1};
-    std::printf("[Bench] %d s timed in total | S64 / EB6 / EB6 / S64 | 1 s updates\n",4*seconds);
-    for (int pass=0; pass<4; ++pass) {
-        const int arm=order[pass];
-        std::printf("[Bench %d/4] %s | preparing B and warming up\n", pass+1, names[arm]);
-        ck(cudaEventRecord(start)); pack_b(arm); ck(cudaEventRecord(end)); ck(cudaEventSynchronize(end));
-        const float b_ms=elapsed(start,end);
-        for(int w=0;w<12;++w){
-            ck(cudaMemset(dcnt.p,0,4)); pack_a(arm); scan(arm,nullptr,nullptr);
-        }
-        ck(cudaDeviceSynchronize());
-        auto& st=stats[arm];
-        const auto first=Clock::now();
-        std::vector<float> full;
-        const double mhz0=nvml.sm_mhz();
-        double last=0.;
-        size_t last_n=0;
-        int next=1;
-        double dt=0;
-        do {
-            ck(cudaMemset(dcnt.p,0,4));
-            ck(cudaEventRecord(start)); pack_a(arm); ck(cudaEventRecord(packed));
-            scan(arm,nullptr,compute);
-            ck(cudaEventRecord(end)); ck(cudaEventSynchronize(end));
-            st.pack.push_back(elapsed(start,packed));
-            st.scan.push_back(elapsed(packed,end));
-            st.fix.push_back(arm ? elapsed(compute,end) : 0.f);
-            full.push_back(elapsed(start,end)); st.full.push_back(full.back());
-            dt=std::chrono::duration<double>(Clock::now()-first).count();
-            if (dt>=next || dt>=seconds) {
-                const double rate=work*(full.size()-last_n)/(1000.*(dt-last));
-                const int shown=dt>=seconds ? seconds : int(dt);
-                std::printf("[Bench %d/4] %-14s %2d/%ds | elapsed %2d/%ds | %.3f TMAC/s wall | %.0f MHz | %.1f W\n",
-                    pass+1,names[arm],shown,seconds,pass*seconds+shown,4*seconds,rate,
-                    nvml.sm_mhz(),nvml.power_w());
-                std::fflush(stdout);
-                last=dt; last_n=full.size(); next=int(dt)+1;
-            }
-        } while(dt<seconds);
-        st.wall.push_back(work*full.size()/(1000.*dt));
-        std::printf("window %s n=%zu B_ms=%.4f Full_ms=%.4f Full_T=%.4f wall_T=%.4f SM_MHz=%.0f/%.0f W_end=%.1f\n",
-            names[arm],full.size(),b_ms,median_of(full),work/median_of(full),st.wall.back(),
-            mhz0,nvml.sm_mhz(),nvml.power_w());
-        std::fflush(stdout);
+        std::printf("[V122_STEP1_GATE] arm=ASTRA_R240_S64 all_tiles=%u diff_words=0 hits=%zu/%zu nodig_hits=%zu PASS\n",
+                    Tiles,ref_hits.size(),ref_hits.size(),ref_hits.size());
     }
-    for(auto ev:{start,packed,compute,end}) ck(cudaEventDestroy(ev));
-    for(int i=0;i<2;++i){
-        auto& st=stats[i];
-        std::printf("%s A_ms=%.4f Scan_incl_repair_ms=%.4f repair_ms=%.4f Full_ms=%.4f Scan_T=%.4f Full_T=%.4f wall_T=%.4f\n",
-            names[i],median_of(st.pack),median_of(st.scan),median_of(st.fix),median_of(st.full),
-            work/median_of(st.scan),work/median_of(st.full),median_d(st.wall));
-    }
-    const double a=work/median_of(stats[0].full), b=work/median_of(stats[1].full);
-    std::printf("S64 vs EB6 delta=%+.3f%% target=8.2T %s\n",100.*(b/a-1.),
-                b>=8.2 && b>a ? "met in this run" : "missed");
-    std::puts("[ASTRA_S64_BENCH_DONE] 60 s timed. Bench only. No pool connection.");
-    return 0; // Throughput is a measurement. Only correctness/runtime failures are errors.
-}
+};
 } // namespace
 
 int astra_s64_selftest() {
     s64_test::run();
     return 0;
-}
-
-int v122_run_bench(int dev) {
-    std::puts("[Astra-R240-S64] Bench | checking CPU reference and CUDA device");
-    s64_test::run();
-    return run_s64_bench(dev,15);
 }

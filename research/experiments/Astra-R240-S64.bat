@@ -11,7 +11,7 @@ set "SECONDS=0"
 echo.
 echo     Pearl Ada    /    Astra-R240-S64    /    GPU %GPU%
 echo.
-echo     [1] Bench       S64 vs EB6, 60 s timed, no network
+echo     [1] Bench       Full power, V122 + S64, 6 rounds, no network
 echo     [2] Mine        Suprnova testnet, S64, Ctrl+C to stop
 echo.
 choice /c 12 /n /m "Select [1/2] "
@@ -31,7 +31,7 @@ Pearl-Ada.exe --pool %POOL% --worker %WORKER% --gpu %GPU% --seconds %SECONDS%
 goto done
 
 :bench
-echo [Bench] Checking results before timing. This never connects to a pool.
+echo [Bench] Checking results, then 12 samples per kernel. No pool connection.
 fp8-engine.exe --s64-bench %GPU%
 :done
 set "RC=%ERRORLEVEL%"

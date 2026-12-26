@@ -4,7 +4,7 @@ Build records, benchmark notes, and archives for the Windows x64 reference syste
 
 - [Research archive by commit](research/archive/README.md): changes, CI and verification evidence.
 - [319 build records](research/319-PROVENANCE.md): host and payload source commits and CI.
-- [Astra-R240-S64](research/experiments/Astra-R240-S64.md) offers two Windows modes from `Start.bat`. Choose **1** for a 60-second S64 vs EB6 benchmark or **2** for the Suprnova testnet miner. Set `PEARL_WALLET` locally before using mode 2 with the [CI build](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/actions/runs/51979542371).
+- [Astra-R240-S64](research/experiments/Astra-R240-S64.md) offers two Windows modes from `Start.bat`. Choose **1** for the V122 full-power ABBA benchmark with S64 (6 rounds, 12 samples per kernel) or **2** for the Suprnova testnet miner. Set `PEARL_WALLET` locally before using mode 2 with the [CI build](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/actions/workflows/build-research-s64.yml?query=branch%3Aresearch).
 - [Benchmark notes](benchmarks/README.md): measurement records and context.
 - [Hardware and toolchain](research/HARDWARE.md): reference environment.
 - [Branch archive](BRANCH_ARCHIVE.md): original branch tips and the [historical tag inventory](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/blob/51351312d66476462ee69d59fc9f201794fe5900/research/archive/INDEX.md).
