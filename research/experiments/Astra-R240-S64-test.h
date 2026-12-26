@@ -57,7 +57,7 @@ inline uint32_t step(const uint8_t* a, const uint8_t* b, uint32_t prev,
     const unsigned mx = std::max(pm, cut), e = mx >> 7, shift = e & 31;
     const unsigned clip = (1u << shift) - 1, scale = e*0x800000u + 0xf3800000u;
     const unsigned u = unsigned(uu) + astra_s64::SeedU;
-    const unsigned v = unsigned(vv) + astra_s64::SeedV;
+    const unsigned v = unsigned(vv) + unsigned(astra_s64::SeedV);
     unsigned lo = v + ((todo & (0u-todo) & minus) ? clip : 0u);
     const unsigned hi = 241u*u + v + ww;
     bool small = false;

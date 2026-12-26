@@ -125,6 +125,10 @@ int run(int dev, int seconds) {
     ck(cudaMemcpy(dkey.p, hkey, 32, cudaMemcpyHostToDevice));
     ck(cudaMemcpy(dbound.p, hbound, 32, cudaMemcpyHostToDevice));
     Buffer<Repairs> queue(1);
+    static_assert(offsetof(Repairs, size)==2*sizeof(int4));
+    const int4 seeds[2] = {make_int4(SeedU,SeedU,SeedU,SeedU),
+                           make_int4(SeedV,SeedV,SeedV,SeedV)};
+    ck(cudaMemcpy(queue.p,seeds,sizeof(seeds),cudaMemcpyHostToDevice));
     static_assert(TILES==Tiles);
     auto pack_a = [&](int arm) {
         v122_launch(packA[arm],dim3(M*128/32),dim3(256),nullptr,da.p,pa_5p.p);

@@ -25,10 +25,22 @@ static_assert(unsigned(SeedU) * 240u + unsigned(SeedV) == 0u);
 
 struct Ticket { unsigned tile, range, off_grid; };
 struct Repairs {
+    int4 init_u, init_v;                // immutable, outside the reset span
     unsigned size;
     Ticket work[Tiles];               // at most one ticket per warp
     uint32_t values[Tiles][16][32];   // only written/read for a flagged tile
 };
+
+// An immediate accumulator costs 32 MOVs per steady-state K32 in ptxas.
+// Import two aligned fragments once, ahead of all 128 steps. Volatile PTX
+// prevents rematerializing the constants at each MMA site.
+__device__ __forceinline__ int4 load_seed(const int4* address) {
+    int4 value;
+    asm volatile("ld.global.v4.s32 {%0,%1,%2,%3}, [%4];"
+        : "=r"(value.x), "=r"(value.y), "=r"(value.z), "=r"(value.w)
+        : "l"(address) : "memory");
+    return value;
+}
 
 // Shifting the internal FP32 state down six exponents also shifts each
 // packed carry threshold by 0x300. The original five planes are unchanged.
@@ -323,6 +335,8 @@ __global__ void __launch_bounds__(256, 2) astra_s64_scan(
 
     uint32_t prev[4][4] = {};
     unsigned sticky = 0;
+    const int4 u = load_seed(&pending->init_u);
+    const int4 v = load_seed(&pending->init_v);
 
     // Prime stage 0 before K32 loop
     {
@@ -346,13 +360,13 @@ __global__ void __launch_bounds__(256, 2) astra_s64_scan(
 
         uint32_t t0, t1, t2, t3, t4, t5, t6, t7;
         AFrag aq[3];
-        int vv0[4] = {SeedV, SeedV, SeedV, SeedV};
-        int uu0[4] = {SeedU, SeedU, SeedU, SeedU};
+        int vv0[4] = {v.x, v.y, v.z, v.w};
+        int uu0[4] = {u.x, u.y, u.z, u.w};
         int mm0[4];
         const AFrag a_e5 = v70_a_matrix<0>(aux_a);
         auto run_e5 = [&](int jj, uint32_t& p_lo, uint32_t& p_hi) {
-            const float seed = __uint_as_float(SeedU);
-            float a[4] = {seed, seed, seed, seed};
+            float a[4] = {__int_as_float(u.x), __int_as_float(u.y),
+                          __int_as_float(u.z), __int_as_float(u.w)};
             e5m2_qmma(a_e5, bsingle(aux_b_ptr + 128u * unsigned(jj)), a);
             asm("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(p_lo) : "r"(__float_as_uint(a[0])), "r"(__float_as_uint(a[1])));
             asm("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(p_hi) : "r"(__float_as_uint(a[2])), "r"(__float_as_uint(a[3])));
@@ -397,8 +411,8 @@ __global__ void __launch_bounds__(256, 2) astra_s64_scan(
             const uint32_t pair0 = (j == 0) ? t0 : (j == 1 ? t2 : t4);
             const uint32_t pair1 = (j == 0) ? t1 : (j == 1 ? t3 : t5);
 
-            int vv_n[4] = {SeedV, SeedV, SeedV, SeedV};
-            int uu_n[4] = {SeedU, SeedU, SeedU, SeedU};
+            int vv_n[4] = {v.x, v.y, v.z, v.w};
+            int uu_n[4] = {u.x, u.y, u.z, u.w};
             int mm_n[4];
             ExpPlanes bp0_n{}, bp1_n{};
 
