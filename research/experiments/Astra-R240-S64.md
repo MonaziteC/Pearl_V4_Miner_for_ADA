@@ -16,6 +16,12 @@
 
 每个方案先进行一次非计分的检查和 3 次预热。普通和压力输入在采样前分别核对 16 个 CPU 样本、32,000 个摘要及开启和关闭摘要时的完整命中集合。S64 的编码与 EB6 不同，使用独立的常驻 B 缓冲区，A 按当前方案打包。表中 `full_TMAC` 采用 A 打包和扫描总时间的中位数，S64 包含完整修复开销。B 打包耗时单列。修复探针只在非计分阶段采一次，计分区间内未为 S64 单独增加事件。表内相对成绩沿用 V122 的 BASE，末行另列 S64 相对 EB6 的变化。
 
+[双模式源码 ed494544](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/commit/ed494544255d0ceef1d3aaef7aa790249ef85c3b) · [Windows 构建与菜单验证](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/actions/runs/51980827293) · [未预填地址的 CI 包](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/actions/runs/51980827293/artifacts/17925031700)
+
+Windows x64 已通过 CPU 自检、默认与显式选择器检查、SM89 静态检查及菜单分流测试。S64 和 EB6 主循环分别为 514 和 548 条热路径指令，均无寄存器溢出读写。DLL SHA-256 为 `0b2a4c94c8014d8ad90c899917e02a8962acc8001ec150f1ef60c270c94dd95f`。
+
+以模拟 CUDA 事件执行本次生成的 Step 2，三种不同的事件间隔均得到 24 次非计分扫描、72 个正式样本。验证了正逆序、两种常驻 B 编码及修复计入 Full。菜单测试只核对命令和参数，未实际连接矿池。新包尚无真机满功耗成绩或矿池回执。
+
 ## 历史构建 afc42f02（固定时长方案已撤下）
 
 
