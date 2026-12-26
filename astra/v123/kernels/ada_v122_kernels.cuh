@@ -444,26 +444,24 @@ __device__ __forceinline__ TriPending a2_tri_pre_v122(
     }
 
     if constexpr (LAZY_TINY == 2) {
-        // The common case has <=1 bit per mask. Only a replay lane
-        // needs to isolate the low bit before computing its sign.
+        // Predict a negative peel from any negative bit. On a multi-bit
+        // replay only, undo the prediction if the first hit was positive.
         uint32_t r0 = tb0 | (m0 & (m0 - 1u));
         uint32_t r1 = tb1 | (m1 & (m1 - 1u));
-        uint32_t first0 = m0, first1 = m1;
+        uint32_t n0, n1;
+        asm("lop3.b32 %0,%1,%2,%3,0x60;" : "=r"(n0) : "r"(m0),"r"(ap.b[3]),"r"(bp0.b[3]));
+        asm("lop3.b32 %0,%1,%2,%3,0x60;" : "=r"(n1) : "r"(m1),"r"(ap.b[3]),"r"(bp1.b[3]));
+        if(n0) lo0 = int32_t(uint32_t(lo0) + clip0);
+        if(n1) lo1 = int32_t(uint32_t(lo1) + clip1);
         if (__builtin_expect((r0 | r1 | ta) != 0u, 0)) {
-            first0 &= 0u - m0;
-            first1 &= 0u - m1;
+            if(n0 && !(n0 & (0u-m0))) lo0 = int32_t(uint32_t(lo0) - clip0);
+            if(n1 && !(n1 & (0u-m1))) lo1 = int32_t(uint32_t(lo1) - clip1);
             r0 |= ta;
             r1 |= ta;
             replay_pack8_smem_do_lt<XRAY>(da, db, oa, ob, ta, tb0, tb1,
                 ap.b[3] ^ bp0.b[3], ap.b[3] ^ bp1.b[3],
                 clip0, clip1, r0, r1, lo0, lo1, xc);
         }
-        // Add modulo 2^32 as in the PTX peel. Replay masks are independent of low.
-        uint32_t n0, n1;
-        asm("lop3.b32 %0,%1,%2,%3,0x60;" : "=r"(n0) : "r"(first0),"r"(ap.b[3]),"r"(bp0.b[3]));
-        asm("lop3.b32 %0,%1,%2,%3,0x60;" : "=r"(n1) : "r"(first1),"r"(ap.b[3]),"r"(bp1.b[3]));
-        if(n0) lo0 = int32_t(uint32_t(lo0) + clip0);
-        if(n1) lo1 = int32_t(uint32_t(lo1) + clip1);
         return TriPending{lo0, lo1, pre0, pre1, e0, e1, sc0, sc1};
     }
     const uint32_t sx0 = ap.b[3] ^ bp0.b[3];
@@ -585,7 +583,7 @@ __device__ __forceinline__ void v122_flush_xray(
 
 // =========================================================================
 // V122 2-CTA DB Scan Kernel (5-plane SMEM 49,920 B, SP25, PACED3 CA, peeled s=127)
-// Sign mode 2, EB 3/4 split j2 first row or both. EB 1 is the original EB6.
+// Sign mode 2 only in final j=3 pairs, EB 3/4 split j2 first row or both. EB 1 is the original EB6.
 template<int LAZY_TINY, int EB_MODE, int JMAX, bool COUNT_FB, bool XRAY>
 __global__ void __launch_bounds__(256, 2) v122_scan_db2cta(
     const uint8_t* __restrict__ pack_a,
@@ -817,7 +815,7 @@ __global__ void __launch_bounds__(256, 2) v122_scan_db2cta(
             uint32_t pa_j = 0u, pb_j = 0u;
             const uint32_t d_flag = compute_d_any_j(prev[j][0], prev[j][1], prev[j][2], prev[j][3], pa_j, pb_j);
             if constexpr (EB_MODE >= 2 && j == 2) {
-                const TriPending tp = a2_tri_pre_v122<LAZY_TINY, JMAX, true, XRAY>(false, da0, db0, 0u, 256u,
+                const TriPending tp = a2_tri_pre_v122<1, JMAX, true, XRAY>(false, da0, db0, 0u, 256u,
                     da0 + DELTA_S1 + 16u, db_dp0, db_dp1, d_flag, pa_j,
                     ap0_h, bp0_c, bp1_c, ta0_h, tb0, tb1, pair0,
                     prev[2][0], prev[2][1], 64 * vv_c[0], mm_c[0], 64 * vv_c[1], mm_c[1], xc);
@@ -829,7 +827,7 @@ __global__ void __launch_bounds__(256, 2) v122_scan_db2cta(
                     tp_j2r0.lo1 = early_shift123(tp.lo1,mm_c[1],tp.e1);
                 }
             } else {
-                a2_tri_v122<LAZY_TINY, JMAX, XRAY>(false, da0, db0, 0u, unsigned(j) * 128u,
+                a2_tri_v122<1, JMAX, XRAY>(false, da0, db0, 0u, unsigned(j) * 128u,
                     da0 + DELTA_S1 + 16u, db_dp0, db_dp1, d_flag, pa_j,
                     ap0_h, bp0_c, bp1_c, ta0_h, tb0, tb1, pair0,
                     prev[j][0], prev[j][1], 64 * vv_c[0], mm_c[0], 64 * vv_c[1], mm_c[1], xc);
@@ -852,7 +850,7 @@ __global__ void __launch_bounds__(256, 2) v122_scan_db2cta(
 
             if constexpr (XRAY) ck_t = xclock();
             if constexpr (EB_MODE >= 1 && j == 2) {
-                const TriPending tp = a2_tri_pre_v122<LAZY_TINY, JMAX, true, XRAY>(false, da0, db0, 128u, 256u,
+                const TriPending tp = a2_tri_pre_v122<1, JMAX, true, XRAY>(false, da0, db0, 128u, 256u,
                     da0 + 128u + DELTA_S1 + 16u, db_dp0, db_dp1, d_flag, pb_j,
                     ap1_h, bp0_c, bp1_c, ta1_h, tb0, tb1, pair1,
                     prev[2][2], prev[2][3], 64 * vv_c[2], mm_c[2], 64 * vv_c[3], mm_c[3], xc);
@@ -864,7 +862,7 @@ __global__ void __launch_bounds__(256, 2) v122_scan_db2cta(
                     tp_j2r1.lo1 = early_shift123(tp.lo1,mm_c[3],tp.e1);
                 }
             } else {
-                a2_tri_v122<LAZY_TINY, JMAX, XRAY>(j == 0, da0, db0, 128u, unsigned(j) * 128u,
+                a2_tri_v122<1, JMAX, XRAY>(j == 0, da0, db0, 128u, unsigned(j) * 128u,
                     da0 + 128u + DELTA_S1 + 16u, db_dp0, db_dp1, d_flag, pb_j,
                     ap1_h, bp0_c, bp1_c, ta1_h, tb0, tb1, pair1,
                     prev[j][2], prev[j][3], 64 * vv_c[2], mm_c[2], 64 * vv_c[3], mm_c[3], xc);
