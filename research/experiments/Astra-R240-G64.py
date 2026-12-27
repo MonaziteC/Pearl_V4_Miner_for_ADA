@@ -16,7 +16,7 @@ OUT=Path('build/audit')
 NAME='Astra-R240-G64'
 d14=runpy.run_path(str(HERE/'Astra-R240-D14.py'))
 once=d14['once']
-ARMS={'g64w':(1,1),'g64':(0,1),'g64e':(0,2)}
+ARMS={'g64c':(1,1),'g64':(0,1),'g64e':(1,2)}
 
 def kernels(s):
     # Use the exact N9FR prefix and one-hot loop. Shift only the comparison
@@ -42,10 +42,25 @@ def kernels(s):
             "shr.u32 p,p,6;\n\t"
 '''+start)
 
+    # Use a pair of half predicates and select the flag for the active
+    # dot instead of unpacking two magnitudes inside the replay branch.
+    compact=once(loop,'greplay(', 'creplay(')
+    compact=once(compact,'choose,tiny,neg,low;', 'choose,tiny,neg,low,q0,q1;')
+    i=compact.index('            "shr.u32 tm,%17')
+    j=compact.index('            "@low or.',i)
+    compact=compact[:i]+r'''            "mov.b32 tm,0x40004000;\n\t"
+            "setp.eq.f16x2 q0|q1,%17,tm;\n\t"
+            "not.pred low,choose;\n\t"
+            "and.pred q0,q0,low;\n\t"
+            "and.pred q1,q1,choose;\n\t"
+            "or.pred low,q0,q1;\n\t"
+'''+compact[j:]
+    loop+=compact
+
     def specialize(src):
         return (src.replace('a2_tri_pre_v122','gpre').replace('a2_tri_v122','gpair')
                 .replace('tri_end_i32_v122(','finish<LAZY_TINY>(')
-                .replace('tri_end_f2i_v122(','deferred<Wide>('))
+                .replace('tri_end_f2i_v122(','deferred<Early>('))
     pair=s[s.index('template<int LAZY_TINY, int JMAX, bool DEFER_F2I, bool XRAY>'):s.index('__device__ __forceinline__ void v122_epilogue_tile')]
     pair=specialize(once(pair,'0x3b003b00u','0x38203820u'))
     i=pair.index('    uint32_t m0, m1, high=0;')
@@ -53,25 +68,34 @@ def kernels(s):
     pair=pair[:i]+'''    uint32_t m0,m1;
     gmask<true>(ap,bp0,bp1,pair,da_dp,db_dp0,db_dp1,m0,m1);
     const uint32_t sx0=ap.b[3]^bp0.b[3],sx1=ap.b[3]^bp1.b[3];
+    // Addition of the signed residual commutes with the multiply-add
+    // modulo 2^32. Both halves of a marked lane are discarded as before.
+    if constexpr (LAZY_TINY) {
+        lo0=int(unsigned(lo0)+240u*unsigned(hi0));
+        lo1=int(unsigned(lo1)+240u*unsigned(hi1));
+    }
     uint32_t r0=s1_peel_opt(m0,tb0,sx0,clip0,lo0);
     uint32_t r1=s1_peel_opt(m1,tb1,sx1,clip1,lo1);
     if (__builtin_expect((r0 | r1 | ta)!=0u, 0)) {
         uint32_t at=ta;
         asm("" : "+r"(at));
         r0|=at; r1|=at;
-        greplay<XRAY>(da,db,oa,ob,at,tb0,tb1,sx0,sx1,clip0,clip1,r0,r1,lo0,lo1,xc,mx);
+        if constexpr(LAZY_TINY)
+            creplay<XRAY>(da,db,oa,ob,at,tb0,tb1,sx0,sx1,clip0,clip1,r0,r1,lo0,lo1,xc,mx);
+        else
+            greplay<XRAY>(da,db,oa,ob,at,tb0,tb1,sx0,sx1,clip0,clip1,r0,r1,lo0,lo1,xc,mx);
     }
 '''+pair[j:]
     mark='// V122 5-Plane Packer'
     sig='template<int LAZY_TINY, int EB_MODE, int JMAX, bool COUNT_FB, bool XRAY>'
     scan=specialize(s[s.index(sig+'\n__global__'):s.index(mark)])
-    scan=once(scan,sig,'template<int Wide,int EB_MODE,bool COUNT_FB>')
+    scan=once(scan,sig,'template<int Early,int EB_MODE,bool COUNT_FB>')
     scan=once(scan,'v122_scan_db2cta(', 'g64_scan(')
-    scan=once(scan,'    extern __shared__','''    constexpr int LAZY_TINY=Wide, JMAX=0;
+    scan=once(scan,'    extern __shared__','''    constexpr int LAZY_TINY=Early, JMAX=0;
     constexpr bool XRAY=false;
     extern __shared__''')
     scan=once(scan,'    uint32_t xc[6] = {};','''    uint32_t xc[6] = {};
-    init_seeds<Wide>(smem_base,tx);
+    init_seeds(smem_base,tx);
     unsigned range=0;''')
     for sym in ('qa','qb','da0_base','db0_base'):
         # Materialize the four invariant addresses only in the prologue.
@@ -79,7 +103,7 @@ def kernels(s):
         if n!=1: raise ValueError(sym)
     scan=once(scan,'        int vv0[4]','''        const int4 u=seed(smem_base+1024u);
         const int4 v=seed(smem_base+2064u);
-        const int4 qs=Wide ? seed(smem_base+3104u) : u;
+        const int4 qs=u;
         int vv0[4]''')
     for name in ('vv0','vv_n','uu0','uu_n'):
         scan=once(scan,name+'[4] = {}',name+'[4] = {'+','.join(name[0]+'.'+i for i in 'xyzw')+'}')
@@ -97,8 +121,8 @@ def kernels(s):
                        tid_out>>6,(tid_out>>5)&1,tid_out&31,range,xc[5],fb_count);
 '''+ep)
     scan=once(scan,'out_tc.col, t, lane, key','out_tc.col, tid_out&3, tid_out&31, key')
-    s=once(s,'ARM_N9FR = 10,','ARM_N9FR = 10, ARM_G64W=11, ARM_G64=12, ARM_G64E=13,')
-    s=once(s,'|| arm == ARM_N9FR;', '|| arm == ARM_N9FR || arm == ARM_G64W || arm == ARM_G64 || arm == ARM_G64E;')
+    s=once(s,'ARM_N9FR = 10,','ARM_N9FR = 10, ARM_G64C=11, ARM_G64=12, ARM_G64E=13,')
+    s=once(s,'|| arm == ARM_N9FR;', '|| arm == ARM_N9FR || arm == ARM_G64C || arm == ARM_G64 || arm == ARM_G64E;')
     return once(s,mark,'namespace g64 {\n#include "Astra-R240-G64.cuh"\n'+masks+loop+pair+scan+'} // g64\n'+mark)
 
 def live(s):
@@ -108,15 +132,15 @@ def live(s):
 def registry(s):
     sym='    if (!std::strcmp(name,"n9fr_scan"))'
     extra=''
-    for k,(wide,eb) in ARMS.items():
+    for k,(early,eb) in ARMS.items():
         for suf,fb in (('','false'),('_fb','true')):
-            extra+=f'    if (!std::strcmp(name,"{k}_scan{suf}")) return reinterpret_cast<const void*>(v122::g64::g64_scan<{wide},{eb},{fb}>);\n'
+            extra+=f'    if (!std::strcmp(name,"{k}_scan{suf}")) return reinterpret_cast<const void*>(v122::g64::g64_scan<{early},{eb},{fb}>);\n'
     s=once(s,sym,extra+sym)
     s=once(s,'if (!env || !*env || !std::strcmp(env,"d14r"))','''if (!env || !*env || !std::strcmp(env,"g64e")) return v122::ARM_G64E;
-    if (!std::strcmp(env,"g64w")) return v122::ARM_G64W;
+    if (!std::strcmp(env,"g64c")) return v122::ARM_G64C;
     if (!std::strcmp(env,"g64")) return v122::ARM_G64;
     if (!std::strcmp(env,"d14r"))''')
-    s=once(s,'one of: d14r,','one of: g64e, g64, g64w, d14r,')
+    s=once(s,'one of: d14r,','one of: g64e, g64, g64c, d14r,')
     mark='case v122::ARM_N9FR:'
     s=once(s,mark,''.join(f'case v122::ARM_{k.upper()}: return "ASTRA_R240_{k.upper()}";\n        ' for k in ARMS)+mark)
     s=once(s,'#include "Astra-R240-D14.cu"','''#include "Astra-R240-D14.cu"
@@ -129,16 +153,16 @@ static uint32_t g64_expected(v122::Arm arm,bool stress) {
     s=once(s,'    d14_check_gpu();','    g64_check_gpu();')
     i=s.index('    const v122::Arm arms[n_arms]')
     j=s.index('    require(fn_tri_a',i)
-    s=s[:i]+'''    const v122::Arm arms[n_arms]={v122::ARM_N9FR,v122::ARM_G64W,v122::ARM_G64,v122::ARM_G64E};
-    const void* prod[n_arms]={scan_lookup_v122("n9fr_scan"),scan_lookup_v122("g64w_scan"),
+    s=s[:i]+'''    const v122::Arm arms[n_arms]={v122::ARM_N9FR,v122::ARM_G64C,v122::ARM_G64,v122::ARM_G64E};
+    const void* prod[n_arms]={scan_lookup_v122("n9fr_scan"),scan_lookup_v122("g64c_scan"),
         scan_lookup_v122("g64_scan"),scan_lookup_v122("g64e_scan")};
-    const void* counted[n_arms]={scan_lookup_v122("n9fr_scan_fb"),scan_lookup_v122("g64w_scan_fb"),
+    const void* counted[n_arms]={scan_lookup_v122("n9fr_scan_fb"),scan_lookup_v122("g64c_scan_fb"),
         scan_lookup_v122("g64_scan_fb"),scan_lookup_v122("g64e_scan_fb")};
     std::puts("[G64] Count = anchor fallbacks for N9FR, repaired lanes for G64 variants.");
 '''+s[j:]
     s=once(s,'fb==(stress ? 168653267u : 504u)','fb==g64_expected(arm,stress)')
     s=once(s,'stats[a].real_fb==504','stats[a].real_fb==g64_expected(arms[a],false)')
-    s=once(s,'best==0?"n9f":best==1?"n9fr":best==2?"d14":"d14r"', 'best==0?"n9fr":best==1?"g64w":best==2?"g64":"g64e"')
+    s=once(s,'best==0?"n9f":best==1?"n9fr":best==2?"d14":"d14r"', 'best==0?"n9fr":best==1?"g64c":best==2?"g64":"g64e"')
     i=s.index('int v122_run_bench(')
     return s[:i]+re.sub('N9F(?!R)','N9FR',s[i:]).replace('[D14_', '[G64_').replace('"real_fb"','"count"').replace('fb=%u %s','count=%u %s')
 
@@ -155,7 +179,7 @@ def integrate():
     for p in [K/(NAME+'.cuh'),K/'ada_v122_kernels.cuh']:
         shutil.copyfile(p,OUT/p.name)
     with (OUT/'COMMIT.txt').open('a',encoding='ascii') as f:
-        f.write('G64=reference N9FR, wide EB6, narrow EB6 and narrow EB8\n')
+        f.write('G64=reference N9FR, early EB6, late EB6 and early EB8\n')
 
 
 def audit():
@@ -173,9 +197,9 @@ def audit():
     for n,label in enumerate(('EB6','N9','N9F','D14','D14R','N9FR'),1):
         for fb in (0,1):
             targets.append((label+('_fb' if fb else ''),f'v122_scan_db2ctaILi{n}ELi1ELi0ELb{fb}ELb0E'))
-    for key,(wide,eb) in ARMS.items():
+    for key,(early,eb) in ARMS.items():
         for fb in (0,1):
-            targets.append((key.upper()+('_fb' if fb else ''),f'g64_scanILi{wide}ELi{eb}ELb{fb}E'))
+            targets.append((key.upper()+('_fb' if fb else ''),f'g64_scanILi{early}ELi{eb}ELb{fb}E'))
     for label,marker in targets:
         matches=[fn for fn in blocks if re.search(marker,fn)]
         if len(matches)!=1 or matches[0] not in ptx:
@@ -210,11 +234,11 @@ def audit():
         print(label,json.dumps(vals,sort_keys=True),flush=True)
     if report['N9FR']['hot']!=533 or report['N9FR']['vote']!=9 or report['N9FR']['bar_after']<59:
         errors.append('N9FR control drift')
-    for label in ('G64W','G64','G64E'):
+    for label in ('G64C','G64','G64E'):
         v=report[label]
         v['delta_hot']=v['hot']-report['N9FR']['hot']
         print(label,'Hot instruction delta vs N9FR:',v['delta_hot'])
-        if v['vote']!=8 or v['wide240']!=(32 if label=='G64W' else 0):
+        if v['vote']!=8 or v['wide240']!=0:
             errors.append(label+' unexpected mask votes or wide count')
     out=dict(kernels=report,errors=errors,sha256=hashlib.sha256(exe.read_bytes()).hexdigest())
     (OUT/'audit.json').write_text(json.dumps(out,indent=2),encoding='utf8')

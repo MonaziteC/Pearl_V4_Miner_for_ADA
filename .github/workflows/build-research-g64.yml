@@ -52,7 +52,7 @@ jobs:
         with:
           arch: x64
 
-      - name: Compile SM89 G64, G64E, G64W and N9FR with the independent 319 reference
+      - name: Compile SM89 G64, G64E, G64C and N9FR with the independent 319 reference
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           New-Item -ItemType Directory -Force build/v122,build/sm89,build/audit,build/dist | Out-Null
@@ -101,7 +101,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $false
           & ./build/dist/fp8-engine.exe --g64-selftest
           if ($LASTEXITCODE -ne 0) { throw 'CPU reference failed' }
-          foreach ($pair in @('default,ASTRA_R240_G64E','g64e,ASTRA_R240_G64E','g64,ASTRA_R240_G64','g64w,ASTRA_R240_G64W','n9fr,ASTRA_R240_N9FR')) {
+          foreach ($pair in @('default,ASTRA_R240_G64E','g64e,ASTRA_R240_G64E','g64,ASTRA_R240_G64','g64c,ASTRA_R240_G64C','n9fr,ASTRA_R240_N9FR')) {
             $arm,$expected = $pair.Split(',')
             if ($arm -eq 'default') { Remove-Item Env:ADA_V122_ARM -ErrorAction SilentlyContinue }
             else { $env:ADA_V122_ARM=$arm }
@@ -266,8 +266,8 @@ jobs:
             $m = cmd.exe /d /c bundle\route-test.bat g64e 2 | Out-String
             $n = cmd.exe /d /c bundle\route-test.bat g64 2 | Out-String
             $e = cmd.exe /d /c bundle\route-test.bat n9fr 2 | Out-String
-            $r = cmd.exe /d /c bundle\route-test.bat g64w 2 | Out-String
-            if ($r -notmatch 'arm=ASTRA_R240_G64W ' -or $r -notmatch 'ROUTE_MINE') { throw 'G64W routing' }
+            $r = cmd.exe /d /c bundle\route-test.bat g64c 2 | Out-String
+            if ($r -notmatch 'arm=ASTRA_R240_G64C ' -or $r -notmatch 'ROUTE_MINE') { throw 'G64C routing' }
             Write-Output $b,$m,$n,$e,$r
             if ($m -notmatch 'arm=ASTRA_R240_G64E ' -or $n -notmatch 'arm=ASTRA_R240_G64 ' -or $e -notmatch 'arm=ASTRA_R240_N9FR ') { throw 'Wrong live arm' }
             if ($n -notmatch 'ROUTE_MINE' -or $e -notmatch 'ROUTE_MINE') { throw 'Missing comparison arm' }

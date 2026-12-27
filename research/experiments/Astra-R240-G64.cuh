@@ -8,14 +8,11 @@ static_assert(240u*unsigned(SeedU)+unsigned(SeedV)==0u);
 // The first panel has 16 padding bytes per 1024 data bytes.
 // Shared seeds are broadcast from this immutable padding. Their live
 // ranges now end before the last pairs instead of spanning the back edge.
-template<int Wide>
 __device__ __forceinline__ void init_seeds(unsigned base,unsigned tx){
     if(tx==0){
-        constexpr int u=Wide?32768:SeedU, v=Wide?-7864320:SeedV;
         asm volatile("st.shared.v4.s32 [%0+1024],{%1,%1,%1,%1};\n\t"
-                     "st.shared.v4.s32 [%0+2064],{%2,%2,%2,%2};\n\t"
-                     "st.shared.v4.s32 [%0+3104],{%3,%3,%3,%3};"
-                     :: "r"(base),"r"(u),"r"(v),"r"(SeedU) : "memory");
+                     "st.shared.v4.s32 [%0+2064],{%2,%2,%2,%2};"
+                     :: "r"(base),"r"(SeedU),"r"(SeedV) : "memory");
     }
 }
 __device__ __forceinline__ int4 seed(unsigned offset){
@@ -36,30 +33,22 @@ __device__ __forceinline__ void check_range(unsigned& flag,const int(&u)[4]){
         : "+r"(flag) : "r"(u[0]),"r"(u[1]),"r"(u[2]),"r"(u[3]));
 }
 
-template<bool Wide>
+template<bool Early>
 __device__ __forceinline__ unsigned finish(int low,int high,int neg,unsigned e,unsigned sc){
-    int shifted;
-    if constexpr(Wide){
-        const int64_t val=int64_t(high)*240LL + int64_t(low);
-        asm("shf.r.wrap.b32 %0,%1,%2,%3;" : "=r"(shifted)
-            : "r"(unsigned(val)),"r"(unsigned(uint64_t(val)>>32)),"r"(e));
-    } else {
-        // The mask test is applied to the whole lane before any output.
-        const unsigned val=240u*unsigned(high)+unsigned(low);
-        shifted=int(val)>>(e&31u);
-    }
+    const unsigned val=Early ? unsigned(low) : 240u*unsigned(high)+unsigned(low);
+    const int shifted=int(val)>>(e&31u);
     float f;
     int s=int(unsigned(shifted)-unsigned(neg));
     asm("cvt.rz.f32.s32 %0,%1;" : "=f"(f) : "r"(s));
     return __float_as_uint(f*__uint_as_float(sc));
 }
 
-template<bool Wide>
+template<bool Early>
 __device__ __forceinline__ unsigned deferred(int low,int high,unsigned old,unsigned e,unsigned sc){
     int neg;
     asm("cvt.rzi.s32.f32 %0,%1;" : "=r"(neg)
         : "f"(__uint_as_float(old-sc-0x40800000u)));
-    return finish<Wide>(low,high,neg,e,sc);
+    return finish<Early>(low,high,neg,e,sc);
 }
 
 // One warp replays four exact dots, one K position per lane. P8 stores

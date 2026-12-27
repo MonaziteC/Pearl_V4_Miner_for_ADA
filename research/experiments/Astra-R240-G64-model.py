@@ -6,6 +6,7 @@ Count marked lanes and dots over the fixed fixture, not cycles or throughput.
 import hashlib
 from pathlib import Path
 import runpy
+import platform
 import subprocess
 import tempfile
 
@@ -17,6 +18,30 @@ def pinned(path):
         raise ValueError('Input changed: '+path)
     return b.decode()
 
+# Check permanent broadcast words against every cp.async destination.
+used=set()
+for tx in range(256):
+    k=(tx&127)*16
+    xy=k+((k&1024)>>6)+(tx>>7)*4160
+    ww=xy+1024*(tx&2)
+    ws=ww+64*(k&16)
+    r=tx&63
+    dp=(tx>>7)*4160+16*r+1024*(r&3)+48
+    for a,n in [(xy,16),(xy+2080,16),(8320+ww,16),(16640+xy,16),(18720+xy,16),
+                (8320+dp,4) if k&1024 else (8352+ws,16)]:
+        assert not set(range(a,a+n))&used
+        used.update(range(a,a+n))
+assert len(used)==23040 and max(used)<24960
+assert all(x not in used for i in (1024,2064) for x in range(i,i+16))
+# Check the A fragment loads as well, with the frozen v70 lane equations.
+read=set()
+for tx in range(256):
+    lane=tx&31
+    a=16*((tx>>6)*16+(lane&15))+1024*(lane&3)+16*(lane>>4)
+    for base in (a,a+32):
+        read.update(range(base,base+16))
+assert len(read)==4096 and read.issubset(used)
+encoder=pinned('kernels/ada_v100_kernels.cuh')
 probe=pinned('experiments/fp8/probe.cu')
 scan=pinned('kernels/scan_v122.cu')
 valuation=pinned('kernels/ada_v74_valuation.h')
@@ -30,6 +55,9 @@ cpp=r'''#include <cstdint>
 #include <cstdio>
 #include <cassert>
 #include <omp.h>
+#include <cmath>
+#include <stdexcept>
+#include <cstring>
 #include "ada_v74_valuation.h"
 #include "g64-model.h"
 using namespace std;
@@ -74,7 +102,7 @@ inline U dotstep(const Segment& a,const Segment& b,U prev){
     U sig=w>24 ? mag>>(w-24):mag<<(24-w);
     return (sum<0?0x80000000u:0u)|(U(anchor+w-26+127)<<23)|(sig&0x7fffffu);
 }
-void count(vector<uint8_t>& aa,vector<uint8_t>& bb) {
+void count(vector<uint8_t>& aa,vector<uint8_t>& bb,int expected) {
     auto a=convert(aa),b=convert(bb);
     long long low=0,coarse=0,hi=0,both=0,any=0,assigned=0,locks=0;
 #pragma omp parallel for schedule(dynamic,32) reduction(+:low,coarse,hi,both,any,assigned,locks)
@@ -106,12 +134,73 @@ void count(vector<uint8_t>& aa,vector<uint8_t>& bb) {
         }
         locks+=badtile;
     }
+    assert(any==expected);
     printf("low=%lld coarse=%lld high=%lld both=%lld union=%lld bad_dots=%lld tiles=%lld\n",low,coarse,hi,both,any,assigned,locks);fflush(stdout);
 }
+// Cross-check the packing and signed reduction logic against group() on
+// a separate full-length dot from every tile of each input distribution.
+#include "encoder.h"
+#include "Astra-R240-G64-test.h"
+using namespace g64_test;
+unsigned p8(uint8_t b){
+    int e=b>>3&15;
+    return (e?unsigned(((e-1)<<4) | 8 | (b&7)):unsigned(b&7))|((b&128)<<1);
+}
+unsigned repair(const uint8_t* x,const uint8_t* y,unsigned state) {
+    unsigned a[32],b[32]; int ep[32];
+    int ec=int((state>>23)&255u)-127;
+    int anchor=state?ec:-139;
+    for(int j=0;j<32;++j) {
+        a[j]=p8(x[j]); b[j]=p8(y[j]);
+        ep[j]=int((a[j]>>4)&15u)+int((b[j]>>4)&15u)-12;
+        if((a[j]&15u)&&(b[j]&15u)) anchor=std::max(anchor,ep[j]);
+    }
+    unsigned plus=0,sub=0;
+    for(int j=0;j<32;++j) {
+        unsigned m=(a[j]&15u)*(b[j]&15u);
+        unsigned v=(m<<19)>>std::min(31,std::max(0,anchor-ep[j]));
+        if((a[j]^b[j])&256u) sub+=v; else plus+=v;
+    }
+    unsigned carry=state?(((state&0x7fffffu)|0x800000u)<<2)>>std::min(31,anchor-ec):0u;
+    int64_t sum=int64_t(plus)-int64_t(sub)+((state>>31)?-int64_t(carry):int64_t(carry));
+    if(!sum) return 0;
+    uint32_t fp=word(float(sum));
+    if(std::abs(double(real(fp)))>std::abs(double(sum))) --fp;
+    return word(real(fp)*real(unsigned(anchor+102)<<23));
+}
+
 int main(){
 #include "g64-fill.h"
-    printf("regular ");count(ha_real,hb_real);
-    printf("stress ");count(ha_stress,hb_stress);
+    Sample table[256]{};
+    for (int x=0; x<256; ++x) if ((x&127)!=127) table[x] = decode(uint8_t(x));
+    for(int i=0;i<2;++i){
+       auto &aa=i?ha_stress:ha_real, &bb=i?hb_stress:hb_real;
+       unsigned nk=0,checked=0,fail=0,ng=0;
+#pragma omp parallel for reduction(+:nk,checked,fail,ng) schedule(dynamic,32)
+       for (int tile=0;tile<(int)TILES;++tile) {
+          Counts cnt;
+          unsigned p=(tile*79+tile/32*47)%512;
+          auto* a=aa.data()+(tile/320*16+p/32)*K;
+          auto* b=bb.data()+(tile%320*32+p%32)*K;
+          unsigned prev=0;
+          for(int k=0;k<K;k+=32){
+              // Once marked, the narrow lane is discarded for the entire remaining K.
+              unsigned h=(cnt.high+cnt.low) ? group(a+k,b+k,prev) : step(a+k,b+k,prev,table,cnt);
+              unsigned r=repair(a+k,b+k,prev);
+              fail+=r!=h;
+              prev=r;
+              ++nk;
+          }
+          checked+=cnt.direct;
+          ng+=cnt.high+cnt.low;
+       }
+       printf("stress=%d tiles=%zu k32=%u marked_steps=%u direct_exact=%u repair_mismatches=%u\n",i,TILES,nk,ng,checked,fail);
+       if(fail)return 1;
+    }
+
+    fflush(stdout);
+    printf("regular ");count(ha_real,hb_real,35);
+    printf("stress ");count(ha_stress,hb_stress,87841);
 }'''
 with tempfile.TemporaryDirectory() as tmp:
     td=Path(tmp)
@@ -120,6 +209,11 @@ with tempfile.TemporaryDirectory() as tmp:
                                  +part(scan,'struct XorShift32 {','struct NvmlHandle {'))
     (td/'g64-fill.h').write_text(part(scan,'    constexpr int M = 1600, N = 10240, K = 4096;',
                                         '    uint32_t hkey[8]'))
+    (td/'encoder.h').write_text('#define V100_HD\nnamespace v100 {\n'+
+         part(encoder,'V100_HD void encode_r240','// Asymmetric normal-only')+'}\n')
+    name='Astra-R240-G64-test.h'
+    (td/name).write_bytes(Path(__file__).with_name(name).read_bytes())
     (td/'count.cpp').write_text(cpp)
-    subprocess.run(['g++','-O3','-march=native','-mprefer-vector-width=512','-std=c++17','-fopenmp','count.cpp','-o','count'],cwd=td,check=True)
+    simd=['-mprefer-vector-width=512'] if platform.machine()=='x86_64' else []
+    subprocess.run(['g++','-O3','-march=native',*simd,'-std=c++17','-fopenmp','count.cpp','-o','count'],cwd=td,check=True)
     subprocess.run([str(td/'count')],cwd=td,check=True)

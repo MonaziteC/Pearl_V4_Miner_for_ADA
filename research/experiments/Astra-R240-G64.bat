@@ -5,7 +5,7 @@ title Pearl Ada - Astra-R240-G64
 set "ADA_V122_ARM=g64e"
 if /i "%~1"=="g64e" set "ADA_V122_ARM=g64e"
 if /i "%~1"=="g64" set "ADA_V122_ARM=g64"
-if /i "%~1"=="g64w" set "ADA_V122_ARM=g64w"
+if /i "%~1"=="g64c" set "ADA_V122_ARM=g64c"
 if /i "%~1"=="n9fr" set "ADA_V122_ARM=n9fr"
 if not "%~1"=="" if /i not "%~1"=="%ADA_V122_ARM%" goto invalid
 set "GPU=0"
@@ -15,7 +15,7 @@ set "SECONDS=0"
 echo.
 echo     Pearl Ada    /    Astra-R240-G64    /    GPU %GPU%
 echo.
-echo     [1] Bench       N9FR / G64W / G64 / G64E, 6 rounds, no network
+echo     [1] Bench       N9FR / G64C / G64 / G64E, 6 rounds, no network
 echo     [2] Mine        Suprnova testnet, %ADA_V122_ARM%, Ctrl+C to stop
 echo.
 choice /c 12 /n /m "Select [1/2] "
@@ -45,7 +45,7 @@ pause
 exit /b 0
 
 :invalid
-echo Usage: Start.bat [g64e ^| g64 ^| g64w ^| n9fr]
+echo Usage: Start.bat [g64e ^| g64 ^| g64c ^| n9fr]
 goto fail
 :missing
 echo Missing a required file. Extract the entire ZIP to one folder.

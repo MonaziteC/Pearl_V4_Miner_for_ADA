@@ -59,8 +59,10 @@ inline uint32_t step(const uint8_t* a, const uint8_t* b, uint32_t prev,
     const unsigned clip = (1u << shift) - 1, scale = e*0x800000u + 0xf3800000u;
     const unsigned u = unsigned(uu) + SeedU;
     const unsigned v = unsigned(vv) + unsigned(SeedV);
-    unsigned lo = v + ((todo & (0u-todo) & minus) ? clip : 0u);
+    const unsigned bias=(todo & (0u-todo) & minus) ? clip : 0u;
+    unsigned lo=v+bias;
     const unsigned hi = 241u*u + v + ww;
+    unsigned early=240u*hi+v+bias;
     bool small = false;
     todo = (todo & (todo-1u)) | tiny;
     for (unsigned i = 0; i < 32; ++i) {
@@ -70,7 +72,9 @@ inline uint32_t step(const uint8_t* a, const uint8_t* b, uint32_t prev,
         unsigned r = mag[i] >> 6;
         unsigned delta = (r & ~clip) - ((tiny & bit) ? 0u : r);
         lo += (minus & bit) ? (0u-delta) : delta;
+        early += (minus & bit) ? (0u-delta) : delta;
     }
+    require(early==240u*hi+lo, "early reconstruction mismatch");
     if (u & RangeMask) { ++cnt.high; return expected; }
     if (small) { ++cnt.low; return expected; }
     int64_t wide = int64_t(240)*int32_t(hi-SeedU+32768u) +
