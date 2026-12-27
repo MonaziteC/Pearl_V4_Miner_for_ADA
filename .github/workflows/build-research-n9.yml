@@ -6,6 +6,7 @@ on:
       - 'research/experiments/Astra-R240-N9.cu*'
       - 'research/experiments/Astra-R240-N9-test.h'
       - 'research/experiments/Astra-R240-N9.py'
+      - 'research/experiments/Astra-R240-N9-codegen.py'
       - 'research/experiments/Astra-R240-N9.bat'
       - '.github/workflows/build-research-n9.yml'
 permissions:
@@ -52,6 +53,8 @@ jobs:
         with:
           arch: x64
 
+      - name: Compare equivalent N9F condition schedules on SM89
+        run: python research-src/research/experiments/Astra-R240-N9-codegen.py
       - name: Compile SM89 N9, N9F and EB6 with the independent 319 reference
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
@@ -137,6 +140,9 @@ jobs:
             build/audit/v122-audit.json
             build/audit/v122-sass.txt
             build/audit/*.sass
+            build/audit/n9-codegen.log
+            build/audit/n9-schedules.json
+            build/audit/Astra-R240-N9.cuh
             build/audit/cuda-version.txt
             build/audit/Start.bat
             build/audit/COMMIT.txt

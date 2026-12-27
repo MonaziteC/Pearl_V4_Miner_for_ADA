@@ -30,3 +30,11 @@ d≤12 时最小非 tiny 的 z 为 4，另一侧最多为 9。d=13 新增跨界�
 1. 核验 254 个有限值的所有配对以及 0 至 22 位移，带符号极端连续累加对照独立标量参考。Windows CI 检查 DLL 的 ABI、选择器与 SASS。扫描必须 ≤128 寄存器、无溢出、2 CTA/SM、主循环 <16 KiB，无循环内 CALL 或全局读。
 2. Bench 用原版种子、压力及常规输入，各自先对 16 个 CPU 样本，再对 CTRL_319 的 32,000 个 tile、完整摘要和两种命中集合。候选与 EB6 对比回退数。沿用 6 轮正反序、12 样本和中位数，分别报告 epoch B、A、scan、Full。目标 Full ≥8.2 TMAC/s 即 ≤8.18401 ms。任一校验失败立即停止。同场 Full 落后 EB6 就记录为 PARK。
 3. Windows 菜单保留 Bench 与实挖，实挖使用同一组打包和扫描内核，先走原版 arm63 独立准入。池端实测、墙钟和接受份额单独记录。禁止用 CPU、静态计数或离线 Full 代替实挖结果。
+
+## 首轮 Windows 构建
+
+[20fff51b](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/commit/20fff51b0226d10d95083ca1e2d7053eae2d89cc) · [CI 52061522610](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/actions/runs/52061522610) · [指令审计](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/actions/runs/52061522610/artifacts/17956961032)
+
+ABI 1、algorithm 122。CPU 域检查、主机加载、选择器测试和菜单模拟通过。三个扫描均为 127 寄存器、零溢出、每 SM 2 块、屏障后 59 条。EB6 与 N9 热路径为 548 条，N9F 为 550 条。融合版原定的 16 条节省未实现。SASS 显示 ptxas 把条件 LOP3 拆成 LOP3 与 SEL，并新增 2 条 IMAD.MOV.U32。
+
+后续限定为 A09 同一判定的指令调度对照。比较原始写法、显式跳转、选择输入、延后合并、条件清零、相等比较、操作数换序和延后比较。保留原来 9 次投票与 8 个 BSSY，检查循环大小、屏障后指令和寄存器。按实际生成的热路径长度选择，再核对 DLL。没有 GPU 速度与份额结果。
