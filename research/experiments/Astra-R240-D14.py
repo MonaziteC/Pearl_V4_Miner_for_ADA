@@ -33,9 +33,9 @@ def freeze_n9f():
 
 
 def kernels(s):
-    s=once(s,'ARM_N9 = 6, ARM_N9F = 7,','ARM_N9 = 6, ARM_N9F = 7, ARM_D14 = 8, ARM_D14R = 9,')
-    s=once(s,'|| arm == ARM_N9F;', '|| arm == ARM_N9F || arm == ARM_D14 || arm == ARM_D14R;')
-    s=once(s,'FUSED_N9 = 3;', 'FUSED_N9 = 3, D14 = 4, D14R = 5;')
+    s=once(s,'ARM_N9 = 6, ARM_N9F = 7,','ARM_N9 = 6, ARM_N9F = 7, ARM_D14 = 8, ARM_D14R = 9, ARM_N9FR = 10,')
+    s=once(s,'|| arm == ARM_N9F;', '|| arm == ARM_N9F || arm == ARM_D14 || arm == ARM_D14R || arm == ARM_N9FR;')
+    s=once(s,'FUSED_N9 = 3;', 'FUSED_N9 = 3, D14 = 4, D14R = 5, N9FR = 6;')
     # Specialize only the cold loop. bfind(m0|m1) belongs to max(m0,m1).
     begin=s.index('template<bool XRAY>\n__device__ __forceinline__ void replay_pack8_smem_do_lt(')
     end=s.index('struct TriPending {',begin)
@@ -49,13 +49,23 @@ def kernels(s):
     if constexpr (LAZY_TINY==D14 || LAZY_TINY==D14R) {
         high=d14_prefix(ap,bp0,bp1,pair,m0,m1);
     } else if constexpr (JMAX == 1)''')
+    s=once(s,'LAZY_TINY == FINE_N9 || LAZY_TINY == FUSED_N9',
+           'LAZY_TINY == FINE_N9 || LAZY_TINY == FUSED_N9 || LAZY_TINY == N9FR')
+    s=once(s,'pending_pair_n9<LAZY_TINY == FUSED_N9>',
+           'pending_pair_n9<LAZY_TINY == FUSED_N9 || LAZY_TINY == N9FR>')
+    gate='            replay_pack8_smem_do_lt<XRAY>('
+    s=once(s,gate,'''            if constexpr (LAZY_TINY==N9FR)
+                d14_onehot<XRAY>(da,db,oa,ob,ta_cold,tb0,tb1,sx0,sx1,
+                                 clip0,clip1,r0,r1,lo0,lo1,xc);
+            else
+    '''+gate)
     anchor='    if constexpr (LAZY_TINY != 0) {'
     return once(s,anchor,'''    if constexpr (LAZY_TINY==D14 || LAZY_TINY==D14R) {
         uint32_t r0=s1_peel_opt(m0,tb0,sx0,clip0,lo0);
         uint32_t r1=s1_peel_opt(m1,tb1,sx1,clip1,lo1);
         if (__builtin_expect((r0 | r1 | ta | high)!=0u, 0)) {
             if (__builtin_expect(high!=0u, 0))
-                d14_extend(pair,high,da_dp,db_dp0,db_dp1,m0,m1,r0,r1);
+                d14_extend(pair,da_dp,db_dp0,db_dp1,ap.b[0],bp0.b[0],bp1.b[0],m0,m1,r0,r1);
             uint32_t at=ta;
             asm("" : "+r"(at));
             r0|=at;
@@ -75,6 +85,7 @@ def kernels(s):
 def live(s):
     tag='        if (arm == v122::ARM_N9F) return "n9f_scan";'
     return once(s,tag,tag+'''
+        if (arm == v122::ARM_N9FR) return "n9fr_scan";
         if (arm == v122::ARM_D14) return "d14_scan";
         if (arm == v122::ARM_D14R) return "d14r_scan";''')
 
@@ -82,26 +93,29 @@ def live(s):
 def registry(s):
     start='    if (!std::strcmp(name,"n9f_scan"))'
     extra=''
-    for key in ('d14','d14r'):
+    for key in ('d14','d14r','n9fr'):
         for suffix,fb in (('','false'),('_fb','true')):
             extra+=f'    if (!std::strcmp(name,"{key}_scan{suffix}")) return reinterpret_cast<const void*>(v122::v122_scan_db2cta<v122::{key.upper()},1,0,{fb},false>);\n'
     s=once(s,start,extra+start)
     s=once(s,'if (!env || !*env || !std::strcmp(env,"n9f"))', '''if (!env || !*env || !std::strcmp(env,"d14r")) return v122::ARM_D14R;
+    if (!std::strcmp(env,"n9fr")) return v122::ARM_N9FR;
     if (!std::strcmp(env,"d14")) return v122::ARM_D14;
     if (!std::strcmp(env,"n9f"))''')
-    s=once(s,'one of: n9f,','one of: d14r, d14, n9f,')
-    s=once(s,'case v122::ARM_N9:', '''case v122::ARM_D14: return "ASTRA_R240_D14";
+    s=once(s,'one of: n9f,','one of: d14r, d14, n9fr, n9f,')
+    s=once(s,'case v122::ARM_N9:', '''case v122::ARM_N9FR: return "ASTRA_R240_N9FR";
+        case v122::ARM_D14: return "ASTRA_R240_D14";
         case v122::ARM_D14R: return "ASTRA_R240_D14R";
         case v122::ARM_N9:''')
     s=once(s,'#include "Astra-R240-N9.cu"','#include "Astra-R240-N9.cu"\n#include "Astra-R240-D14.cu"')
     s=once(s,'    n9_test::run();','    n9_test::run();\n    d14_test::run();')
     s=once(s,'    n9_check_gpu();','    n9_check_gpu();\n    d14_check_gpu();')
+    s=once(s,'constexpr int n_arms = 3;', 'constexpr int n_arms = 4;')
     i=s.index('    const v122::Arm arms[n_arms]')
     j=s.index('    require(fn_tri_a',i)
-    s=s[:i]+'''    const v122::Arm arms[n_arms]={v122::ARM_N9F,v122::ARM_D14,v122::ARM_D14R};
-    const void* prod[n_arms]={scan_lookup_v122("n9f_scan"),
+    s=s[:i]+'''    const v122::Arm arms[n_arms]={v122::ARM_N9F,v122::ARM_N9FR,v122::ARM_D14,v122::ARM_D14R};
+    const void* prod[n_arms]={scan_lookup_v122("n9f_scan"),scan_lookup_v122("n9fr_scan"),
         scan_lookup_v122("d14_scan"),scan_lookup_v122("d14r_scan")};
-    const void* counted[n_arms]={scan_lookup_v122("n9f_scan_fb"),
+    const void* counted[n_arms]={scan_lookup_v122("n9f_scan_fb"),scan_lookup_v122("n9fr_scan_fb"),
         scan_lookup_v122("d14_scan_fb"),scan_lookup_v122("d14r_scan_fb")};
 '''+s[j:]
     # All three variants consume the same N9 A/B panels, including admission.
@@ -118,15 +132,15 @@ def registry(s):
     s=s.replace('vs V122_LT_EB6F2I','vs ASTRA_R240_N9F').replace('vs EB6','vs N9F')
     s=s.replace('vs_EB6','vs_N9F').replace('full_EB6','full_N9F')
     s=s.replace('[N9_RESULT]', '[D14_RESULT]').replace('[N9_BENCH_DONE]', '[D14_BENCH_DONE]')
-    s=once(s,'best==0?"eb6":best==1?"n9":"n9f"', 'best==0?"n9f":best==1?"d14":"d14r"')
+    s=once(s,'best==0?"eb6":best==1?"n9":"n9f"', 'best==0?"n9f":best==1?"n9fr":best==2?"d14":"d14r"')
     s=once(s,'        if(!a) continue;',r'''        if(!a) {
             std::printf("[D14_BASE] N9F full_TMAC=%.4f full_ms=%.4f\n",macs/(base_fu*1e9),base_fu);
             continue;
         }''')
     s=once(s,'    int best=0;',r'''    // Pair diagnostics are outside the timed region.
     for(size_t j=0;j<2*ROUNDS;++j)
-        std::printf("[D14_PAIR] %02u ms %.4f %.4f %.4f\n",unsigned(j+1),
-            stats[0].fu.at(j),stats[1].fu.at(j),stats[2].fu.at(j));
+        std::printf("[D14_PAIR] %02u ms %.4f %.4f %.4f %.4f\n",unsigned(j+1),
+            stats[0].fu.at(j),stats[1].fu.at(j),stats[2].fu.at(j),stats[3].fu.at(j));
     int best=0;''')
     return s
 
@@ -161,7 +175,7 @@ def audit():
     errors=[]
     targets=[('CTRL319',r'ada_scan32_v79.*Li319'),('packA','n9_packILi1600E'),
              ('packB','n9_packILi10240E')]
-    for n,label in enumerate(('EB6','N9','N9F','D14','D14R'),1):
+    for n,label in enumerate(('EB6','N9','N9F','D14','D14R','N9FR'),1):
         for fb in (0,1):
             targets.append((label+('_fb' if fb else ''),f'v122_scan_db2ctaILi{n}ELi1ELi0ELb{fb}ELb0E'))
     for label,marker in targets:
@@ -195,11 +209,13 @@ def audit():
                 if vals['bar_after']<1:
                     errors.append(label+' missing EB6 barrier')
         print(label,json.dumps(vals,sort_keys=True),flush=True)
-    for label in ('D14','D14R'):
+    for label in ('D14','D14R','N9FR'):
         report[label]['delta_hot']=report[label]['hot']-report['N9F']['hot']
         print(label,'Hot instruction delta vs N9F:',report[label]['delta_hot'])
     if report['N9F']['hot']!=533 or report['N9F']['vote']!=9:
         errors.append('N9F control drift')
+    if report['N9FR']['vote']!=9 or report['N9FR']['bar_after']<59:
+        errors.append('N9FR vote or barrier drift')
     for label in ('D14','D14R'):
         v=report[label]
         if v['vote']!=1 or v['bar_after']<59:

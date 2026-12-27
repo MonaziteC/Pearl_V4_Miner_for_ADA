@@ -28,11 +28,11 @@ __device__ __forceinline__ uint32_t d14_prefix(
 // value is also represented by D. If m was empty, replay every new bit.
 // The caller ORs in both tiny masks, including in the universal d>=15 case.
 __device__ __forceinline__ void d14_extend(
-    uint32_t pair,uint32_t high,uint32_t da,uint32_t db0,uint32_t db1,
+    uint32_t pair,uint32_t da,uint32_t db0,uint32_t db1,
+    uint32_t na,uint32_t nb,uint32_t nc,
     uint32_t m0,uint32_t m1,uint32_t& r0,uint32_t& r1) {
     // The packed high flag was consumed by the combined entry branch.
     // Regenerate both predicates together, avoiding scalar mask extraction.
-    (void)high;
     asm volatile("{\n\t"
         ".reg .b32 a,b,c,x,y,mag,cut,r,s; .reg .pred big0,big1,hi0,hi1;\n\t"
         "ld.shared.u32 a,[%3]; ld.shared.u32 b,[%4]; ld.shared.u32 c,[%5];\n\t"
@@ -41,11 +41,12 @@ __device__ __forceinline__ void d14_extend(
         "mov.b32 cut,0x47004700; setp.ge.f16x2 hi0|hi1,mag,cut;\n\t"
         "mov.b32 r,%0; mov.b32 s,%1;\n\t"
         "and.b32 x,a,b; and.b32 y,a,c;\n\t"
+        "lop3.b32 x,%8,%9,x,0xa8; lop3.b32 y,%8,%10,y,0xa8;\n\t"
         "@big0 mov.b32 x,0xffffffff; @big1 mov.b32 y,0xffffffff;\n\t"
         "@!hi0 bra D14_A; lop3.b32 r,x,%6,r,0xba;\n\t"
         "D14_A: @!hi1 bra D14_B; lop3.b32 s,y,%7,s,0xba;\n\t"
         "D14_B: mov.b32 %0,r; mov.b32 %1,s;\n\t"
         "}" : "+r"(r0),"+r"(r1)
-        : "r"(pair),"r"(da),"r"(db0),"r"(db1),"r"(m0),"r"(m1)
+        : "r"(pair),"r"(da),"r"(db0),"r"(db1),"r"(m0),"r"(m1),"r"(na),"r"(nb),"r"(nc)
         : "memory");
 }

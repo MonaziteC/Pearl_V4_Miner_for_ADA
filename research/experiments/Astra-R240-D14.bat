@@ -5,6 +5,7 @@ title Pearl Ada - Astra-R240-D14
 set "ADA_V122_ARM=d14r"
 if /i "%~1"=="d14r" set "ADA_V122_ARM=d14r"
 if /i "%~1"=="d14" set "ADA_V122_ARM=d14"
+if /i "%~1"=="n9fr" set "ADA_V122_ARM=n9fr"
 if /i "%~1"=="n9f" set "ADA_V122_ARM=n9f"
 if not "%~1"=="" if /i not "%~1"=="%ADA_V122_ARM%" goto invalid
 set "GPU=0"
@@ -14,7 +15,7 @@ set "SECONDS=0"
 echo.
 echo     Pearl Ada    /    Astra-R240-D14    /    GPU %GPU%
 echo.
-echo     [1] Bench       N9F / D14 / D14R, 6 rounds, no network
+echo     [1] Bench       N9F / N9FR / D14 / D14R, 6 rounds, no network
 echo     [2] Mine        Suprnova testnet, %ADA_V122_ARM%, Ctrl+C to stop
 echo.
 choice /c 12 /n /m "Select [1/2] "
@@ -44,7 +45,7 @@ pause
 exit /b 0
 
 :invalid
-echo Usage: Start.bat [d14r ^| d14 ^| n9f]
+echo Usage: Start.bat [d14r ^| d14 ^| n9fr ^| n9f]
 goto fail
 :missing
 echo Missing a required file. Extract the entire ZIP to one folder.

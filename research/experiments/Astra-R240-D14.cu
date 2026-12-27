@@ -27,8 +27,8 @@ __global__ void d14_probe(uint4* dst) {
     // Mixed old tails verify OR retention and suppression of the peeled bit.
     out.z=0x55555555u; out.w=0xaaaaaaaau;
     if(high)
-        d14_extend(pair,high,smem_addr(fifth[0]+lane),smem_addr(fifth[1]+lane),
-                   smem_addr(fifth[2]+lane),out.x,out.y,out.z,out.w);
+        d14_extend(pair,smem_addr(fifth[0]+lane),smem_addr(fifth[1]+lane),
+                   smem_addr(fifth[2]+lane),a.b[0],b.b[0],c.b[0],out.x,out.y,out.z,out.w);
     dst[id]=out;
 }
 }

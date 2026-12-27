@@ -8,7 +8,7 @@ inline bool prefix(const Item& a,const Item& b,int d) {
     return (a.n && b.n) || (d>=13 && a.x && b.x);
 }
 inline bool expand(const Item& a,const Item& b,int d) {
-    return (d>=15 || (d==14 && a.dp && b.dp)) && !prefix(a,b,d);
+    return (d>=15 || (d==14 && a.dp && b.dp && (a.n || b.n))) && !prefix(a,b,d);
 }
 inline void run() {
     Item t[256]={};

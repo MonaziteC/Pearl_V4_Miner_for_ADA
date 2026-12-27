@@ -52,7 +52,7 @@ jobs:
         with:
           arch: x64
 
-      - name: Compile SM89 D14, D14R and N9F with the independent 319 reference
+      - name: Compile SM89 D14, D14R, N9FR and N9F with the independent 319 reference
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           New-Item -ItemType Directory -Force build/v122,build/sm89,build/audit,build/dist | Out-Null
@@ -96,12 +96,12 @@ jobs:
           Write-Output $info
           if ($LASTEXITCODE -ne 0 -or $info -notmatch 'PAYLOAD_INFO abi=1 algorithm=122') { throw "Unexpected payload info: $info" }
 
-      - name: Check D14 CPU reference and all three DLL selectors without a GPU
+      - name: Check D14 CPU reference and all four DLL selectors without a GPU
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           & ./build/dist/fp8-engine.exe --d14-selftest
           if ($LASTEXITCODE -ne 0) { throw 'CPU reference failed' }
-          foreach ($pair in @('default,ASTRA_R240_D14R','d14r,ASTRA_R240_D14R','d14,ASTRA_R240_D14','n9f,ASTRA_R240_N9F')) {
+          foreach ($pair in @('default,ASTRA_R240_D14R','d14r,ASTRA_R240_D14R','d14,ASTRA_R240_D14','n9fr,ASTRA_R240_N9FR','n9f,ASTRA_R240_N9F')) {
             $arm,$expected = $pair.Split(',')
             if ($arm -eq 'default') { Remove-Item Env:ADA_V122_ARM -ErrorAction SilentlyContinue }
             else { $env:ADA_V122_ARM=$arm }
@@ -265,7 +265,9 @@ jobs:
             $m = cmd.exe /d /c bundle\route-test.bat d14r 2 | Out-String
             $n = cmd.exe /d /c bundle\route-test.bat d14 2 | Out-String
             $e = cmd.exe /d /c bundle\route-test.bat n9f 2 | Out-String
-            Write-Output $b,$m,$n,$e
+            $r = cmd.exe /d /c bundle\route-test.bat n9fr 2 | Out-String
+            if ($r -notmatch 'arm=ASTRA_R240_N9FR ' -or $r -notmatch 'ROUTE_MINE') { throw 'N9FR routing' }
+            Write-Output $b,$m,$n,$e,$r
             if ($m -notmatch 'arm=ASTRA_R240_D14R ' -or $n -notmatch 'arm=ASTRA_R240_D14 ' -or $e -notmatch 'arm=ASTRA_R240_N9F ') { throw 'Wrong live arm' }
             if ($n -notmatch 'ROUTE_MINE' -or $e -notmatch 'ROUTE_MINE') { throw 'Missing comparison arm' }
             if ($b -notmatch 'ROUTE_BENCH 0' -or $b -match 'ROUTE_MINE') { throw 'Bench route failed' }

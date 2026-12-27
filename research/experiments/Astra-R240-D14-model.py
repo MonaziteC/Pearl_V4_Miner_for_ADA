@@ -94,7 +94,7 @@ void count(vector<uint8_t>& aa,vector<uint8_t>& bb) {
                         hi|=d>=14;
                         U m=(x.n&y.n)|(d>=13?x.x&y.x:0);
                         U prevmask=d>=15?~(x.t|y.t):(d==14?(x.n&y.n)|((x.d&y.d)&(x.n|y.n)):m);
-                        U extra=d>=15?~m:d==14?(x.d&y.d&~m):0;
+                        U extra=d>=15?~m:d==14?(x.d&y.d&(x.n|y.n)&~m):0;
                         U r=(prevmask&(prevmask-1))|x.t|y.t;
                         U q=(m&(m-1))|x.t|y.t|extra;
                         n2+=__builtin_popcount(r); f2+=__builtin_popcount(q);
