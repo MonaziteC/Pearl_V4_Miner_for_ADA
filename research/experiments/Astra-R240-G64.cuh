@@ -5,19 +5,35 @@ constexpr int SeedU=0x3f008000;
 constexpr int SeedV=-0x10780000;
 constexpr unsigned RangeMask=0x00ff0000u;
 static_assert(240u*unsigned(SeedU)+unsigned(SeedV)==0u);
-static __device__ int4 seeds[4]={{SeedU,SeedU,SeedU,SeedU},{SeedV,SeedV,SeedV,SeedV},
-    {32768,32768,32768,32768},{-7864320,-7864320,-7864320,-7864320}};
-
-__device__ __forceinline__ int4 seed(int n){
+// The first panel has 16 padding bytes per 1024 data bytes.
+// Shared seeds are broadcast from this immutable padding. Their live
+// ranges now end before the last pairs instead of spanning the back edge.
+template<int Wide>
+__device__ __forceinline__ void init_seeds(unsigned base,unsigned tx){
+    if(tx==0){
+        constexpr int u=Wide?32768:SeedU, v=Wide?-7864320:SeedV;
+        asm volatile("st.shared.v4.s32 [%0+1024],{%1,%1,%1,%1};\n\t"
+                     "st.shared.v4.s32 [%0+2064],{%2,%2,%2,%2};\n\t"
+                     "st.shared.v4.s32 [%0+3104],{%3,%3,%3,%3};"
+                     :: "r"(base),"r"(u),"r"(v),"r"(SeedU) : "memory");
+    }
+}
+__device__ __forceinline__ int4 seed(unsigned offset){
     int4 s;
-    // Load once, outside the K32 loop. Avoid 4 rematerializations per IMMA.
-    asm volatile("ld.global.v4.s32 {%0,%1,%2,%3},[%4];"
-        : "=r"(s.x),"=r"(s.y),"=r"(s.z),"=r"(s.w) : "l"(seeds+n) : "memory");
+    asm volatile("ld.shared.v4.s32 {%0,%1,%2,%3},[%4];"
+        : "=r"(s.x),"=r"(s.y),"=r"(s.z),"=r"(s.w) : "r"(offset) : "memory");
     return s;
 }
+__device__ __forceinline__ unsigned fixed_address(unsigned value, unsigned lane){
+    unsigned out;
+    asm volatile("shfl.sync.idx.b32 %0,%1,%2,31,0xffffffff;"
+        : "=r"(out) : "r"(value), "r"(lane));
+    return out;
+}
 __device__ __forceinline__ void check_range(unsigned& flag,const int(&u)[4]){
-    flag |= unsigned(u[0]) | unsigned(u[1]);
-    flag |= unsigned(u[2]) | unsigned(u[3]);
+    asm volatile("lop3.b32 %0,%0,%1,%2,0xfe;\n\t"
+                 "lop3.b32 %0,%0,%3,%4,0xfe;"
+        : "+r"(flag) : "r"(u[0]),"r"(u[1]),"r"(u[2]),"r"(u[3]));
 }
 
 template<bool Wide>

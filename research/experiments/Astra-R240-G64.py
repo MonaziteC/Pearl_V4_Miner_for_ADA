@@ -38,7 +38,7 @@ def kernels(s):
             "and.b32 sb,%17,65535;\n\t"
             "selp.b32 tm,tm,sb,choose;\n\t"
             "setp.eq.u32 low,tm,0x4000;\n\t"
-            "@low lop3.b32 %4,p,63,%4,0xea;\n\t"
+            "@low or.b32 %4,%4,p;\n\t"
             "shr.u32 p,p,6;\n\t"
 '''+start)
 
@@ -71,10 +71,16 @@ def kernels(s):
     constexpr bool XRAY=false;
     extern __shared__''')
     scan=once(scan,'    uint32_t xc[6] = {};','''    uint32_t xc[6] = {};
-    const int4 qs=seed(0);
-    const int4 u=Wide ? seed(2) : qs;
-    const int4 v=Wide ? seed(3) : seed(1);
+    init_seeds<Wide>(smem_base,tx);
     unsigned range=0;''')
+    for sym in ('qa','qb','da0_base','db0_base'):
+        # Materialize the four invariant addresses only in the prologue.
+        scan,n=re.subn(r'(\b'+sym+r' = )([^;]+);',r'\1fixed_address(\2,lane);',scan)
+        if n!=1: raise ValueError(sym)
+    scan=once(scan,'        int vv0[4]','''        const int4 u=seed(smem_base+1024u);
+        const int4 v=seed(smem_base+2064u);
+        const int4 qs=Wide ? seed(smem_base+3104u) : u;
+        int vv0[4]''')
     for name in ('vv0','vv_n','uu0','uu_n'):
         scan=once(scan,name+'[4] = {}',name+'[4] = {'+','.join(name[0]+'.'+i for i in 'xyzw')+'}')
     scan=once(scan,'float a[4] = {};','float a[4] = {'+','.join('__int_as_float(qs.'+i+')' for i in 'xyzw')+'};')
@@ -85,8 +91,12 @@ def kernels(s):
         raise ValueError('Unexpected MMA schedule')
     scan=scan.replace(end,end+'\n                check_range(range,uu_n);').replace('64 * vv_c[','vv_c[')
     ep='    v122_epilogue_tile(prev, out_tc.row, out_tc.col,'
-    scan=once(scan,ep,'''    finalize<COUNT_FB>(prev,pack_a,pack_b,out_tc.row,out_tc.col,wr,wc,lane,range,xc[5],fb_count);
+    scan=once(scan,ep,'''    unsigned tid_out;
+    asm volatile("mov.u32 %0, %%tid.x;" : "=r"(tid_out) :: "memory");
+    finalize<COUNT_FB>(prev,pack_a,pack_b,out_tc.row,out_tc.col,
+                       tid_out>>6,(tid_out>>5)&1,tid_out&31,range,xc[5],fb_count);
 '''+ep)
+    scan=once(scan,'out_tc.col, t, lane, key','out_tc.col, tid_out&3, tid_out&31, key')
     s=once(s,'ARM_N9FR = 10,','ARM_N9FR = 10, ARM_G64W=11, ARM_G64=12, ARM_G64E=13,')
     s=once(s,'|| arm == ARM_N9FR;', '|| arm == ARM_N9FR || arm == ARM_G64W || arm == ARM_G64 || arm == ARM_G64E;')
     return once(s,mark,'namespace g64 {\n#include "Astra-R240-G64.cuh"\n'+masks+loop+pair+scan+'} // g64\n'+mark)
