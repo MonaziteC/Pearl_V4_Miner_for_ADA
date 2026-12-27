@@ -159,7 +159,7 @@ def bench(src):
     header = once(header, '    Buffer<unsigned long long> ddiag(8);',
                   '    Buffer<uint8_t> pb_n9(160u * 128u * v122::STRIDE_5P);')
     header += '''    auto validate = [&](bool stress) -> int {
-        std::printf("[V122_STEP1] input=%s\\\\n",stress ? "stress" : "regular");
+        std::printf("[V122_STEP1] input=%s\\n",stress ? "stress" : "regular");
         const auto& input_a=stress ? ha_stress : ha_real;
         const auto& input_b=stress ? hb_stress : hb_real;
 '''
@@ -224,7 +224,7 @@ def bench(src):
     ck(cudaEventSynchronize(ev1));
     float packB_n9=0;
     ck(cudaEventElapsedTime(&packB_n9,ev0,ev1));
-    std::printf("[N9] epoch_packB_ms EB6=%.4f N9/N9F=%.4f\\\\n",packB_ms,packB_n9);
+    std::printf("[N9] epoch_packB_ms EB6=%.4f N9/N9F=%.4f\\n",packB_ms,packB_n9);
     std::puts("[Bench] V122 ABBA | 6 rounds | 12 samples per arm | vs EB6");
 ''')
     anchor='        ck(cudaMemcpy(&stats[a].real_fb, dfb.p, 4, cudaMemcpyDeviceToHost));'
