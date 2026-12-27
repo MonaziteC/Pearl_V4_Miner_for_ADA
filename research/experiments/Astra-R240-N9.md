@@ -38,3 +38,27 @@ d≤12 时最小非 tiny 的 z 为 4，另一侧最多为 9。d=13 新增跨界�
 ABI 1、algorithm 122。CPU 域检查、主机加载、选择器测试和菜单模拟通过。三个扫描均为 127 寄存器、零溢出、每 SM 2 块、屏障后 59 条。EB6 与 N9 热路径为 548 条，N9F 为 550 条。融合版原定的 16 条节省未实现。SASS 显示 ptxas 把条件 LOP3 拆成 LOP3 与 SEL，并新增 2 条 IMAD.MOV.U32。
 
 后续限定为 A09 同一判定的指令调度对照。比较原始写法、显式跳转、选择输入、延后合并、条件清零、相等比较、操作数换序和延后比较。保留原来 9 次投票与 8 个 BSSY，检查循环大小、屏障后指令和寄存器。按实际生成的热路径长度选择，再核对 DLL。没有 GPU 速度与份额结果。
+
+## 双模式测试包与最终汇编
+
+[源码 e905b2c9](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/commit/e905b2c99df26d8acd57e6e4639f89e653d3feea) · [Windows CI 52062256657](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/actions/runs/52062256657) · [完整审计 17956418165](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/actions/runs/52062256657/artifacts/17956418165)
+
+由 CUDA 12.8.93 编译。ABI 1，算法编号 122，主机与载荷独立。构建脚本以固定版本 EB6 为起点，运行 `Astra-R240-N9.py prepare` 后执行 `Astra-R240-N9-codegen.py`，再编译 DLL。后者只改工作副本的融合判定。实际头文件保存在审计包，校验值在 COMMIT.txt。若跳过第二步，得到的是首轮条件写法。
+
+预编译的 SM89 cubin 中，八种等价写法的热路径指令依次为 original 551、edges 534、mux 553、late 550、late_mov 550、equal 568、reorder 551、delay 551。equal 屏障后只剩 58 条，未通过筛选。选中 edges，显式跳过融合条件的 PTX 在最终 SASS 中被转换为谓词控制的 LOP3。下表以实际链接后的 DLL 为准。
+
+| 内核 | 热路径指令 | 整数指令 | 循环 KiB | 屏障后指令 | 屏障后 F2I | 每线程寄存器 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| V122_LT_EB6F2I | 548 | 421 | 15.41 | 59 | 6 | 127 |
+| ASTRA_R240_N9 | 548 | 421 | 15.41 | 59 | 6 | 127 |
+| ASTRA_R240_N9F | 533 | 406 | 15.17 | 60 | 6 | 127 |
+
+三项均保留每步 12 IMMA、4 QMMA、16 次宽乘加和 9 次投票。每块 49,920 字节动态共享内存，静态资源估算 2 CTA/SM，未见溢出、主循环全局读或内部 CALL。N9F 将 16 条独立 SEL 去掉，整体净减 15 条。A/B 新打包均为 32 个寄存器。DLL SHA-256 为 `220d313f65bbe127280f3bc2ad5e828356abafeac752945aae432d8bb861f7e0`。
+
+CPU 自检在 Linux 与 Windows 各通过 1,483,868 个组合和 32,768 次 K32 标量对比。本地另外核对了 8,258,048 次同值极端累加和 282,624 次正负进位边界更新。GPU 掩码、全摘要、双模式命中、Full 和池端反馈仍需在 SM89 真机验证。状态为 UNVERIFIED。
+
+### 使用方法
+
+[Windows x64 构建 17957515669](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/actions/runs/52062256657/artifacts/17957515669) 已通过三个任务。主机与载荷版本匹配，菜单路由通过模拟命令验证，全程没有连接矿池。
+
+解压后运行 `Start.bat`。菜单 1 对 EB6、N9、N9F 各测 12 个样本。无联网、无固定时长，完成后输出 `N9_RESULT` 与 `N9_BENCH_DONE`。菜单 2 使用 N9F，可运行 `Start.bat n9` 或 `Start.bat eb6` 后选 2 进行对照。使用公开 CI 包实挖前，在本地设置 `PEARL_WALLET`。运行时核对 `[ADA_V122_ADMISSION]` 打印的内核名称。基准结果不会触发自动挖矿或修改功耗限制。
