@@ -4,7 +4,8 @@ Build records, benchmark notes, and archives for the Windows x64 reference syste
 
 - [Research archive by commit](research/archive/README.md): changes, CI and verification evidence.
 - [319 build records](research/319-PROVENANCE.md): host and payload source commits and CI.
-- [Astra-R240-N9](research/experiments/Astra-R240-N9.md) compares two residue filters against EB6 on SM89. N9 and N9F are experimental. Keep EB6 as the performance reference.
+- [Astra-R240-D14](research/experiments/Astra-R240-D14.md) compares deferred residue expansion against the measured N9F control on SM89.
+- [Astra-R240-N9](research/experiments/Astra-R240-N9.md) compares two residue filters against EB6 on SM89. N9F won this comparison and is the next research control.
 - [Astra-R240-S64](research/experiments/Astra-R240-S64.md) offers two Windows modes from `Start.bat`. Choose **1** for the V122 full-power ABBA benchmark with S64 (6 rounds, 12 samples per kernel) or **2** for the Suprnova testnet miner. Set `PEARL_WALLET` locally before using mode 2 with the [CI build](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/actions/workflows/build-research-s64.yml?query=branch%3Aresearch).
 - [Benchmark notes](benchmarks/README.md): measurement records and context.
 - [Hardware and toolchain](research/HARDWARE.md): reference environment.
