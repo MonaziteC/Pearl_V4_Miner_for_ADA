@@ -33,6 +33,8 @@ def kernels(s):
                 ('"+r"(lo1)','"+r"(lo1), "+r"(xc[5])'),('"r"(m0 | m1)','"r"(m0 | m1), "r"(mx)'),
                 ('choose,tiny,neg;', 'choose,tiny,neg,low;')]:
         loop=once(loop,a,b)
+    # Compare the selected 16-bit anchor. Using two packed FP predicates
+    # here makes ptxas duplicate comparisons and mask updates on SM89.
     start='            "selp.b32 tm,'
     loop=once(loop,start,r'''            "shr.u32 tm,%17,16;\n\t"
             "and.b32 sb,%17,65535;\n\t"
@@ -41,22 +43,6 @@ def kernels(s):
             "@low or.b32 %4,%4,p;\n\t"
             "shr.u32 p,p,6;\n\t"
 '''+start)
-
-    # Use a pair of half predicates and select the flag for the active
-    # dot instead of unpacking two magnitudes inside the replay branch.
-    compact=once(loop,'greplay(', 'creplay(')
-    compact=once(compact,'choose,tiny,neg,low;', 'choose,tiny,neg,low,q0,q1;')
-    compact=once(compact,'.reg .pred choose,tiny,neg,low,q0,q1;', '.reg .pred choose,tiny,neg,low,q0,q1; .reg .b32 mag2,cut2;')
-    i=compact.index('            "shr.u32 tm,%17')
-    j=compact.index('            "@low or.',i)
-    compact=compact[:i]+r'''            "mov.b32 cut2,0x40004000; mov.b32 mag2,%17;\n\t"
-            "setp.eq.f16x2 q0|q1,mag2,cut2;\n\t"
-            "not.pred low,choose;\n\t"
-            "and.pred q0,q0,low;\n\t"
-            "and.pred q1,q1,choose;\n\t"
-            "or.pred low,q0,q1;\n\t"
-'''+compact[j:]
-    loop+=compact
 
     def specialize(src):
         return (src.replace('a2_tri_pre_v122','gpre').replace('a2_tri_v122','gpair')
@@ -81,10 +67,7 @@ def kernels(s):
         uint32_t at=ta;
         asm("" : "+r"(at));
         r0|=at; r1|=at;
-        if constexpr(LAZY_TINY)
-            creplay<XRAY>(da,db,oa,ob,at,tb0,tb1,sx0,sx1,clip0,clip1,r0,r1,lo0,lo1,xc,mx);
-        else
-            greplay<XRAY>(da,db,oa,ob,at,tb0,tb1,sx0,sx1,clip0,clip1,r0,r1,lo0,lo1,xc,mx);
+        greplay<XRAY>(da,db,oa,ob,at,tb0,tb1,sx0,sx1,clip0,clip1,r0,r1,lo0,lo1,xc,mx);
     }
 '''+pair[j:]
     mark='// V122 5-Plane Packer'
