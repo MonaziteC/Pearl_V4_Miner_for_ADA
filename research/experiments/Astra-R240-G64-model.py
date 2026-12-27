@@ -169,7 +169,38 @@ unsigned repair(const uint8_t* x,const uint8_t* y,unsigned state) {
     return word(real(fp)*real(unsigned(anchor+102)<<23));
 }
 
+void boundary_tests(){
+ Sample table[256]{};
+ for(int v=0;v<256;v++) if((v&127)!=127) table[v]=decode(uint8_t(v));
+ uint8_t x[32],y[32];
+ Counts cnt; unsigned long long n=0;
+ for(int a=0;a<256;++a) if((a&127)!=127)
+ for(int b=0;b<256;++b) if((b&127)!=127)
+ for(unsigned t=0;t<5;t++) {
+    for(int j=0;j<32;j++) {
+       x[j]=a; y[j]=b;
+       if(t==1 && j) y[j]=0;
+       if(t==2 && (j&1)) x[j]^=128;
+       if(t==3 && (j%3==0)) x[j]^=128;
+       if(t==4 && j>0) {
+          x[j]=(j==1?0x7e:1);y[j]=(j==1?0x7e:1); if(j&1) y[j]^=128;
+       }
+    }
+    for (int e : {-19,0,12,13,14,19,20,21,22,29}){
+       for (unsigned sign=0;sign<2;++sign) {
+          // The fast state is always an exact multiple of 2^-12 before the first exception.
+          unsigned prev=e< -12 ? 0u : (sign<<31)|(unsigned(e+127)<<23);
+          if(t==3 && e>=13) prev--;
+          auto value=step(x,y,prev,table,cnt);
+          assert(repair(x,y,prev)==value);
+          ++n;
+       }
+    }
+ }
+ printf("K32 structure tests n=%llu direct=%u high=%u grid=%u PASS\n",n,cnt.direct,cnt.high,cnt.low);
+}
 int main(){
+    boundary_tests();
 #include "g64-fill.h"
     Sample table[256]{};
     for (int x=0; x<256; ++x) if ((x&127)!=127) table[x] = decode(uint8_t(x));

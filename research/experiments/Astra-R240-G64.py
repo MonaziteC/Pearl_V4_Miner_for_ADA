@@ -46,10 +46,11 @@ def kernels(s):
     # dot instead of unpacking two magnitudes inside the replay branch.
     compact=once(loop,'greplay(', 'creplay(')
     compact=once(compact,'choose,tiny,neg,low;', 'choose,tiny,neg,low,q0,q1;')
+    compact=once(compact,'.reg .pred choose,tiny,neg,low,q0,q1;', '.reg .pred choose,tiny,neg,low,q0,q1; .reg .b32 mag2,cut2;')
     i=compact.index('            "shr.u32 tm,%17')
     j=compact.index('            "@low or.',i)
-    compact=compact[:i]+r'''            "mov.b32 tm,0x40004000;\n\t"
-            "setp.eq.f16x2 q0|q1,%17,tm;\n\t"
+    compact=compact[:i]+r'''            "mov.b32 cut2,0x40004000; mov.b32 mag2,%17;\n\t"
+            "setp.eq.f16x2 q0|q1,mag2,cut2;\n\t"
             "not.pred low,choose;\n\t"
             "and.pred q0,q0,low;\n\t"
             "and.pred q1,q1,choose;\n\t"
