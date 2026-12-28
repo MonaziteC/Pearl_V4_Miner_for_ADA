@@ -2,7 +2,7 @@
 setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0" || exit /b 1
 title Pearl Ada - Astra-R240-G64
-set "ADA_V122_ARM=g64e"
+set "ADA_V122_ARM=n9fr"
 if /i "%~1"=="g64e" set "ADA_V122_ARM=g64e"
 if /i "%~1"=="g64" set "ADA_V122_ARM=g64"
 if /i "%~1"=="g64c" set "ADA_V122_ARM=g64c"
@@ -45,7 +45,7 @@ pause
 exit /b 0
 
 :invalid
-echo Usage: Start.bat [g64e ^| g64 ^| g64c ^| n9fr]
+echo Usage: Start.bat [n9fr ^| g64c ^| g64 ^| g64e]
 goto fail
 :missing
 echo Missing a required file. Extract the entire ZIP to one folder.

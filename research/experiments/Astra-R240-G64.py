@@ -120,7 +120,8 @@ def registry(s):
         for suf,fb in (('','false'),('_fb','true')):
             extra+=f'    if (!std::strcmp(name,"{k}_scan{suf}")) return reinterpret_cast<const void*>(v122::g64::g64_scan<{early},{eb},{fb}>);\n'
     s=once(s,sym,extra+sym)
-    s=once(s,'if (!env || !*env || !std::strcmp(env,"d14r"))','''if (!env || !*env || !std::strcmp(env,"g64e")) return v122::ARM_G64E;
+    s=once(s,'if (!env || !*env || !std::strcmp(env,"d14r"))','''if (!env || !*env) return v122::ARM_N9FR;
+    if (!std::strcmp(env,"g64e")) return v122::ARM_G64E;
     if (!std::strcmp(env,"g64c")) return v122::ARM_G64C;
     if (!std::strcmp(env,"g64")) return v122::ARM_G64;
     if (!std::strcmp(env,"d14r"))''')
@@ -147,6 +148,13 @@ static uint32_t g64_expected(v122::Arm arm,bool stress) {
     s=once(s,'fb==(stress ? 168653267u : 504u)','fb==g64_expected(arm,stress)')
     s=once(s,'stats[a].real_fb==504','stats[a].real_fb==g64_expected(arms[a],false)')
     s=once(s,'best==0?"n9f":best==1?"n9fr":best==2?"d14":"d14r"', 'best==0?"n9fr":best==1?"g64c":best==2?"g64":"g64e"')
+    # A candidate can clear 8.2 and lose all 12 pairs against N9FR.
+    s=once(s,r'full_ms=%.4f\n",macs/(base_fu*1e9),base_fu);',
+           r'full_ms=%.4f target=8.2 %s\n",macs/(base_fu*1e9),base_fu,macs/(base_fu*1e9)>=8.2 ? "met" : "missed");')
+    s=once(s,r'wins=%u/12 target=8.2 %s\n',r'wins=%u/12 target=8.2 %s comparison=%s\n')
+    s=once(s,'ms<base_fu && rate>=8.2 ? "met" : "missed");',
+           '''rate>=8.2 ? "met" : "missed",
+            ms<base_fu ? "faster" : (ms>base_fu ? "slower" : "tie"));''')
     i=s.index('int v122_run_bench(')
     return s[:i]+re.sub('N9F(?!R)','N9FR',s[i:]).replace('[D14_', '[G64_').replace('"real_fb"','"count"').replace('fb=%u %s','count=%u %s')
 

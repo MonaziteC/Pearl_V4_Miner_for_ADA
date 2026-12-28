@@ -101,7 +101,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $false
           & ./build/dist/fp8-engine.exe --g64-selftest
           if ($LASTEXITCODE -ne 0) { throw 'CPU reference failed' }
-          foreach ($pair in @('default,ASTRA_R240_G64E','g64e,ASTRA_R240_G64E','g64,ASTRA_R240_G64','g64c,ASTRA_R240_G64C','n9fr,ASTRA_R240_N9FR')) {
+          foreach ($pair in @('default,ASTRA_R240_N9FR','g64e,ASTRA_R240_G64E','g64,ASTRA_R240_G64','g64c,ASTRA_R240_G64C','n9fr,ASTRA_R240_N9FR')) {
             $arm,$expected = $pair.Split(',')
             if ($arm -eq 'default') { Remove-Item Env:ADA_V122_ARM -ErrorAction SilentlyContinue }
             else { $env:ADA_V122_ARM=$arm }
@@ -258,15 +258,20 @@ jobs:
           $menu = Get-Content -Raw bundle/Start.bat
           $test = $menu.Replace('fp8-engine.exe --g64-bench %GPU%', 'echo ROUTE_BENCH %GPU%').Replace('Pearl-Ada.exe --pool ', 'echo ROUTE_MINE ')
           if ($test -match '(?im)^(Pearl-Ada\.exe |fp8-engine\.exe --g64-bench)') { throw 'Stub failure' }
-          $test = $test.Replace('choice /c 12 /n /m "Select [1/2] "', 'cmd /c exit %2').Replace("pause`r`n","rem pause`r`n")
+          $test = $test.Replace('choice /c 12 /n /m "Select [1/2] "', 'cmd /c exit %ROUTE_MODE%').Replace("pause`r`n","rem pause`r`n")
           $test | Set-Content -Encoding ascii bundle/route-test.bat
           $env:PEARL_WALLET = 'test-only'
           try {
-            $b = cmd.exe /d /c bundle\route-test.bat g64e 1 | Out-String
-            $m = cmd.exe /d /c bundle\route-test.bat g64e 2 | Out-String
-            $n = cmd.exe /d /c bundle\route-test.bat g64 2 | Out-String
-            $e = cmd.exe /d /c bundle\route-test.bat n9fr 2 | Out-String
-            $r = cmd.exe /d /c bundle\route-test.bat g64c 2 | Out-String
+            $env:ROUTE_MODE = '1'
+            $b = cmd.exe /d /c bundle\route-test.bat | Out-String
+            $env:ROUTE_MODE = '2'
+            $default = cmd.exe /d /c bundle\route-test.bat | Out-String
+            if ($default -notmatch 'arm=ASTRA_R240_N9FR ' -or $default -notmatch 'ROUTE_MINE' -or $default -match 'ROUTE_BENCH') { throw 'Default must be N9FR' }
+            Write-Output $default
+            $m = cmd.exe /d /c bundle\route-test.bat g64e | Out-String
+            $n = cmd.exe /d /c bundle\route-test.bat g64 | Out-String
+            $e = cmd.exe /d /c bundle\route-test.bat n9fr | Out-String
+            $r = cmd.exe /d /c bundle\route-test.bat g64c | Out-String
             if ($r -notmatch 'arm=ASTRA_R240_G64C ' -or $r -notmatch 'ROUTE_MINE') { throw 'G64C routing' }
             Write-Output $b,$m,$n,$e,$r
             if ($m -notmatch 'arm=ASTRA_R240_G64E ' -or $n -notmatch 'arm=ASTRA_R240_G64 ' -or $e -notmatch 'arm=ASTRA_R240_N9FR ') { throw 'Wrong live arm' }
