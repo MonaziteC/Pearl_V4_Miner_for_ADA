@@ -1,11 +1,12 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0" || exit /b 1
-title Pearl Ada - Astra-R256
-set "ADA_V122_ARM=n9fr"
+title Pearl Ada - Astra-R256 v3
+set "ADA_V122_ARM=r256"
 if /i "%~1"=="r256" set "ADA_V122_ARM=r256"
-if /i "%~1"=="r256e8" set "ADA_V122_ARM=r256e8"
-if /i "%~1"=="r256e10" set "ADA_V122_ARM=r256e10"
+if /i "%~1"=="r256e4" set "ADA_V122_ARM=r256e4"
+if /i "%~1"=="r256n" set "ADA_V122_ARM=r256n"
+if /i "%~1"=="r256n4" set "ADA_V122_ARM=r256n4"
 if /i "%~1"=="n9fr" set "ADA_V122_ARM=n9fr"
 if not "%~1"=="" if /i not "%~1"=="%ADA_V122_ARM%" goto invalid
 set "GPU=0"
@@ -13,9 +14,9 @@ set "POOL=prl-test.suprnova.cc:3390"
 set "WORKER=4070S-R256"
 set "SECONDS=0"
 echo.
-echo     Pearl Ada    /    Astra-R256 v2    /    GPU %GPU%
+echo     Pearl Ada    /    Astra-R256 v3    /    GPU %GPU%
 echo.
-echo     [1] Bench       N9FR / R256_EB6 / R256_EB8U / R256_EB10U, ABBA + NVML burst
+echo     [1] Bench       R256_EB6 / R256_EB4 / R256_NOP8_EB6 / R256_NOP8_EB4, ABBA + NVML burst
 echo     [2] Mine        Suprnova testnet, %ADA_V122_ARM%, Ctrl+C to stop
 echo.
 choice /c 12 /n /m "Select [1/2] "
@@ -45,7 +46,7 @@ pause
 exit /b 0
 
 :invalid
-echo Usage: Start.bat [n9fr ^| r256 ^| r256e8 ^| r256e10]
+echo Usage: Start.bat [r256 ^| r256e4 ^| r256n ^| r256n4 ^| n9fr]
 goto fail
 :missing
 echo Missing a required file. Extract the entire ZIP to one folder.
