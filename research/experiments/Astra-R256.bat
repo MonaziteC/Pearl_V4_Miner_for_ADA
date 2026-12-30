@@ -4,8 +4,8 @@ cd /d "%~dp0" || exit /b 1
 title Pearl Ada - Astra-R256
 set "ADA_V122_ARM=n9fr"
 if /i "%~1"=="r256" set "ADA_V122_ARM=r256"
-if /i "%~1"=="r256j" set "ADA_V122_ARM=r256j"
 if /i "%~1"=="r256e8" set "ADA_V122_ARM=r256e8"
+if /i "%~1"=="r256l" set "ADA_V122_ARM=r256l"
 if /i "%~1"=="n9fr" set "ADA_V122_ARM=n9fr"
 if not "%~1"=="" if /i not "%~1"=="%ADA_V122_ARM%" goto invalid
 set "GPU=0"
@@ -13,9 +13,9 @@ set "POOL=prl-test.suprnova.cc:3390"
 set "WORKER=4070S-R256"
 set "SECONDS=0"
 echo.
-echo     Pearl Ada    /    Astra-R256    /    GPU %GPU%
+echo     Pearl Ada    /    Astra-R256 v2    /    GPU %GPU%
 echo.
-echo     [1] Bench       N9FR / R256_EB6 / R256_JMAX / R256_EB8U, 6 rounds, no network
+echo     [1] Bench       N9FR / R256_EB6 / R256_EB8U / R256_LEA64, ABBA + NVML burst
 echo     [2] Mine        Suprnova testnet, %ADA_V122_ARM%, Ctrl+C to stop
 echo.
 choice /c 12 /n /m "Select [1/2] "
@@ -34,7 +34,7 @@ Pearl-Ada.exe --pool %POOL% --worker %WORKER% --gpu %GPU% --seconds %SECONDS%
 goto done
 
 :bench
-echo [Bench] Checking stress and regular inputs. 12 samples per kernel.
+echo [Bench] Checking stress and regular inputs. ABBA (12 samples) + steady-state NVML burst.
 fp8-engine.exe --r256-bench %GPU%
 :done
 set "RC=%ERRORLEVEL%"
@@ -45,7 +45,7 @@ pause
 exit /b 0
 
 :invalid
-echo Usage: Start.bat [n9fr ^| r256 ^| r256j ^| r256e8]
+echo Usage: Start.bat [n9fr ^| r256 ^| r256e8 ^| r256l]
 goto fail
 :missing
 echo Missing a required file. Extract the entire ZIP to one folder.
