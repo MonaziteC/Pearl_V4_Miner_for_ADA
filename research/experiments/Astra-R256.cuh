@@ -600,8 +600,8 @@ __global__ void __launch_bounds__(256, 2) r256_scan_db2cta(
 #pragma unroll
         for (int i = 0; i < 4; ++i) { vv_c[i] = vv0[i]; hi_c[i] = hi0[i]; }
 
-        R256PendingLite tp_j2r0{}, tp_j2r1{};
-        int hi_j2r0_0 = 0, hi_j2r0_1 = 0, hi_j2r1_0 = 0, hi_j2r1_1 = 0;
+        R256PendingLite tp_j1r1{}, tp_j2r0{}, tp_j2r1{};
+        int hi_j1r1_0 = 0, hi_j1r1_1 = 0, hi_j2r0_0 = 0, hi_j2r0_1 = 0, hi_j2r1_0 = 0, hi_j2r1_1 = 0;
 
         auto step_pipe = [&](auto jtag) {
             constexpr int j = decltype(jtag)::value;
@@ -616,8 +616,8 @@ __global__ void __launch_bounds__(256, 2) r256_scan_db2cta(
             const uint32_t dp_b0 = db_dp + unsigned(j) * 32u;
             const uint32_t dp_b1 = dp_b0 + 4u;
 
-            // EB_MODE==2 is UNHOISTED: keeps exact j=2 IMMA interleaving (R256 freed ~20+ regs!).
-            if constexpr (EB_MODE == 2 && j == 2) {
+            // EB_MODE>=2 is UNHOISTED: keeps exact j=2 IMMA interleaving (R256 freed ~20+ regs!).
+            if constexpr (EB_MODE >= 2 && j == 2) {
                 const R256Pending tp = r256_tri_pre<COMBINE_MODE, true>(
                     false, da_p8, db_p8, 0u, 256u, da_dp, dp_b0, dp_b1,
                     ap0_h, bp0_c, bp1_c, ta0_h, tb0, tb1, pair0,
@@ -649,7 +649,17 @@ __global__ void __launch_bounds__(256, 2) r256_scan_db2cta(
             bp0_n = a2p_load(db_s1 + unsigned(j + 1) * 128u);
             bp1_n = a2p_load(db_s1 + unsigned(j + 1) * 128u + 16u);
 
-            if constexpr (EB_MODE >= 1 && j == 2) {
+            if constexpr (EB_MODE >= 3 && j == 1) {
+                const R256Pending tp = r256_tri_pre<COMBINE_MODE, true>(
+                    false, da_p8, db_p8, 128u, 128u, da_dp + 32u, dp_b0, dp_b1,
+                    ap1_h, bp0_c, bp1_c, ta1_h, tb0, tb1, pair1,
+                    prev[1][2], prev[1][3],
+                    (uint32_t(vv_c[2]) << 6) + 0x40000000u, hi_c[2],
+                    (uint32_t(vv_c[3]) << 6) + 0x40000000u, hi_c[3], d15_bad);
+                tp_j1r1 = R256PendingLite{tp.lo0, tp.lo1, tp.e0, tp.e1, tp.sc0, tp.sc1};
+                hi_j1r1_0 = hi_c[2];
+                hi_j1r1_1 = hi_c[3];
+            } else if constexpr (EB_MODE >= 1 && j == 2) {
                 const R256Pending tp = r256_tri_pre<COMBINE_MODE, true>(
                     false, da_p8, db_p8, 128u, 256u, da_dp + 32u, dp_b0, dp_b1,
                     ap1_h, bp0_c, bp1_c, ta1_h, tb0, tb1, pair1,
@@ -682,7 +692,7 @@ __global__ void __launch_bounds__(256, 2) r256_scan_db2cta(
         step_pipe(JTag<1>{});
         step_pipe(JTag<2>{});
 
-        // j=3 pre + BAR.SYNC.DEFER_BLOCKING + deferred ShiftSplit/LEA64 F2I tri_end (6 or 8 accs)
+        // j=3 pre + BAR.SYNC.DEFER_BLOCKING + deferred ShiftSplit/LEA64 F2I tri_end (6, 8, or 10 accs)
         const uint32_t tb0 = bp0_c.b[2];
         const uint32_t tb1 = bp1_c.b[2];
         const uint32_t dp_b0 = db_dp + 96u;
@@ -708,7 +718,11 @@ __global__ void __launch_bounds__(256, 2) r256_scan_db2cta(
             bar_pin_acc ^= clk_u;
         }
 
-        if constexpr (EB_MODE == 2) {
+        if constexpr (EB_MODE >= 3) {
+            prev[1][2] = r256_tri_end_f2i<COMBINE_MODE>(tp_j1r1.lo0, hi_j1r1_0, prev[1][2], tp_j1r1.e0, tp_j1r1.sc0);
+            prev[1][3] = r256_tri_end_f2i<COMBINE_MODE>(tp_j1r1.lo1, hi_j1r1_1, prev[1][3], tp_j1r1.e1, tp_j1r1.sc1);
+        }
+        if constexpr (EB_MODE >= 2) {
             prev[2][0] = r256_tri_end_f2i<COMBINE_MODE>(tp_j2r0.lo0, hi_j2r0_0, prev[2][0], tp_j2r0.e0, tp_j2r0.sc0);
             prev[2][1] = r256_tri_end_f2i<COMBINE_MODE>(tp_j2r0.lo1, hi_j2r0_1, prev[2][1], tp_j2r0.e1, tp_j2r0.sc1);
         }

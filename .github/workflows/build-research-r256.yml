@@ -101,7 +101,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $false
           & ./build/dist/fp8-engine.exe --r256-selftest
           if ($LASTEXITCODE -ne 0) { throw 'CPU reference failed' }
-          foreach ($pair in @('default,ASTRA_R240_N9FR','r256,ASTRA_R256_EB6','r256e8,ASTRA_R256_EB8U','r256l,ASTRA_R256_LEA64','n9fr,ASTRA_R240_N9FR')) {
+          foreach ($pair in @('default,ASTRA_R240_N9FR','r256,ASTRA_R256_EB6','r256e8,ASTRA_R256_EB8U','r256e10,ASTRA_R256_EB10U','n9fr,ASTRA_R240_N9FR')) {
             $arm,$expected = $pair.Split(',')
             if ($arm -eq 'default') { Remove-Item Env:ADA_V122_ARM -ErrorAction SilentlyContinue }
             else { $env:ADA_V122_ARM=$arm }
@@ -196,10 +196,10 @@ jobs:
             Write-Output $default
             $r1 = cmd.exe /d /c bundle\route-test.bat r256 | Out-String
             $r2 = cmd.exe /d /c bundle\route-test.bat r256e8 | Out-String
-            $r3 = cmd.exe /d /c bundle\route-test.bat r256l | Out-String
+            $r3 = cmd.exe /d /c bundle\route-test.bat r256e10 | Out-String
             $rn = cmd.exe /d /c bundle\route-test.bat n9fr | Out-String
             Write-Output $b,$r1,$r2,$r3,$rn
-            if ($r1 -notmatch 'arm=ASTRA_R256_EB6 ' -or $r2 -notmatch 'arm=ASTRA_R256_EB8U ' -or $r3 -notmatch 'arm=ASTRA_R256_LEA64 ' -or $rn -notmatch 'arm=ASTRA_R240_N9FR ') { throw 'Wrong live arm' }
+            if ($r1 -notmatch 'arm=ASTRA_R256_EB6 ' -or $r2 -notmatch 'arm=ASTRA_R256_EB8U ' -or $r3 -notmatch 'arm=ASTRA_R256_EB10U ' -or $rn -notmatch 'arm=ASTRA_R240_N9FR ') { throw 'Wrong live arm' }
             if ($r1 -notmatch 'ROUTE_MINE' -or $r2 -notmatch 'ROUTE_MINE' -or $r3 -notmatch 'ROUTE_MINE' -or $rn -notmatch 'ROUTE_MINE') { throw 'Missing mining route' }
             if ($b -notmatch 'ROUTE_BENCH 0' -or $b -match 'ROUTE_MINE') { throw 'Bench route failed' }
             if ($r1 -notmatch 'ROUTE_MINE prl-test.suprnova.cc:3390 --worker 4070S-R256 --gpu 0 --seconds 0' -or $r1 -match 'ROUTE_BENCH') { throw 'Mining route failed' }

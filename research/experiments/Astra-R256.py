@@ -19,18 +19,18 @@ n9 = d14['n9']
 once = d14['once']
 
 ARMS = {
-    'r256':   (0, 1),  # ShiftSplit + EB6_F2I + 28-inst d14_onehot_u (dyn_smem=38400)
-    'r256e8': (0, 2),  # ShiftSplit + pure unhoisted EB8U BAR_AFT=74 (dyn_smem=38400)
-    'r256l':  (1, 2),  # exact d=0..22 LEA64 + pure unhoisted EB8U BAR_AFT=74 (dyn_smem=38400)
+    'r256':    (0, 1),  # ShiftSplit + EB6_F2I (BAR_AFT=58, dyn_smem=38400)
+    'r256e8':  (0, 2),  # ShiftSplit + pure unhoisted EB8U (BAR_AFT=74, dyn_smem=38400)
+    'r256e10': (0, 3),  # ShiftSplit + pure unhoisted EB10U (BAR_AFT~90, dyn_smem=38400)
 }
 
 
 def kernels(s):
     s = once(s, 'ARM_N9FR = 10,',
-             'ARM_N9FR = 10, ARM_R256_EB6 = 11, ARM_R256_EB8U = 12, ARM_R256_LEA64 = 13,')
+             'ARM_N9FR = 10, ARM_R256_EB6 = 11, ARM_R256_EB8U = 12, ARM_R256_EB10U = 13,')
     s = once(s, '|| arm == ARM_N9FR; }',
              '|| arm == ARM_N9FR; }\n'
-             'inline bool uses_r256(Arm arm) { return arm == ARM_R256_EB6 || arm == ARM_R256_EB8U || arm == ARM_R256_LEA64; }')
+             'inline bool uses_r256(Arm arm) { return arm == ARM_R256_EB6 || arm == ARM_R256_EB8U || arm == ARM_R256_EB10U; }')
     mark = '// =========================================================================\n// V122 5-Plane Packer'
     return once(s, mark, 'namespace r256 {\n#include "Astra-R256.cuh"\n} // namespace r256\n\n' + mark)
 
@@ -42,7 +42,7 @@ def live(s):
     s = once(s, tag, tag + '''
         if (arm == v122::ARM_R256_EB6)   return "r256_scan";
         if (arm == v122::ARM_R256_EB8U)  return "r256e8_scan";
-        if (arm == v122::ARM_R256_LEA64) return "r256l_scan";''')
+        if (arm == v122::ARM_R256_EB10U) return "r256e10_scan";''')
     for side in ('a', 'b'):
         old = f'scan_ref32(v122::uses_n9(v.active_arm) ? "n9_pack_{side}" : "v122_pack_{side}")'
         new = f'scan_ref32(v122::uses_r256(v.active_arm) ? "r256_pack_{side}" : (v122::uses_n9(v.active_arm) ? "n9_pack_{side}" : "v122_pack_{side}"))'
@@ -62,19 +62,19 @@ def registry(s):
     s = once(s, start, extra + start)
 
     s = once(s, 'if (!env || !*env || !std::strcmp(env,"d14r")) return v122::ARM_D14R;', '''if (!env || !*env || !std::strcmp(env,"n9fr")) return v122::ARM_N9FR;
-    if (!std::strcmp(env,"r256"))   return v122::ARM_R256_EB6;
-    if (!std::strcmp(env,"r256e8")) return v122::ARM_R256_EB8U;
-    if (!std::strcmp(env,"r256l"))  return v122::ARM_R256_LEA64;
-    if (!std::strcmp(env,"d14r"))   return v122::ARM_D14R;''')
-    s = once(s, 'one of: d14r,', 'one of: n9fr, r256, r256e8, r256l, d14r,')
+    if (!std::strcmp(env,"r256"))    return v122::ARM_R256_EB6;
+    if (!std::strcmp(env,"r256e8"))  return v122::ARM_R256_EB8U;
+    if (!std::strcmp(env,"r256e10")) return v122::ARM_R256_EB10U;
+    if (!std::strcmp(env,"d14r"))    return v122::ARM_D14R;''')
+    s = once(s, 'one of: d14r,', 'one of: n9fr, r256, r256e8, r256e10, d14r,')
     s = once(s, '        case v122::ARM_319:', '''        case v122::ARM_R256_EB6:   return "ASTRA_R256_EB6";
         case v122::ARM_R256_EB8U:  return "ASTRA_R256_EB8U";
-        case v122::ARM_R256_LEA64: return "ASTRA_R256_LEA64";
+        case v122::ARM_R256_EB10U: return "ASTRA_R256_EB10U";
         case v122::ARM_319:''')
     s = once(s, 'size_t   v122_dyn_smem(v122::Arm arm) { return (arm == v122::ARM_319) ? 0u : v122::SMEM_DB2; }',
              'size_t   v122_dyn_smem(v122::Arm arm) { return (arm == v122::ARM_319) ? 0u : (v122::uses_r256(arm) ? v122::r256::SMEM_R256 : v122::SMEM_DB2); }')
 
-    # Wire GPU probe + 4-arm bench (N9FR, R256_EB6, R256_EB8U, R256_LEA64)
+    # Wire GPU probe + 4-arm bench (N9FR, R256_EB6, R256_EB8U, R256_EB10U)
     s = once(s, '#include "Astra-R240-D14.cu"', '#include "Astra-R240-D14.cu"\n#include "Astra-R256.cu"')
     s = once(s, '    d14_test::run();', '    d14_test::run();\n    r256_test::run();')
     s = once(s, '    d14_check_gpu();', '    d14_check_gpu();\n    r256_check_gpu();')
@@ -97,14 +97,14 @@ def registry(s):
              '        v122_check_resource(counted[i],(label+"_fb").c_str(),2,v122_dyn_smem(arms[i]));')
 
     s = once(s, 'const v122::Arm arms[n_arms]={v122::ARM_N9F,v122::ARM_N9FR,v122::ARM_D14,v122::ARM_D14R};',
-             'const v122::Arm arms[n_arms]={v122::ARM_N9FR,v122::ARM_R256_EB6,v122::ARM_R256_EB8U,v122::ARM_R256_LEA64};')
+             'const v122::Arm arms[n_arms]={v122::ARM_N9FR,v122::ARM_R256_EB6,v122::ARM_R256_EB8U,v122::ARM_R256_EB10U};')
     s = once(s, '''    const void* prod[n_arms]={scan_lookup_v122("n9f_scan"),scan_lookup_v122("n9fr_scan"),
         scan_lookup_v122("d14_scan"),scan_lookup_v122("d14r_scan")};
     const void* counted[n_arms]={scan_lookup_v122("n9f_scan_fb"),scan_lookup_v122("n9fr_scan_fb"),
         scan_lookup_v122("d14_scan_fb"),scan_lookup_v122("d14r_scan_fb")};''', '''    const void* prod[n_arms]={scan_lookup_v122("n9fr_scan"),scan_lookup_v122("r256_scan"),
-        scan_lookup_v122("r256e8_scan"),scan_lookup_v122("r256l_scan")};
+        scan_lookup_v122("r256e8_scan"),scan_lookup_v122("r256e10_scan")};
     const void* counted[n_arms]={scan_lookup_v122("n9fr_scan_fb"),scan_lookup_v122("r256_scan_fb"),
-        scan_lookup_v122("r256e8_scan_fb"),scan_lookup_v122("r256l_scan_fb")};''')
+        scan_lookup_v122("r256e8_scan_fb"),scan_lookup_v122("r256e10_scan_fb")};''')
 
     # Allocate pb_r256 alongside pb_5p (194 MB) so ABBA alternates N9FR and R256 with zero B-repack
     s = once(s, '    Buffer<uint8_t>  pa_5p(25u * 128u * v122::STRIDE_5P),   pb_5p(160u * 128u * v122::STRIDE_5P);',
@@ -143,7 +143,7 @@ def registry(s):
     s = s.replace('[D14_PAIR]', '[R256_PAIR]').replace('[D14_RESULT]', '[R256_RESULT]')
     s = s.replace('[D14_BENCH_DONE]', '[R256_BENCH_DONE]')
     s = once(s, 'best==0?"n9f":best==1?"n9fr":best==2?"d14":"d14r"',
-             'best==0?"n9fr":best==1?"r256":best==2?"r256e8":"r256l"')
+             'best==0?"n9fr":best==1?"r256":best==2?"r256e8":"r256e10"')
 
     # Add steady-state 80-scan full (packA+scan) NVML burst per arm right before [R256_BENCH_DONE]
     burst = '''    std::printf("\\n[R256_STEP2B_BURST] steady-state 80-scan full (packA+scan) burst per arm (20 warmup + 60 timed, NVML=%s, PL=%.1fW, vs N9FR)\\n",
@@ -207,7 +207,7 @@ def integrate():
     shutil.copyfile(K / (NAME + '.cuh'), OUT / (NAME + '.cuh'))
     shutil.copyfile(K / 'ada_v122_kernels.cuh', OUT / 'ada_v122_kernels.cuh')
     with (OUT / 'COMMIT.txt').open('a', encoding='ascii') as f:
-        f.write('R256_v2=reference N9FR, R256_EB6, R256_EB8U, R256_LEA64\n')
+        f.write('R256_v2=reference N9FR, R256_EB6, R256_EB8U, R256_EB10U\n')
 
 
 def audit():
@@ -291,7 +291,7 @@ def audit():
 
     if report['N9FR']['hot'] != 533 or report['N9FR']['vote'] != 9 or report['N9FR']['bar_after'] < 59:
         errors.append('N9FR control drift')
-    for label in ('R256', 'R256E8', 'R256L'):
+    for label in ('R256', 'R256E8', 'R256E10'):
         report[label]['delta_hot'] = report[label]['hot'] - report['N9FR']['hot']
         report[label]['delta_int'] = report[label]['int'] - report['N9FR']['int']
         print(f"{label} vs N9FR: regs={report[label]['regs']} (N9FR {report['N9FR']['regs']}), "
