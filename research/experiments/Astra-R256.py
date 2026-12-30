@@ -19,9 +19,9 @@ n9 = d14['n9']
 once = d14['once']
 
 ARMS = {
-    'r256':   (0, 1, 'false'),  # pure R256 + EB6_F2I + N9FR masks/replay
-    'r256j':  (1, 1, 'true'),   # R256 + 4x VOTE N9F-JMAX + 28-inst d14_onehot_u
-    'r256e8': (0, 2, 'true'),   # R256 + unhoisted EB8_F2I + 28-inst d14_onehot_u
+    'r256':   (0, 1),  # pure R256 + EB6_F2I + 28-inst d14_onehot_u
+    'r256j':  (1, 1),  # R256 + EB6_F2I + 4x VOTE N9F-JMAX + 28-inst d14_onehot_u
+    'r256e8': (1, 2),  # R256 + unhoisted EB8_F2I + 4x VOTE N9F-JMAX + 28-inst d14_onehot_u
 }
 
 
@@ -56,9 +56,9 @@ def registry(s):
         '    if (!std::strcmp(name,"r256_pack_a")) return reinterpret_cast<const void*>(v122::r256::r256_pack<1600>);\n'
         '    if (!std::strcmp(name,"r256_pack_b")) return reinterpret_cast<const void*>(v122::r256::r256_pack<10240>);\n'
     )
-    for k, (jm, eb, opt) in ARMS.items():
+    for k, (jm, eb) in ARMS.items():
         for fb, suf in (('false', ''), ('true', '_fb')):
-            extra += f'    if (!std::strcmp(name,"{k}_scan{suf}")) return reinterpret_cast<const void*>(v122::r256::r256_scan_db2cta<{jm},{eb},{opt},{fb}>);\n'
+            extra += f'    if (!std::strcmp(name,"{k}_scan{suf}")) return reinterpret_cast<const void*>(v122::r256::r256_scan_db2cta<{jm},{eb},{fb}>);\n'
     s = once(s, start, extra + start)
 
     s = once(s, 'if (!env || !*env || !std::strcmp(env,"d14r")) return v122::ARM_D14R;', '''if (!env || !*env || !std::strcmp(env,"n9fr")) return v122::ARM_N9FR;
@@ -183,11 +183,10 @@ def audit():
         ('N9FR', 'v122_scan_db2ctaILi6ELi1ELi0ELb0ELb0E'),
         ('N9FR_fb', 'v122_scan_db2ctaILi6ELi1ELi0ELb1ELb0E'),
     ]
-    for k, (jm, eb, opt) in ARMS.items():
-        opt_i = 1 if opt == 'true' else 0
+    for k, (jm, eb) in ARMS.items():
         for fb in (0, 1):
             label = k.upper() + ('_fb' if fb else '')
-            marker = f'r256_scan_db2ctaILi{jm}ELi{eb}ELb{opt_i}ELb{fb}E'
+            marker = f'r256_scan_db2ctaILi{jm}ELi{eb}ELb{fb}E'
             targets.append((label, marker))
 
     for label, marker in targets:

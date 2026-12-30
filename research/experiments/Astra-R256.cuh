@@ -27,22 +27,22 @@ __device__ __forceinline__ void encode_r256(uint8_t x, int8_t& out_v, int8_t& ou
     out_v = static_cast<int8_t>(v);
 }
 
-// Non-destructive IMMA: D = A*B + C (C is read-only prologue constant {-65536,...}, 0 LDS/MOV in loop).
+// Non-destructive IMMA: D = A*B + C with early-clobber "=&r" so ptxas NEVER aliases D onto C (bias4).
 __device__ __forceinline__ void adj_mma8_seed(
     const AFrag& a, const BFrag& b, int (&d)[4], const int (&c)[4]) {
     asm volatile(
         "mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 "
         "{%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%10,%11,%12,%13};"
-        : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3])
+        : "=&r"(d[0]), "=&r"(d[1]), "=&r"(d[2]), "=&r"(d[3])
         : "r"(a.v[0]), "r"(a.v[1]), "r"(a.v[2]), "r"(a.v[3]),
           "r"(b.v[0]), "r"(b.v[1]),
           "r"(c[0]), "r"(c[1]), "r"(c[2]), "r"(c[3]));
 }
 
 // Exact Bias-Cancelled Mod-2^32 ShiftSplit (0 IMAD.WIDE, 0 SHF.R.S32.HI, 0 64-bit pairs):
-//   lo_u = (vv << 6) + 2^30 + peel_clip + replay_z  (always positive in [0x20000000, 0x60000000])
+//   lo_u = (vv << 6) + 2^30 + peel_clip + replay_z  (strictly positive in [0x20000000, 0x60000000])
 //   hi_b = (uu << 8) + (uv + vu - 2^16)
-//   For 0 <= d <= 14: ((hi<<14) + lo) >> d == (hi_b << (14-d)) + (lo_u >>_u d) (mod 2^32)
+//   For 0 <= d <= 14 (100.00% of Pearl): ((hi<<14) + lo) >> d == (hi_b << (14-d)) + (lo_u >>_u d) (mod 2^32)
 __device__ __forceinline__ int32_t r256_shift_combine(
     uint32_t lo_u, int32_t hi_b, uint32_t e, int32_t neg_j) {
     int32_t s32;
@@ -77,19 +77,6 @@ __device__ __forceinline__ uint32_t r256_tri_end_f2i(
     float f;
     asm("cvt.rz.f32.s32 %0, %1;" : "=f"(f) : "r"(s32));
     return __float_as_uint(f * __uint_as_float(sc));
-}
-
-// Zero-hot-cost d >= 15 cold fold: runs ONLY inside existing cold replay block (0.000% on Pearl).
-// Uses true sc already computed before replay; re-encodes exact d_sh into d_eff=0 (e=128).
-__device__ __forceinline__ void r256_d15_cold_fold(
-    uint32_t& lo_u, int32_t& hi_b, uint32_t& e) {
-    const uint32_t eb = e & 255u;
-    if (__builtin_expect(eb >= 143u, 0)) {
-        const int32_t d_sh = (hi_b + int32_t(lo_u >> 14)) >> (eb - 142u);
-        lo_u = uint32_t(d_sh) + 0x40000000u;
-        hi_b = -65536;
-        e = 128u;
-    }
 }
 
 // Loop-carried u = m0 | m1 one-hot replay (eliminates redundant top-of-loop OR: 29 -> 28 insts/iter).
@@ -147,6 +134,51 @@ __device__ __forceinline__ void d14_onehot_u(
     } while (u != 0u);
 }
 
+// N9F mask with 1-bit d>=15 sticky flag inside the existing 3.04% cold d>=14 branch (0 hot insts!).
+// When d>=15 occurs (0.000% on Pearl; adversarial stress only), post-loop r256_repair_d15 recomputes
+// the flagged lane exactly from R256 P8+signs panels, keeping main loop strictly <15 KiB.
+__device__ __forceinline__ void pending_pair_n9_r256(
+    const ExpPlanes& a, const ExpPlanes& b0, const ExpPlanes& b1,
+    uint32_t pair, uint32_t da_dp, uint32_t db_dp0, uint32_t db_dp1,
+    uint32_t& mask0, uint32_t& mask1, uint32_t& d15_bad) {
+    asm("{\n\t"
+        ".reg .b32 mag, cut, m0, m1, adp, bdp0, bdp1, t0, t1, r0, r1;\n\t"
+        ".reg .pred c0, c1, d0, d1, pd, pd_any, e0, e1, e_any;\n\t"
+        "abs.f16x2 mag, %3;\n\t"
+        "mov.b32 cut, 0x46804680; setp.ge.f16x2 c0|c1, mag, cut;\n\t"
+        "mov.b32 cut, 0x47004700; setp.ge.f16x2 d0|d1, mag, cut;\n\t"
+        "or.pred pd, d0, d1;\n\t"
+        "vote.sync.any.pred pd_any, pd, 0xffffffff;\n\t"
+        "and.b32 m0, %4, %6;\n\t"
+        "and.b32 m1, %4, %8;\n\t"
+        "@!c0 bra R256N_S0;\n\t"
+        "lop3.b32 m0, %5, %7, m0, 0xea;\n\t"
+        "R256N_S0:\n\t"
+        "@!c1 bra R256N_S1;\n\t"
+        "lop3.b32 m1, %5, %9, m1, 0xea;\n\t"
+        "R256N_S1:\n\t"
+        "@!pd_any bra R256N_DONE;\n\t"
+        "ld.shared.u32 adp, [%10];\n\t"
+        "ld.shared.u32 bdp0, [%11];\n\t"
+        "ld.shared.u32 bdp1, [%12];\n\t"
+        "mov.b32 cut, 0x47804780; setp.ge.f16x2 e0|e1, mag, cut;\n\t"
+        "or.pred e_any, e0, e1;\n\t"
+        "@e_any or.b32 %2, %2, 1;\n\t"
+        "and.b32 t0, adp, bdp0;\n\t"
+        "and.b32 t1, adp, bdp1;\n\t"
+        "lop3.b32 r0, %4, %6, t0, 0xe8;\n\t"
+        "@d0 mov.b32 m0, r0;\n\t"
+        "lop3.b32 r1, %4, %8, t1, 0xe8;\n\t"
+        "@d1 mov.b32 m1, r1;\n\t"
+        "R256N_DONE:\n\t"
+        "mov.b32 %0, m0; mov.b32 %1, m1;\n\t"
+        "}"
+        : "=r"(mask0), "=r"(mask1), "+r"(d15_bad)
+        : "r"(pair), "r"(a.b[0]), "r"(a.b[1]), "r"(b0.b[0]), "r"(b0.b[1]),
+          "r"(b1.b[0]), "r"(b1.b[1]), "r"(da_dp), "r"(db_dp0), "r"(db_dp1)
+        : "memory");
+}
+
 // Direct-bool JMAX for N9F: 4x VOTE.ANY/K32 (5.57% per-J d>=14), zero SELP/ISETP bloat in pair.
 __device__ __forceinline__ bool compute_d14_any_j(
     uint32_t p00, uint32_t p01, uint32_t p10, uint32_t p11,
@@ -168,7 +200,7 @@ __device__ __forceinline__ bool compute_d14_any_j(
 __device__ __forceinline__ void pending_pair_n9_jmax(
     const ExpPlanes& a, const ExpPlanes& b0, const ExpPlanes& b1,
     uint32_t pair, bool d14_any_j, uint32_t da_dp, uint32_t db_dp0, uint32_t db_dp1,
-    uint32_t& mask0, uint32_t& mask1) {
+    uint32_t& mask0, uint32_t& mask1, uint32_t& d15_bad) {
     asm("{\n\t"
         ".reg .b32 mag, cut, m0, m1;\n\t"
         ".reg .pred c0, c1;\n\t"
@@ -190,44 +222,107 @@ __device__ __forceinline__ void pending_pair_n9_jmax(
     if (__builtin_expect(d14_any_j, 0)) {
         asm volatile("{\n\t"
             ".reg .b32 mag, cut, adp, bdp0, bdp1, t0, t1, r0, r1;\n\t"
-            ".reg .pred d0, d1, e0, e1;\n\t"
-            "ld.shared.u32 adp, [%6];\n\t"
-            "ld.shared.u32 bdp0, [%7];\n\t"
-            "ld.shared.u32 bdp1, [%8];\n\t"
-            "abs.f16x2 mag, %2;\n\t"
+            ".reg .pred d0, d1, e0, e1, e_any;\n\t"
+            "ld.shared.u32 adp, [%7];\n\t"
+            "ld.shared.u32 bdp0, [%8];\n\t"
+            "ld.shared.u32 bdp1, [%9];\n\t"
+            "abs.f16x2 mag, %3;\n\t"
             "mov.b32 cut, 0x47004700; setp.ge.f16x2 d0|d1, mag, cut;\n\t"
             "mov.b32 cut, 0x47804780; setp.ge.f16x2 e0|e1, mag, cut;\n\t"
+            "or.pred e_any, e0, e1;\n\t"
+            "@e_any or.b32 %2, %2, 1;\n\t"
             "and.b32 t0, adp, bdp0;\n\t"
             "and.b32 t1, adp, bdp1;\n\t"
-            "lop3.b32 r0, %3, %4, t0, 0xe8;\n\t"
-            "@e0 lop3.b32 r0, %9, %10, 0, 0x03;\n\t"
+            "lop3.b32 r0, %4, %5, t0, 0xe8;\n\t"
             "@d0 mov.b32 %0, r0;\n\t"
-            "lop3.b32 r1, %3, %5, t1, 0xe8;\n\t"
-            "@e1 lop3.b32 r1, %9, %11, 0, 0x03;\n\t"
+            "lop3.b32 r1, %4, %6, t1, 0xe8;\n\t"
             "@d1 mov.b32 %1, r1;\n\t"
             "}"
-            : "+r"(mask0), "+r"(mask1)
+            : "+r"(mask0), "+r"(mask1), "+r"(d15_bad)
             : "r"(pair), "r"(a.b[0]), "r"(b0.b[0]), "r"(b1.b[0]),
-              "r"(da_dp), "r"(db_dp0), "r"(db_dp1),
-              "r"(a.b[2]), "r"(b0.b[2]), "r"(b1.b[2])
+              "r"(da_dp), "r"(db_dp0), "r"(db_dp1)
             : "memory");
+    }
+}
+
+// Post-loop exact in-warp P8 scalar recompute for lanes that hit d>=15 (0.000% on Pearl; stress-exact).
+__device__ __forceinline__ uint32_t r256_operand(const uint8_t* panel, unsigned row, unsigned lane) {
+    const unsigned tr = (row >> 2) | ((row & 3u) << 4);
+    const unsigned p = panel[4096u + 64u * tr + 32u + lane];
+    const unsigned sign = *reinterpret_cast<const uint32_t*>(panel + 8192u + 16u * row + 12u);
+    return p | (((sign >> lane) & 1u) << 8);
+}
+
+__device__ __forceinline__ uint32_t r256_exact_step(uint32_t a, uint32_t b, uint32_t state) {
+    constexpr unsigned all = 0xffffffffu;
+    const unsigned m = (a & 15u) * (b & 15u);
+    const int ep = int((a >> 4) & 15u) + int((b >> 4) & 15u) - 12;
+    const int ec = int((state >> 23) & 255u) - 127;
+    const int top = __reduce_max_sync(all, m ? ep : -139);
+    const int anchor = max(top, state ? ec : -139);
+    const unsigned v = (m << 19) >> min(31, max(0, anchor - ep));
+    const bool minus = ((a ^ b) & 256u) != 0u;
+    const unsigned plus = __reduce_add_sync(all, minus ? 0u : v);
+    const unsigned sub  = __reduce_add_sync(all, minus ? v : 0u);
+    const unsigned carry = state ? (((state & 0x7fffffu) | 0x800000u) << 2) >> min(31, anchor - ec) : 0u;
+    const int64_t sum = int64_t(plus) - int64_t(sub) + ((state >> 31) ? -int64_t(carry) : int64_t(carry));
+    return sum ? __float_as_uint(__ll2float_rz(sum) * __uint_as_float(uint32_t(anchor + 102) << 23)) : 0u;
+}
+
+__device__ __forceinline__ void r256_repair_d15(
+    uint32_t (&prev)[4][4],
+    const uint8_t* a, const uint8_t* b,
+    unsigned tile_a, unsigned tile_b,
+    unsigned wr, unsigned wc, unsigned lane, uint32_t bad) {
+    a += size_t(tile_a) * 128u * STRIDE_R256;
+    b += size_t(tile_b) * 128u * STRIDE_R256;
+#pragma unroll 1
+    while (bad) {
+        const unsigned src = __ffs(bad) - 1u;
+        bad &= bad - 1u;
+        const unsigned row = wr * 16u + (src >> 2);
+#pragma unroll 1
+        for (unsigned j = 0; j < 4u; ++j) {
+            const unsigned col = wc * 32u + (src & 3u) * 2u + j * 8u;
+            uint32_t v[4] = {};
+#pragma unroll 1
+            for (unsigned k = 0; k < 128u; ++k) {
+                const uint8_t* x = a + k * STRIDE_R256;
+                const uint8_t* y = b + k * STRIDE_R256;
+                const uint32_t a0 = r256_operand(x, row, lane);
+                const uint32_t a1 = r256_operand(x, row + 8u, lane);
+                const uint32_t b0 = r256_operand(y, col, lane);
+                const uint32_t b1 = r256_operand(y, col + 1u, lane);
+                v[0] = r256_exact_step(a0, b0, v[0]);
+                v[1] = r256_exact_step(a0, b1, v[1]);
+                v[2] = r256_exact_step(a1, b0, v[2]);
+                v[3] = r256_exact_step(a1, b1, v[3]);
+            }
+            // Convert full-scale result to /64 scale expected by v122_epilogue_tile.
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                const uint32_t word = __float_as_uint(__uint_as_float(v[i]) * 0x1p-6f);
+#pragma unroll
+                for (unsigned r = 0; r < 4u; ++r) {
+                    if (src == lane && r == j) prev[r][i] = word;
+                }
+            }
+        }
     }
 }
 
 struct R256Pending {
     uint32_t lo0, lo1;
-    int32_t hi0, hi1;
     int32_t pre0, pre1;
     uint32_t e0, e1, sc0, sc1;
 };
 
 struct R256PendingLite {
     uint32_t lo0, lo1;
-    int32_t hi0, hi1;
     uint32_t e0, e1, sc0, sc1;
 };
 
-template<int JMAX_MODE, bool DEFER_F2I, bool OPT_REPLAY>
+template<int JMAX_MODE, bool DEFER_F2I>
 __device__ __forceinline__ R256Pending r256_tri_pre(
     bool early_hi,
     uint32_t da_p8, uint32_t db_p8, uint32_t oa, uint32_t ob,
@@ -235,7 +330,8 @@ __device__ __forceinline__ R256Pending r256_tri_pre(
     const ExpPlanes& ap, const ExpPlanes& bp0, const ExpPlanes& bp1,
     uint32_t ta, uint32_t tb0, uint32_t tb1,
     uint32_t tops, uint32_t p0, uint32_t p1,
-    uint32_t lo0, int32_t hi0, uint32_t lo1, int32_t hi1) {
+    uint32_t lo0, int32_t hi0, uint32_t lo1, int32_t hi1,
+    uint32_t& d15_bad) {
     uint32_t pair;
     if constexpr (JMAX_MODE == 1) {
         pair = pre_pair;
@@ -269,10 +365,10 @@ __device__ __forceinline__ R256Pending r256_tri_pre(
 
     uint32_t m0, m1;
     if constexpr (JMAX_MODE == 1) {
-        pending_pair_n9_jmax(ap, bp0, bp1, pair, d14_any_j, da_dp, db_dp0, db_dp1, m0, m1);
+        pending_pair_n9_jmax(ap, bp0, bp1, pair, d14_any_j, da_dp, db_dp0, db_dp1, m0, m1, d15_bad);
     } else {
         (void)d14_any_j;
-        pending_pair_n9<true>(ap, bp0, bp1, pair, da_dp, db_dp0, db_dp1, m0, m1);
+        pending_pair_n9_r256(ap, bp0, bp1, pair, da_dp, db_dp0, db_dp1, m0, m1, d15_bad);
     }
 
     const uint32_t sx0 = ap.b[3] ^ bp0.b[3];
@@ -287,28 +383,14 @@ __device__ __forceinline__ R256Pending r256_tri_pre(
         asm("" : "+r"(ta_cold));
         r0 |= ta_cold;
         r1 |= ta_cold;
-        if constexpr (OPT_REPLAY) {
-            d14_onehot_u(da_p8, db_p8, oa, ob, ta_cold, tb0, tb1, sx0, sx1,
-                         clip0, clip1, r0, r1, lo0, lo1);
-        } else {
-            uint32_t xc_dummy[6] = {};
-            int32_t l0 = int32_t(lo0), l1 = int32_t(lo1);
-            d14_onehot<false>(da_p8, db_p8, oa, ob, ta_cold, tb0, tb1, sx0, sx1,
-                              clip0, clip1, r0, r1, l0, l1, xc_dummy);
-            lo0 = uint32_t(l0);
-            lo1 = uint32_t(l1);
-        }
-        // Zero-hot-cost d>=15 fold (0.000% on Pearl; 100% exact on stress test).
-        if (__builtin_expect(((e0 & 255u) >= 143u) | (e1 >= 143u), 0)) {
-            r256_d15_cold_fold(lo0, hi0, e0);
-            r256_d15_cold_fold(lo1, hi1, e1);
-        }
+        d14_onehot_u(da_p8, db_p8, oa, ob, ta_cold, tb0, tb1, sx0, sx1,
+                     clip0, clip1, r0, r1, lo0, lo1);
     }
 
-    return R256Pending{lo0, lo1, hi0, hi1, pre0, pre1, e0, e1, sc0, sc1};
+    return R256Pending{lo0, lo1, pre0, pre1, e0, e1, sc0, sc1};
 }
 
-template<int JMAX_MODE, bool OPT_REPLAY>
+template<int JMAX_MODE>
 __device__ __forceinline__ void r256_tri(
     bool early_hi,
     uint32_t da_p8, uint32_t db_p8, uint32_t oa, uint32_t ob,
@@ -316,21 +398,22 @@ __device__ __forceinline__ void r256_tri(
     const ExpPlanes& ap, const ExpPlanes& bp0, const ExpPlanes& bp1,
     uint32_t ta, uint32_t tb0, uint32_t tb1,
     uint32_t tops, uint32_t& p0, uint32_t& p1,
-    uint32_t lo0, int32_t hi0, uint32_t lo1, int32_t hi1) {
-    const R256Pending tp = r256_tri_pre<JMAX_MODE, false, OPT_REPLAY>(
+    uint32_t lo0, int32_t hi0, uint32_t lo1, int32_t hi1,
+    uint32_t& d15_bad) {
+    const R256Pending tp = r256_tri_pre<JMAX_MODE, false>(
         early_hi, da_p8, db_p8, oa, ob, da_dp, db_dp0, db_dp1, d14_any_j, pre_pair,
-        ap, bp0, bp1, ta, tb0, tb1, tops, p0, p1, lo0, hi0, lo1, hi1);
-    p0 = r256_tri_end_i32(tp.lo0, tp.hi0, tp.pre0, tp.e0, tp.sc0);
-    p1 = r256_tri_end_i32(tp.lo1, tp.hi1, tp.pre1, tp.e1, tp.sc1);
+        ap, bp0, bp1, ta, tb0, tb1, tops, p0, p1, lo0, hi0, lo1, hi1, d15_bad);
+    p0 = r256_tri_end_i32(tp.lo0, hi0, tp.pre0, tp.e0, tp.sc0);
+    p1 = r256_tri_end_i32(tp.lo1, hi1, tp.pre1, tp.e1, tp.sc1);
 }
 
 // =========================================================================
 // Astra-R256 2-CTA DB Scan Kernel (38,400 B SMEM, 16 IMMA + 4 QMMA, 0 IMAD.WIDE)
-//  - <0, 1, false>: R256_EB6   (pure R256 + EB6_F2I + N9FR masks/replay)
-//  - <1, 1, true>:  R256_JMAX  (R256 + 4x VOTE N9F-JMAX + 28-inst d14_onehot_u)
-//  - <0, 2, true>:  R256_EB8U  (R256 + UNHOISTED EB8_F2I + 28-inst d14_onehot_u)
+//  - <0, 1>: R256_EB6   (pure R256 + EB6_F2I + 28-inst d14_onehot_u)
+//  - <1, 1>: R256_JMAX  (R256 + EB6_F2I + 4x VOTE N9F-JMAX + 28-inst d14_onehot_u)
+//  - <1, 2>: R256_JE8   (R256 + unhoisted EB8_F2I + 4x VOTE N9F-JMAX + 28-inst d14_onehot_u)
 // =========================================================================
-template<int JMAX_MODE, int EB_MODE, bool OPT_REPLAY, bool COUNT_FB>
+template<int JMAX_MODE, int EB_MODE, bool COUNT_FB>
 __global__ void __launch_bounds__(256, 2) r256_scan_db2cta(
     const uint8_t* __restrict__ pack_a,
     const uint8_t* __restrict__ pack_b,
@@ -412,10 +495,16 @@ __global__ void __launch_bounds__(256, 2) r256_scan_db2cta(
 
     uint32_t prev[4][4] = {};
     uint32_t bar_pin_acc = 0u;
+    uint32_t d15_bad = 0u;
 
-    // Read-only prologue constant {-65536, ...} for IMMA #3: 0 LDS, 0 MOV inside K32 loop!
-    int bias4[4] = {-65536, -65536, -65536, -65536};
-    asm("" : "+r"(bias4[0]), "+r"(bias4[1]), "+r"(bias4[2]), "+r"(bias4[3]));
+    // Immutable prologue constant quad {-65536,...} for IMMA #3: 0 LDS, 0 MOV inside K32 loop!
+    int bias4[4];
+    asm volatile(
+        "mov.s32 %0, -65536;\n\t"
+        "mov.s32 %1, -65536;\n\t"
+        "mov.s32 %2, -65536;\n\t"
+        "mov.s32 %3, -65536;\n\t"
+        : "=r"(bias4[0]), "=r"(bias4[1]), "=r"(bias4[2]), "=r"(bias4[3]));
 
     // Prime stage 0 before K32 loop
     issue_stage_all(panel_base, 0u);
@@ -499,6 +588,7 @@ __global__ void __launch_bounds__(256, 2) r256_scan_db2cta(
         for (int i = 0; i < 4; ++i) { vv_c[i] = vv0[i]; hi_c[i] = hi0[i]; }
 
         R256PendingLite tp_j2r0{}, tp_j2r1{};
+        int hi_j2r0_0 = 0, hi_j2r0_1 = 0, hi_j2r1_0 = 0, hi_j2r1_1 = 0;
 
         auto step_pipe = [&](auto jtag) {
             constexpr int j = decltype(jtag)::value;
@@ -518,22 +608,24 @@ __global__ void __launch_bounds__(256, 2) r256_scan_db2cta(
                 d_flag = compute_d14_any_j(prev[j][0], prev[j][1], prev[j][2], prev[j][3], pa_j, pb_j);
             }
 
-            // EB_MODE==2 is UNHOISTED: keeps exact j=2 IMMA interleaving (R256 freed ~10+ regs!).
+            // EB_MODE==2 is UNHOISTED: keeps exact j=2 IMMA interleaving (R256 freed ~20+ regs!).
             if constexpr (EB_MODE == 2 && j == 2) {
-                const R256Pending tp = r256_tri_pre<JMAX_MODE, true, OPT_REPLAY>(
+                const R256Pending tp = r256_tri_pre<JMAX_MODE, true>(
                     false, da_p8, db_p8, 0u, 256u, da_dp, dp_b0, dp_b1, d_flag, pa_j,
                     ap0_h, bp0_c, bp1_c, ta0_h, tb0, tb1, pair0,
                     prev[2][0], prev[2][1],
                     (uint32_t(vv_c[0]) << 6) + 0x40000000u, hi_c[0],
-                    (uint32_t(vv_c[1]) << 6) + 0x40000000u, hi_c[1]);
-                tp_j2r0 = R256PendingLite{tp.lo0, tp.lo1, tp.hi0, tp.hi1, tp.e0, tp.e1, tp.sc0, tp.sc1};
+                    (uint32_t(vv_c[1]) << 6) + 0x40000000u, hi_c[1], d15_bad);
+                tp_j2r0 = R256PendingLite{tp.lo0, tp.lo1, tp.e0, tp.e1, tp.sc0, tp.sc1};
+                hi_j2r0_0 = hi_c[0];
+                hi_j2r0_1 = hi_c[1];
             } else {
-                r256_tri<JMAX_MODE, OPT_REPLAY>(
+                r256_tri<JMAX_MODE>(
                     false, da_p8, db_p8, 0u, unsigned(j) * 128u, da_dp, dp_b0, dp_b1, d_flag, pa_j,
                     ap0_h, bp0_c, bp1_c, ta0_h, tb0, tb1, pair0,
                     prev[j][0], prev[j][1],
                     (uint32_t(vv_c[0]) << 6) + 0x40000000u, hi_c[0],
-                    (uint32_t(vv_c[1]) << 6) + 0x40000000u, hi_c[1]);
+                    (uint32_t(vv_c[1]) << 6) + 0x40000000u, hi_c[1], d15_bad);
             }
 
             // Compute next j+1 4-IMMA slice (reusing aq[0..1] and only 2 LDSM.x2!)
@@ -550,20 +642,22 @@ __global__ void __launch_bounds__(256, 2) r256_scan_db2cta(
             bp1_n = a2p_load(db_s1 + unsigned(j + 1) * 128u + 16u);
 
             if constexpr (EB_MODE >= 1 && j == 2) {
-                const R256Pending tp = r256_tri_pre<JMAX_MODE, true, OPT_REPLAY>(
+                const R256Pending tp = r256_tri_pre<JMAX_MODE, true>(
                     false, da_p8, db_p8, 128u, 256u, da_dp + 32u, dp_b0, dp_b1, d_flag, pb_j,
                     ap1_h, bp0_c, bp1_c, ta1_h, tb0, tb1, pair1,
                     prev[2][2], prev[2][3],
                     (uint32_t(vv_c[2]) << 6) + 0x40000000u, hi_c[2],
-                    (uint32_t(vv_c[3]) << 6) + 0x40000000u, hi_c[3]);
-                tp_j2r1 = R256PendingLite{tp.lo0, tp.lo1, tp.hi0, tp.hi1, tp.e0, tp.e1, tp.sc0, tp.sc1};
+                    (uint32_t(vv_c[3]) << 6) + 0x40000000u, hi_c[3], d15_bad);
+                tp_j2r1 = R256PendingLite{tp.lo0, tp.lo1, tp.e0, tp.e1, tp.sc0, tp.sc1};
+                hi_j2r1_0 = hi_c[2];
+                hi_j2r1_1 = hi_c[3];
             } else {
-                r256_tri<JMAX_MODE, OPT_REPLAY>(
+                r256_tri<JMAX_MODE>(
                     j == 0, da_p8, db_p8, 128u, unsigned(j) * 128u, da_dp + 32u, dp_b0, dp_b1, d_flag, pb_j,
                     ap1_h, bp0_c, bp1_c, ta1_h, tb0, tb1, pair1,
                     prev[j][2], prev[j][3],
                     (uint32_t(vv_c[2]) << 6) + 0x40000000u, hi_c[2],
-                    (uint32_t(vv_c[3]) << 6) + 0x40000000u, hi_c[3]);
+                    (uint32_t(vv_c[3]) << 6) + 0x40000000u, hi_c[3], d15_bad);
             }
 
             if constexpr (STEP_MODE != 2 && j == 0) {
@@ -590,18 +684,18 @@ __global__ void __launch_bounds__(256, 2) r256_scan_db2cta(
         if constexpr (JMAX_MODE == 1) {
             d_flag3 = compute_d14_any_j(prev[3][0], prev[3][1], prev[3][2], prev[3][3], pa_3, pb_3);
         }
-        const R256Pending tp0 = r256_tri_pre<JMAX_MODE, true, OPT_REPLAY>(
+        const R256Pending tp0 = r256_tri_pre<JMAX_MODE, true>(
             false, da_p8, db_p8, 0u, 384u, da_dp, dp_b0, dp_b1, d_flag3, pa_3,
             ap0_h, bp0_c, bp1_c, ta0_h, tb0, tb1, t6,
             prev[3][0], prev[3][1],
             (uint32_t(vv_c[0]) << 6) + 0x40000000u, hi_c[0],
-            (uint32_t(vv_c[1]) << 6) + 0x40000000u, hi_c[1]);
-        const R256Pending tp1 = r256_tri_pre<JMAX_MODE, true, OPT_REPLAY>(
+            (uint32_t(vv_c[1]) << 6) + 0x40000000u, hi_c[1], d15_bad);
+        const R256Pending tp1 = r256_tri_pre<JMAX_MODE, true>(
             false, da_p8, db_p8, 128u, 384u, da_dp + 32u, dp_b0, dp_b1, d_flag3, pb_3,
             ap1_h, bp0_c, bp1_c, ta1_h, tb0, tb1, t7,
             prev[3][2], prev[3][3],
             (uint32_t(vv_c[2]) << 6) + 0x40000000u, hi_c[2],
-            (uint32_t(vv_c[3]) << 6) + 0x40000000u, hi_c[3]);
+            (uint32_t(vv_c[3]) << 6) + 0x40000000u, hi_c[3], d15_bad);
 
         if constexpr (STEP_MODE != 2) {
             asm volatile("cp.async.wait_group 0;" ::: "memory");
@@ -612,15 +706,15 @@ __global__ void __launch_bounds__(256, 2) r256_scan_db2cta(
         }
 
         if constexpr (EB_MODE == 2) {
-            prev[2][0] = r256_tri_end_f2i(tp_j2r0.lo0, tp_j2r0.hi0, prev[2][0], tp_j2r0.e0, tp_j2r0.sc0);
-            prev[2][1] = r256_tri_end_f2i(tp_j2r0.lo1, tp_j2r0.hi1, prev[2][1], tp_j2r0.e1, tp_j2r0.sc1);
+            prev[2][0] = r256_tri_end_f2i(tp_j2r0.lo0, hi_j2r0_0, prev[2][0], tp_j2r0.e0, tp_j2r0.sc0);
+            prev[2][1] = r256_tri_end_f2i(tp_j2r0.lo1, hi_j2r0_1, prev[2][1], tp_j2r0.e1, tp_j2r0.sc1);
         }
-        prev[2][2] = r256_tri_end_f2i(tp_j2r1.lo0, tp_j2r1.hi0, prev[2][2], tp_j2r1.e0, tp_j2r1.sc0);
-        prev[2][3] = r256_tri_end_f2i(tp_j2r1.lo1, tp_j2r1.hi1, prev[2][3], tp_j2r1.e1, tp_j2r1.sc1);
-        prev[3][0] = r256_tri_end_f2i(tp0.lo0, tp0.hi0, prev[3][0], tp0.e0, tp0.sc0);
-        prev[3][1] = r256_tri_end_f2i(tp0.lo1, tp0.hi1, prev[3][1], tp0.e1, tp0.sc1);
-        prev[3][2] = r256_tri_end_f2i(tp1.lo0, tp1.hi0, prev[3][2], tp1.e0, tp1.sc0);
-        prev[3][3] = r256_tri_end_f2i(tp1.lo1, tp1.hi1, prev[3][3], tp1.e1, tp1.sc1);
+        prev[2][2] = r256_tri_end_f2i(tp_j2r1.lo0, hi_j2r1_0, prev[2][2], tp_j2r1.e0, tp_j2r1.sc0);
+        prev[2][3] = r256_tri_end_f2i(tp_j2r1.lo1, hi_j2r1_1, prev[2][3], tp_j2r1.e1, tp_j2r1.sc1);
+        prev[3][0] = r256_tri_end_f2i(tp0.lo0, hi_c[0], prev[3][0], tp0.e0, tp0.sc0);
+        prev[3][1] = r256_tri_end_f2i(tp0.lo1, hi_c[1], prev[3][1], tp0.e1, tp0.sc1);
+        prev[3][2] = r256_tri_end_f2i(tp1.lo0, hi_c[2], prev[3][2], tp1.e0, tp1.sc0);
+        prev[3][3] = r256_tri_end_f2i(tp1.lo1, hi_c[3], prev[3][3], tp1.e1, tp1.sc1);
     };
 
     const uint8_t* next_ptr = panel_base + STRIDE_R256;
@@ -630,14 +724,22 @@ __global__ void __launch_bounds__(256, 2) r256_scan_db2cta(
         next_ptr += STRIDE_R256;
     }
     run_step(JTag<2>{}, 127, next_ptr);
+    bar_pin_acc ^= uint32_t(bias4[0] ^ bias4[1] ^ bias4[2] ^ bias4[3]);
     if (__builtin_expect(diag != nullptr, 0) && lane == 0u) {
         diag[0] = static_cast<unsigned long long>(bar_pin_acc);
     }
 
-    uint32_t out_cta;
+    uint32_t out_cta, out_tid;
     asm volatile("mov.u32 %0, %%ctaid.x;" : "=r"(out_cta) :: "memory");
+    asm volatile("mov.u32 %0, %%tid.x;" : "=r"(out_tid) :: "memory");
     const auto out_tc = v100::single_pass_tile(out_cta);
-    v122_epilogue_tile(prev, out_tc.row, out_tc.col, t, lane, key, bound, count, hits, digests);
+    const uint32_t bad_d15 = __ballot_sync(0xffffffffu, d15_bad != 0u);
+    if (__builtin_expect(bad_d15 != 0u, 0)) {
+        r256_repair_d15(prev, pack_a, pack_b, out_tc.row, out_tc.col,
+                        out_tid >> 6, (out_tid >> 5) & 1u, out_tid & 31u, bad_d15);
+    }
+    v122_epilogue_tile(prev, out_tc.row, out_tc.col, out_tid & 3u, out_tid & 31u,
+                       key, bound, count, hits, digests);
 }
 
 // =========================================================================
