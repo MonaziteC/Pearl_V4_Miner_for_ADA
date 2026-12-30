@@ -497,13 +497,20 @@ __global__ void __launch_bounds__(256, 2) r256_scan_db2cta(
     uint32_t bar_pin_acc = 0u;
     uint32_t d15_bad = 0u;
 
-    // Immutable prologue constant quad {-65536,...} for IMMA #3: 0 LDS, 0 MOV inside K32 loop!
+    // Opaque distinct prologue constant quad {-65536,...} using 4 zero 1D-launch special regs:
+    // blocks both constant-folding and CSE so IMMA reuses one 4-aligned quad (0 hot IMAD.MOV)!
     int bias4[4];
     asm volatile(
-        "mov.s32 %0, -65536;\n\t"
-        "mov.s32 %1, -65536;\n\t"
-        "mov.s32 %2, -65536;\n\t"
-        "mov.s32 %3, -65536;\n\t"
+        "{ .reg .u32 z0, z1, z2, z3;\n\t"
+        "mov.u32 z0, %%tid.y;\n\t"
+        "mov.u32 z1, %%tid.z;\n\t"
+        "mov.u32 z2, %%ctaid.y;\n\t"
+        "mov.u32 z3, %%ctaid.z;\n\t"
+        "add.s32 %0, z0, -65536;\n\t"
+        "add.s32 %1, z1, -65536;\n\t"
+        "add.s32 %2, z2, -65536;\n\t"
+        "add.s32 %3, z3, -65536;\n\t"
+        "}"
         : "=r"(bias4[0]), "=r"(bias4[1]), "=r"(bias4[2]), "=r"(bias4[3]));
 
     // Prime stage 0 before K32 loop
