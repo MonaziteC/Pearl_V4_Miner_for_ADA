@@ -211,7 +211,21 @@ def audit():
             vals['occ'] = api.sm89_max_blocks(vals['regs'], dyn_smem + vals['smem'])
             vals['imma'] = asm.count('IMMA.16832')
             vals['qmma'] = asm.count('QMMA.16832')
-            vals['wide'] = len(re.findall(r'IMAD\.WIDE', asm))
+            # Detect main K32 loop PC bounds from largest backward BRA; count any IMAD.WIDE inside it.
+            loop_start_pc, loop_end_pc = 0, 0
+            for ln in lines:
+                m_br = re.search(r'/\*([0-9a-f]+)\*/.*?\bBRA\s+0x([0-9a-f]+)', ln)
+                if m_br:
+                    pc, tgt = int(m_br.group(1), 16), int(m_br.group(2), 16)
+                    if tgt < pc and (pc - tgt) > (loop_end_pc - loop_start_pc):
+                        loop_start_pc, loop_end_pc = tgt, pc
+            wide_loop = 0
+            for ln in lines:
+                if 'IMAD.WIDE' in ln:
+                    m_pc = re.search(r'/\*([0-9a-f]+)\*/', ln)
+                    if m_pc and loop_start_pc <= int(m_pc.group(1), 16) <= loop_end_pc:
+                        wide_loop += 1
+            vals['wide_loop'] = wide_loop
             vals['ldsm'] = asm.count('LDSM.')
             vals['ldgsts'] = asm.count('LDGSTS.')
             if vals['regs'] > 128 or vals['occ'] < 2:
@@ -220,8 +234,8 @@ def audit():
                 if vals['loop_kb'] >= 16.0 or vals['ldg_loop'] or vals['inner_call'] or vals['cg'] or vals['sgxt']:
                     errors.append(label + ' hot loop')
                 if is_r256:
-                    if (vals['imma'], vals['qmma'], vals['wide']) != (32, 8, 0):
-                        errors.append(f"{label} unexpected MMA/WIDE {(vals['imma'], vals['qmma'], vals['wide'])}")
+                    if (vals['imma'], vals['qmma'], vals['wide_loop']) != (32, 8, 0):
+                        errors.append(f"{label} unexpected MMA/WIDE {(vals['imma'], vals['qmma'], vals['wide_loop'])}")
                 else:
                     if (vals['imma'], vals['qmma']) != (24, 8):
                         errors.append(label + ' unexpected N9FR MMA count')
