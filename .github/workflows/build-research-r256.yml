@@ -21,7 +21,7 @@ env:
 
 jobs:
   v122-payload:
-    runs-on: windows-2022
+    runs-on: windows-2025
     timeout-minutes: 45
     defaults:
       run:
@@ -58,22 +58,22 @@ jobs:
           New-Item -ItemType Directory -Force build/v122,build/sm89,build/audit,build/dist | Out-Null
           nvcc --version | Set-Content -Encoding utf8 build/audit/cuda-version.txt
 
-          & nvcc -O3 -std=c++20 -cudart static -gencode arch=compute_120,code=sm_120 -c kernels/f780.cu -o build/v122/f780.obj
+          & nvcc -O3 -std=c++20 -allow-unsupported-compiler -cudart static -gencode arch=compute_120,code=sm_120 -c kernels/f780.cu -o build/v122/f780.obj
           if ($LASTEXITCODE -ne 0) { throw 'f780 compile failed' }
           & nvprune -arch sm_89 -o build/sm89/f780.obj build/v122/f780.obj
           if ($LASTEXITCODE -ne 0) { throw 'f780 prune failed' }
 
-          & nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_native38.cu -o build/v122/native38.obj
+          & nvcc -O3 -std=c++17 -allow-unsupported-compiler -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_native38.cu -o build/v122/native38.obj
           if ($LASTEXITCODE -ne 0) { throw 'native38 compile failed' }
 
-          $fbArgs = @('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1','-DADA_A3_RTZ_LOWACC=1','-DADA_A3_REPLAY_ALU=1')
+          $fbArgs = @('-O3','-std=c++17','-allow-unsupported-compiler','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1','-DADA_A3_RTZ_LOWACC=1','-DADA_A3_REPLAY_ALU=1')
           & nvcc @fbArgs -c kernels/scan_fallback38.cu -o build/v122/fallback38.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/rtz-fallback-ptxas.txt
           if ($LASTEXITCODE -ne 0) { throw 'fallback38 compile failed' }
 
           & nvcc @fbArgs -DADA_V122_BUILD=1 -c kernels/scan_v122.cu -o build/v122/scan_v122.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/v122-ptxas.txt
           if ($LASTEXITCODE -ne 0) { throw 'scan_v122 compile failed' }
 
-          $drvArgs = @('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1','-DADA_V122_BUILD=1')
+          $drvArgs = @('-O3','-std=c++17','-allow-unsupported-compiler','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1','-DADA_V122_BUILD=1')
           & nvcc @drvArgs -c kernels/scan_driver38.cu -o build/v122/driver38.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/v122-driver-ptxas.txt
           if ($LASTEXITCODE -ne 0) { throw 'driver38 compile failed' }
 
@@ -82,7 +82,7 @@ jobs:
           & nvprune -arch sm_89 -o build/sm89/dispatch38.obj build/v122/dispatch38.obj
           if ($LASTEXITCODE -ne 0) { throw 'dispatch38 prune failed' }
 
-          & nvcc -shared -cudart static -gencode arch=compute_89,code=sm_89 build/v122/driver38.obj build/sm89/dispatch38.obj build/v122/fallback38.obj build/v122/native38.obj build/v122/scan_v122.obj build/sm89/f780.obj -o build/dist/fp8-payload.dll
+          & nvcc -shared -allow-unsupported-compiler -cudart static -gencode arch=compute_89,code=sm_89 build/v122/driver38.obj build/sm89/dispatch38.obj build/v122/fallback38.obj build/v122/native38.obj build/v122/scan_v122.obj build/sm89/f780.obj -o build/dist/fp8-payload.dll
           if ($LASTEXITCODE -ne 0) { throw 'DLL link failed' }
           foreach ($x in @('build/dist/fp8-payload.lib','build/dist/fp8-payload.exp')) {
             if (Test-Path -LiteralPath $x -PathType Leaf) { Remove-Item -LiteralPath $x }
@@ -130,7 +130,7 @@ jobs:
           retention-days: 7
 
   v122-host:
-    runs-on: windows-2022
+    runs-on: windows-2025
     timeout-minutes: 30
     defaults:
       run:
@@ -186,7 +186,7 @@ jobs:
 
   v122-package:
     needs: [v122-payload, v122-host]
-    runs-on: windows-2022
+    runs-on: windows-2025
     timeout-minutes: 15
     defaults:
       run:
