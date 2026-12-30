@@ -28,8 +28,8 @@ ARMS = {
 def kernels(s):
     s = once(s, 'ARM_N9FR = 10,',
              'ARM_N9FR = 10, ARM_R256_EB6 = 11, ARM_R256_JMAX = 12, ARM_R256_EB8U = 13,')
-    s = once(s, '|| arm == ARM_N9FR;',
-             '|| arm == ARM_N9FR;\n'
+    s = once(s, '|| arm == ARM_N9FR; }',
+             '|| arm == ARM_N9FR; }\n'
              'inline bool uses_r256(Arm arm) { return arm == ARM_R256_EB6 || arm == ARM_R256_JMAX || arm == ARM_R256_EB8U; }')
     mark = '// =========================================================================\n// V122 5-Plane Packer'
     return once(s, mark, 'namespace r256 {\n#include "Astra-R256.cuh"\n} // namespace r256\n\n' + mark)
