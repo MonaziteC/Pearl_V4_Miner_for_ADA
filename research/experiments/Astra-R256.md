@@ -30,6 +30,35 @@
    - 真机性能门控（RTX 4070 SUPER, 175 W, 6 轮正反序 12 样本/臂同场 ABBA，分报 `packA/packB/scan/full` 与 `fb`）：若 Full 中位数未稳定胜过同场 `N9FR` → 拒绝晋升、保留 `N9FR` 为默认，并在本文完整记录实测数据与负结果。
 4. **登记结论**：`APPROVE_FOR_TEST`。
 
-## 待补充（构建与实机测试后追加）
-- SM89 静态 SASS 审计表与寄存器/指令数核对。
-- RTX 4070 SUPER 175 W 同场 ABBA 实测结果与结论。
+## 2026-12-30 SM89 静态 SASS 审计结果（通过）
+
+- **构建提交**：`1a4136c2110f6eaa347d90d6a4be26b9e2ff6f6b`（branch `research`）
+- **GitHub Actions 构建**：[`#52827713899`](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/actions/runs/52827713899)（`v122-payload` + `v122-package` 均 `success`，`errors: []`）
+- **Windows 实测成品 Artifact**：`Pearl-Ada-Astra-R256-Windows-1a4136c2110f6eaa347d90d6a4be26b9e2ff6f6b`（`fp8-payload.dll` SHA256 `026b9f15fa6de621eca486b105288d6f20e8dbf5cdf81eb0c8eb67bb9d1de959`，`fp8-engine.exe` SHA256 `c8790e73236ea2c8e745f03234396fe6a2e11238df16b2031fa4e565cab56679`，`Pearl-Ada.exe` SHA256 `50c1f29490fa5e027fad224ab0b5bf39a6643f036f87bd66fb566698fda3f774`）
+
+### 审计驱动的 2 项关键实现修正
+1. **主循环 `loop_kb` 门禁（`17.80 → 14.73 KiB`）**：初版（`5b58100`）在循环内 8 处内联 `d>=15` 冷折算，使 `loop_kb` 升至 `17.80 KiB` 触碰 SM89 16 KiB L0 I-Cache 崖线。改为在已有 3.04% `d>=14` 冷分支中置 1-bit `d15_bad` 粘滞标志（0 热指令），并在 K32 循环结束后由 `__forceinline__` `r256_repair_d15` 从 R256 `P8+signs` 面板精确重算受影响 lane（真实 Pearl 0.000% 触发；压力测试 100% 精确；`local == 0`、`inner_call == 0`）。
+2. **消除热循环 `16× IMAD.MOV.U32 -0x10000`（`bias_mov: 32 → 0`）**：`ptxas` 会对 `mov.s32 -65536` 做常量折叠，在循环内重复物化 `-0x10000`。改为在 prologue 用 4 个 1D 启动恒零特权寄存器（`%tid.y/%tid.z/%ctaid.y/%ctaid.z`）构造不透明 `bias4[4]` 四元组并配合 `"=&r"` early-clobber，使 SM89 原生 `IMMA.16832.S8.S8 D, A, B, C`（`D != C`）直接复用该常量四元组，净省 **16 条热 INT 指令/K32**。
+
+### SM89 实编 SASS 对比（`cuobjdump --dump-sass`，`SM89-Audit.json`）
+
+| 指标 | `N9FR`（冻结对照） | `R256`（EB6） | `R256J`（JMAX+EB6） | `R256E8`（JMAX+EB8U） | `R256E8` vs `N9FR` |
+|---|---:|---:|---:|---:|---:|
+| `hot` 指令/K32 | 533 | 532 | **522** | **522** | **-11** |
+| `int` 指令/K32 | 406 | 408 | **397** | **397** | **-9** |
+| `wide_loop`（`IMAD.WIDE` 2-slot） | 16 | **0** | **0** | **0** | **-16（净 -25 INT32 槽）** |
+| `SHF.R.S32.HI`（全函数） | 32 | **0** | **0** | **0** | **-32** |
+| `bias_mov`（`-0x10000`） | 0 | **0** | **0** | **0** | **0** |
+| `LDSM`（全函数 / 每 K32） | 40 / 20 | **30 / 15** | **30 / 15** | **30 / 15** | **-25%** |
+| `LDGSTS`（全函数 / 每 K32） | 14 / 7 | **12 / 6** | **12 / 6** | **12 / 6** | **-1 / -17.8% 带宽** |
+| `VOTE.ANY` / `HSETP2` | 9 / 17 | 9 / 17 | **5 / 13** | **5 / 13** | **-4 / -4** |
+| `loop_kb`（门禁 `< 16.0`） | 14.92 | 14.77 | **14.73** | **14.73** | **-0.19 KiB** |
+| `hot_kb` | 8.33 | 8.31 | **8.16** | **8.16** | **-0.17 KiB** |
+| `BAR_AFT`（`DEFER_BLOCKING` 后指令） | 60 | 58 | 58 | **74** | **+14（无 IMMA 提前）** |
+| `regs` / `occ` / `local` | 127 / 2 / 0 | 128 / 2 / 0 | 128 / 2 / 0 | 128 / 2 / 0 | 0 spill / 2 CTAs/SM |
+| 双缓冲 SMEM / CTA | 49,920 B | **38,400 B** | **38,400 B** | **38,400 B** | **-23.1%** |
+| `packA/packB` hot 指令 | 296 | **272** | **272** | **272** | **-24（-8.1%）** |
+
+## 待补充（RTX 4070 SUPER 175 W 真机实测后追加）
+- 6 轮正反序（12 样本/臂）同场 ABBA 实测结果（`N9FR` vs `R256` vs `R256J` vs `R256E8`）与晋升/淘汰结论。
+
