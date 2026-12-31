@@ -1,0 +1,75 @@
+name: Astra HMMA Phase-1 Microbench & SASS Audit
+on:
+  push:
+    branches: ['research']
+    paths:
+      - 'research/experiments/Astra-HMMA-bench.cu'
+      - 'research/experiments/Astra-HMMA-audit.py'
+      - 'research/experiments/Astra-HMMA.bat'
+      - '.github/workflows/build-research-hmma.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: astra-hmma-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  hmma-phase1:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
+        with:
+          cuda: '12.8.1'
+          method: 'network'
+          sub-packages: '["nvcc","cudart","cuobjdump","nvdisasm"]'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Compile Astra-HMMA Phase-1 SM89 Microbench & Hardware Proof
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          New-Item -ItemType Directory -Force build/dist,build/audit | Out-Null
+          nvcc --version | Set-Content -Encoding utf8 build/audit/cuda-version.txt
+
+          $nvccArgs = @(
+            '-O3', '-std=c++17', '-lineinfo', '-Xptxas=-v',
+            '-cudart', 'static',
+            '-gencode', 'arch=compute_89,code=sm_89',
+            'research/experiments/Astra-HMMA-bench.cu',
+            '-o', 'build/dist/Astra-HMMA-bench.exe'
+          )
+          & nvcc @nvccArgs 2>&1 | ForEach-Object ToString | Tee-Object build/audit/hmma-ptxas.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Astra-HMMA-bench.cu compile failed' }
+          Copy-Item -Force research/experiments/Astra-HMMA.bat build/dist/Start.bat
+
+      - name: Dump & Audit Final SM89 SASS + Register Usage
+        run: |
+          python research/experiments/Astra-HMMA-audit.py build/dist/Astra-HMMA-bench.exe build/audit
+          if ($LASTEXITCODE -ne 0) { throw 'Astra-HMMA SASS audit failed' }
+
+      - name: Package Windows ZIP for RTX 4070 SUPER Test
+        run: |
+          New-Item -ItemType Directory -Force build/pkg | Out-Null
+          Copy-Item -Force build/dist/Astra-HMMA-bench.exe build/pkg/Astra-HMMA-bench.exe
+          Copy-Item -Force build/dist/Start.bat build/pkg/Start.bat
+          Copy-Item -Force build/audit/hmma-sass-summary.txt build/pkg/hmma-sass-summary.txt
+          Compress-Archive -Force -Path build/pkg/* -DestinationPath build/Astra-HMMA-Phase1-Win64.zip
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: astra-hmma-phase1-${{ github.sha }}
+          path: |
+            build/Astra-HMMA-Phase1-Win64.zip
+            build/audit/
+          retention-days: 7
