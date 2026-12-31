@@ -77,6 +77,7 @@ for blk in func_blocks:
 
     ops = Counter()
     addrs = []
+    loop_bytes = 0
     for line in blk.splitlines():
         im = inst_re.match(line)
         if not im:
@@ -86,6 +87,12 @@ for blk in func_blocks:
         addrs.append(addr)
         base = op.split(".")[0]
         ops[base] += 1
+        if base == "BRA":
+            tm = re.search(r"0x([0-9a-fA-F]+)", line[im.end():])
+            if tm:
+                tgt = int(tm.group(1), 16)
+                if tgt < addr and (addr - tgt + 16) > loop_bytes:
+                    loop_bytes = addr - tgt + 16
         # Track FP32 rounding variants specifically
         if base == "FADD":
             if ".RM" in op:
@@ -119,11 +126,11 @@ for blk in func_blocks:
     spill_n = ops["LOCAL_SPILL_MEM"]
 
     line_out = (
-        f"[{label:22s}] inst={total_inst:4d} bytes={code_bytes:5d} ({code_bytes/1024.0:5.2f} KB) | "
-        f"HMMA={hmma_n:2d} QMMA={qmma_n:2d} IMMA={imma_n:2d} | "
-        f"FADD={fadd_n:3d} (RM={ops['FADD.RM']:2d} RP={ops['FADD.RP']:2d} RZ={ops['FADD.RZ']:2d}) FFMA/FMUL={ffma_n:2d} FP16={fp16_n:3d} CVT/F2FP={cvt_n:2d} | "
-        f"INT32={int32_n:3d} (IMAD={ops['IMAD']:2d} IADD3={ops['IADD3']:2d} LOP3={ops['LOP3']:2d} SHF={ops['SHF']:2d}) | "
-        f"LDSM={ldsm_n:2d} LDS={lds_n:2d} LDGSTS={ldgsts_n:2d} LDG={ldg_n:2d} VOTE={vote_n:2d} BAR={bar_n:2d} | "
+        f"[{label:22s}] inst={total_inst:4d} bytes={code_bytes:5d} ({code_bytes/1024.0:5.2f} KB, loop={loop_bytes/1024.0:5.2f} KB) | "
+        f"HMMA={hmma_n:2d} QMMA={qmma_n:2d} | "
+        f"FADD={fadd_n:3d} (RM={ops['FADD.RM']:2d} RP={ops['FADD.RP']:2d} RZ={ops['FADD.RZ']:2d}) FP16={fp16_n:3d} F2FP={cvt_n:2d} | "
+        f"INT32={int32_n:3d} (IMAD={ops['IMAD']:2d} IADD3={ops['IADD3']:2d} LOP3={ops['LOP3']:2d} SHF={ops['SHF']:2d} ISETP={ops['ISETP']:2d}) | "
+        f"BSSY={ops['BSSY']:2d} BRA={ops['BRA']:2d} CALL={ops['CALL']:2d} LDSM={ldsm_n:2d} LDS={lds_n:2d} LDGSTS={ldgsts_n:2d} LDG={ldg_n:2d} VOTE={vote_n:2d} BAR={bar_n:2d} | "
         f"FP64={fp64_n} SPILL_MEM={spill_n}"
     )
     summary_lines.append(line_out)

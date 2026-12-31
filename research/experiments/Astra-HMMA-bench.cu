@@ -309,25 +309,56 @@ __device__ __forceinline__ uint32_t compact_rtz4(float a, float b, float c, floa
     return (u == 0x80000000u) ? 0u : u;
 }
 
-// Signed Magic-Grid peel: M_signed = copysign(2^(anchor - 2), s)
-// Exact over the ENTIRE (-2^(anchor-2), +2^(anchor-2)) with ZERO binade crossing!
-// e_bias = anchor + 127 => (e_bias - 2) << 23 = 2^(anchor - 2)
-__device__ __forceinline__ float magic_peel_signed(float s, uint32_t m_mag_bits, bool clip_is_neg) {
-    const uint32_t su = __float_as_uint(s);
-    const float M = __uint_as_float((su & 0x80000000u) | m_mag_bits);
-    const float tmp = clip_is_neg ? __fadd_ru(s, M) : __fadd_rd(s, M);
-    return __fsub_rn(tmp, M);
+// Branchless Signed Magic-Grid peel (0 BRA, 0 BSSY, 0 BSYNC!):
+//   m_mag_bits = (anchor + 125) << 23 == 2^(anchor - 2)
+//   enable_nz == 0 -> M = +0.0f (exact no-op); enable_nz != 0 -> M = copysign(2^(anchor-2), s)
+__device__ __forceinline__ float magic_peel_branchless(
+    float s, uint32_t m_mag_bits, uint32_t enable_nz, uint32_t neg_nz) {
+    float out;
+    asm("{\n\t"
+        ".reg .b32 su, ms, mu;\n\t"
+        ".reg .f32 mf, trd, tru, tf;\n\t"
+        ".reg .pred en, ng;\n\t"
+        "setp.ne.u32 en, %3, 0;\n\t"
+        "setp.ne.u32 ng, %4, 0;\n\t"
+        "mov.b32 su, %1;\n\t"
+        "lop3.b32 ms, su, 0x80000000, %2, 0xea;\n\t"
+        "selp.b32 mu, ms, 0, en;\n\t"
+        "mov.b32 mf, mu;\n\t"
+        "add.rm.f32 trd, %1, mf;\n\t"
+        "add.rp.f32 tru, %1, mf;\n\t"
+        "selp.f32 tf, tru, trd, ng;\n\t"
+        "sub.rn.f32 %0, tf, mf;\n\t"
+        "}"
+        : "=f"(out) : "f"(s), "r"(m_mag_bits), "r"(enable_nz), "r"(neg_nz));
+    return out;
 }
 
-// Branchless truncation of prev to grid = 2^(anchor - 25)
-__device__ __forceinline__ float trunc_prev_to_grid(uint32_t p_u, uint32_t e_bias) {
-    const int ec_bias = int((p_u >> 23) & 0xffu);
-    const int drop = int(e_bias) - ec_bias - 2;
-    uint32_t out = p_u;
-    if (drop > 0) {
-        out = (drop >= 24) ? 0u : (p_u & (~0u << drop));
-    }
-    return __uint_as_float(out);
+// Keep simple wrapper for hardware probe compatibility
+__device__ __forceinline__ float magic_peel_signed(float s, uint32_t m_mag_bits, bool clip_is_neg) {
+    return magic_peel_branchless(s, m_mag_bits, 1u, clip_is_neg ? 1u : 0u);
+}
+
+// Branchless FP32 Magic-Grid truncation of prev to grid = 2^(anchor - 25) (ZERO INT32 shifts!):
+//   |p| < 2^(anchor-2) -> M_p = copysign(2^(anchor-2), p) -> FADD.RZ(p, M_p) - M_p = trunc_toward_zero(p/grid)*grid
+//   |p| >= 2^(anchor-2) -> M_p = 0.0f -> p unchanged (already grid-aligned!)
+__device__ __forceinline__ float trunc_prev_fp32(uint32_t p_u, uint32_t m_mag_bits) {
+    float out;
+    asm("{\n\t"
+        ".reg .b32 pm, ms, mu;\n\t"
+        ".reg .f32 pf, mf, tf;\n\t"
+        ".reg .pred lt;\n\t"
+        "and.b32 pm, %1, 0x7fffffff;\n\t"
+        "setp.lt.u32 lt, pm, %2;\n\t"
+        "lop3.b32 ms, %1, 0x80000000, %2, 0xea;\n\t"
+        "selp.b32 mu, ms, 0, lt;\n\t"
+        "mov.b32 pf, %1;\n\t"
+        "mov.b32 mf, mu;\n\t"
+        "add.rz.f32 tf, pf, mf;\n\t"
+        "sub.rn.f32 %0, tf, mf;\n\t"
+        "}"
+        : "=f"(out) : "r"(p_u), "r"(m_mag_bits));
+    return out;
 }
 
 __device__ __forceinline__ uint32_t min_f16x2(uint32_t a, uint32_t b) {
@@ -422,8 +453,6 @@ __device__ __forceinline__ void patch_e5m2_tops_smem(
                             if (ep > best_top) best_top = ep;
                         }
                     }
-                    // Encode exact top into tops fp16: d_raw = best_top - 7
-                    // Valid in [0x0000..0x3c00) for best_top in [-3..11] (d_raw in [-10..4])
                     if (best_top < -3) {
                         d15_bad |= 1u;
                         if (c) new_hi = 0x2800u; else new_lo = 0x2800u;
@@ -439,16 +468,17 @@ __device__ __forceinline__ void patch_e5m2_tops_smem(
     }
 }
 
+// Out-of-line (__noinline__, 100% scalar args => 0 stack frame, 1 copy instead of 16x bloat!)
 // SMEM-only cold one-hot replay for (clip_cnt >= 2 || tiny != 0) -> 0 LDG!
-// Runs only when __any_sync(cold_mask) is true (~31% of j-warps, ~2.3 active lanes).
-__device__ __forceinline__ uint32_t cold_onehot_epilogue(
+// Returns uint2{result_bits, d15_flag}
+__device__ __noinline__ uint2 cold_onehot_epilogue(
     uint32_t a_row, unsigned r_sw, uint32_t b_row, unsigned c_sw,
-    uint32_t m_clip, uint32_t t_mask, uint32_t e_bias,
-    float s_hh, float p_tr, float s_cr, float s_ll, uint32_t& d15_bad) {
+    uint32_t m_clip, uint32_t t_mask, uint32_t m_mag_bits,
+    float s_hh, float p_tr, float s_cr, float s_ll) {
+    const uint32_t e_bias = (m_mag_bits >> 23) + 2u;
     const int anchor = int(e_bias) - 127;
     if (anchor >= 22) {
-        d15_bad |= 1u;
-        return 0u;
+        return make_uint2(0u, 1u);
     }
     const float scale = __uint_as_float((e_bias - 25u) << 23); // 2^(anchor - 25)
     int64_t tiny_grid = 0;
@@ -480,7 +510,7 @@ __device__ __forceinline__ uint32_t cold_onehot_epilogue(
         }
     }
     if (tiny_grid == 0) {
-        return compact_rtz4(s_hh, p_tr, s_cr, s_ll);
+        return make_uint2(compact_rtz4(s_hh, p_tr, s_cr, s_ll), 0u);
     }
     const float tf_hi = __ll2float_rn(tiny_grid);
     const int64_t tf_rem = tiny_grid - __float2ll_rn(tf_hi);
@@ -493,14 +523,14 @@ __device__ __forceinline__ uint32_t cold_onehot_epilogue(
     if (tf_rem == 0) {
         const float lo = __fadd_rn(__fadd_rn(e1, e2), __fadd_rn(e3, e4));
         const uint32_t u = __float_as_uint(__fadd_rz(s4, lo));
-        return (u == 0x80000000u) ? 0u : u;
+        return make_uint2((u == 0x80000000u) ? 0u : u, 0u);
     }
     const float s_t2 = __ll2float_rn(tf_rem) * scale;
     float s5, e5;
     two_sum(s4, s_t2, s5, e5);
     const float lo = __fadd_rn(__fadd_rn(__fadd_rn(e1, e2), __fadd_rn(e3, e4)), e5);
     const uint32_t u = __float_as_uint(__fadd_rz(s5, lo));
-    return (u == 0x80000000u) ? 0u : u;
+    return make_uint2((u == 0x80000000u) ? 0u : u, 0u);
 }
 
 // Exact warp-cooperative B200 step for post-loop d>=15 / top<-3 repair (0.000% on Pearl; stress-exact)
@@ -1042,8 +1072,8 @@ __global__ void __launch_bounds__(256, MIN_BLOCKS) astra_hmma_e10_kernel(
                 const uint32_t cut = (tpair >> 3) + 0x3e003e00u;
                 uint32_t mx;
                 asm("{.reg .b32 mag; abs.f16x2 mag,%1; max.f16x2 %0,mag,%2;}" : "=r"(mx) : "r"(pair), "r"(cut));
-                const uint32_t e0 = (mx >> 7) & 0xffu;
-                const uint32_t e1 = (mx >> 23) & 0xffu;
+                const uint32_t m_mag0 = ((mx & 0x7f80u) << 16) - 0x01000000u;
+                const uint32_t m_mag1 = (mx & 0x7f800000u) - 0x01000000u;
 
                 uint32_t m0, m1;
                 pending_pair_n9_unscaled(ap, bp0, bp1, pair, da_dp, db_dp0, db_dp1, m0, m1, d15_bad);
@@ -1068,8 +1098,19 @@ __global__ void __launch_bounds__(256, MIN_BLOCKS) astra_hmma_e10_kernel(
                     if (mc0 | mc1) j_lane_cold = true;
                 }
 
-                const float pt0 = trunc_prev_to_grid(p0, e0);
-                const float pt1 = trunc_prev_to_grid(p1, e1);
+                // === HOT PATH: 100% branchless FP32 Magic-Grid + 21-FADD compact_rtz4 (0 BSSY/BSYNC!) ===
+                const float pt0 = trunc_prev_fp32(p0, m_mag0);
+                const float pt1 = trunc_prev_fp32(p1, m_mag1);
+                const uint32_t neg0 = m0 & sx0;
+                const uint32_t neg1 = m1 & sx1;
+                const uint32_t en_cr0 = (m0 != 0u && m_mag0 >= 0x48800000u) ? 1u : 0u;
+                const uint32_t en_cr1 = (m1 != 0u && m_mag1 >= 0x48800000u) ? 1u : 0u;
+                const float cr0_p = magic_peel_branchless(cr0, m_mag0, en_cr0, neg0);
+                const float ll0_p = magic_peel_branchless(ll0, m_mag0, m0,     neg0);
+                const float cr1_p = magic_peel_branchless(cr1, m_mag1, en_cr1, neg1);
+                const float ll1_p = magic_peel_branchless(ll1, m_mag1, m1,     neg1);
+                uint32_t out0 = compact_rtz4(hh0, pt0, cr0_p, ll0_p);
+                uint32_t out1 = compact_rtz4(hh1, pt1, cr1_p, ll1_p);
 
                 if constexpr (ENABLE_COLD) {
                     if (__builtin_expect((mc0 | mc1) != 0u, 0)) {
@@ -1077,48 +1118,23 @@ __global__ void __launch_bounds__(256, MIN_BLOCKS) astra_hmma_e10_kernel(
                         const uint32_t a_row = cur_b + A_RAW_OFF + 32u * rr;
                         const unsigned r_sw = (rr & 4u) << 2;
                         if (mc0) {
-                            p0 = cold_onehot_epilogue(a_row, r_sw, cur_b + B_RAW_OFF + 32u * col_j,
-                                                      (col_j & 4u) << 2, m0, tm0, e0, hh0, pt0, cr0, ll0, d15_bad);
-                        } else {
-                            if (m0) {
-                                const bool neg = (m0 & sx0) != 0u;
-                                const uint32_t mb = (e0 - 2u) << 23;
-                                if (e0 >= 147u) cr0 = magic_peel_signed(cr0, mb, neg);
-                                ll0 = magic_peel_signed(ll0, mb, neg);
-                            }
-                            p0 = compact_rtz4(hh0, pt0, cr0, ll0);
+                            const uint2 r = cold_onehot_epilogue(
+                                a_row, r_sw, cur_b + B_RAW_OFF + 32u * col_j,
+                                (col_j & 4u) << 2, m0, tm0, m_mag0, hh0, pt0, cr0, ll0);
+                            out0 = r.x;
+                            d15_bad |= r.y;
                         }
                         if (mc1) {
-                            p1 = cold_onehot_epilogue(a_row, r_sw, cur_b + B_RAW_OFF + 32u * (col_j + 1u),
-                                                      ((col_j + 1u) & 4u) << 2, m1, tm1, e1, hh1, pt1, cr1, ll1, d15_bad);
-                        } else {
-                            if (m1) {
-                                const bool neg = (m1 & sx1) != 0u;
-                                const uint32_t mb = (e1 - 2u) << 23;
-                                if (e1 >= 147u) cr1 = magic_peel_signed(cr1, mb, neg);
-                                ll1 = magic_peel_signed(ll1, mb, neg);
-                            }
-                            p1 = compact_rtz4(hh1, pt1, cr1, ll1);
+                            const uint2 r = cold_onehot_epilogue(
+                                a_row, r_sw, cur_b + B_RAW_OFF + 32u * (col_j + 1u),
+                                ((col_j + 1u) & 4u) << 2, m1, tm1, m_mag1, hh1, pt1, cr1, ll1);
+                            out1 = r.x;
+                            d15_bad |= r.y;
                         }
-                        return;
                     }
                 }
-
-                // === HOT PATH: Branchless Signed Magic-Grid + 21-FADD compact_rtz4 ===
-                if (m0) {
-                    const bool neg = (m0 & sx0) != 0u;
-                    const uint32_t mb = (e0 - 2u) << 23;
-                    if (e0 >= 147u) cr0 = magic_peel_signed(cr0, mb, neg);
-                    ll0 = magic_peel_signed(ll0, mb, neg);
-                }
-                if (m1) {
-                    const bool neg = (m1 & sx1) != 0u;
-                    const uint32_t mb = (e1 - 2u) << 23;
-                    if (e1 >= 147u) cr1 = magic_peel_signed(cr1, mb, neg);
-                    ll1 = magic_peel_signed(ll1, mb, neg);
-                }
-                p0 = compact_rtz4(hh0, pt0, cr0, ll0);
-                p1 = compact_rtz4(hh1, pt1, cr1, ll1);
+                p0 = out0;
+                p1 = out1;
             };
 
             epilogue_pair(0, ap0, da_dp0, tops[j][0], prev[j][0], prev[j][1],
