@@ -4,7 +4,7 @@
 
 ## Windows 测试包开发规范
 
-[开发指南](docs/DEVELOPMENT_GUIDE.md) · 后续测试包保留一键分段分析，提供 Bench.cmd 和 Mine.cmd。完整测试成功后自动应用赢家，未完成时使用上一已验证基准。
+[开发指南](docs/DEVELOPMENT_GUIDE.md) · 后续测试包保留一键分段分析，提供 Bench.cmd 和 Mine.cmd。完整 Bench 的赢家自动晋升为项目基准，立即用于 Mine 并由下一版继承为默认算法和对照。未完成的测试不改变已有基准。
 
 ## Contributing
 
