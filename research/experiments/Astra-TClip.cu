@@ -32,35 +32,33 @@ __global__ void tclip_ptx_probe(uint4* dst) {
     const uint32_t clip0 = (1u << d) - 1u;
     const uint32_t clip1 = (1u << d1) - 1u;
 
-    uint32_t lo0 = 0x40000000u, lo1 = 0x40000000u, cold_bits = 0u;
+    uint32_t lo0 = 0x40000000u, lo1 = 0x40000000u, cold_flag = 0u;
     asm("{\n\t"
-        ".reg .b32 mag, cut, m0, m1, t0, t1;\n\t"
-        ".reg .pred c0, c1, d0, d1, f0, f1, n0, n1, g0, g1;\n\t"
+        ".reg .b32 mag, cut, m0, m1, t_any, m_max;\n\t"
+        ".reg .pred c0, c1, d0, d1, d_any, f_any, g_any, n0, n1;\n\t"
         "abs.f16x2 mag, %3;\n\t"
         "mov.b32 cut, 0x46804680; setp.ge.f16x2 c0|c1, mag, cut;\n\t"
         "mov.b32 cut, 0x47004700; setp.ge.f16x2 d0|d1, mag, cut;\n\t"
+        "or.pred d_any, d0, d1;\n\t"
         "mov.b32 m0, %4; mov.b32 m1, %5;\n\t"
         "@c0 add.u32 m0, m0, %6;\n\t"
         "@c1 add.u32 m1, m1, %7;\n\t"
-        "or.b32 t0, %8, %9;\n\t"
-        "or.b32 t1, %8, %10;\n\t"
-        "setp.ne.or.u32 f0, t0, 0, d0;\n\t"
-        "setp.ne.or.u32 f1, t1, 0, d1;\n\t"
-        "setp.eq.and.u32 n0, m0, 35, !f0;\n\t"
-        "setp.eq.and.u32 n1, m1, 35, !f1;\n\t"
+        "lop3.b32 t_any, %8, %9, %10, 0xfe;\n\t"
+        "setp.ne.or.u32 f_any, t_any, 0, d_any;\n\t"
+        "max.u32 m_max, m0, m1;\n\t"
+        "setp.gt.or.u32 g_any, m_max, 49, f_any;\n\t"
+        "setp.eq.and.u32 n0, m0, 35, !g_any;\n\t"
+        "setp.eq.and.u32 n1, m1, 35, !g_any;\n\t"
         "@n0 add.u32 %0, %0, %11;\n\t"
         "@n1 add.u32 %1, %1, %12;\n\t"
-        "setp.gt.or.u32 g0, m0, 49, f0;\n\t"
-        "setp.gt.or.u32 g1, m1, 49, f1;\n\t"
-        "selp.u32 %2, 1, 0, g0;\n\t"
-        "@g1 or.b32 %2, %2, 2;\n\t"
+        "selp.u32 %2, 1, 0, g_any;\n\t"
         "}"
-        : "+r"(lo0), "+r"(lo1), "=r"(cold_bits)
+        : "+r"(lo0), "+r"(lo1), "=r"(cold_flag)
         : "r"(pair),
           "r"(c12_0), "r"(c12_1), "r"(cx_0), "r"(cx_1),
           "r"(ta), "r"(tb0), "r"(tb1), "r"(clip0), "r"(clip1));
 
-    dst[id] = make_uint4(lo0 - 0x40000000u, lo1 - 0x40000000u, cold_bits, 0u);
+    dst[id] = make_uint4(lo0 - 0x40000000u, lo1 - 0x40000000u, cold_flag, 0u);
 }
 
 } // namespace v122
@@ -91,17 +89,17 @@ void tclip_check_gpu() {
 
         const uint32_t m0 = c12_0 + ((d >= 13u) ? cx_0 : 0u);
         const uint32_t m1 = c12_1 + ((d1 >= 13u) ? cx_1 : 0u);
-        const bool f0 = (d >= 14u) || ((ta | tb0) != 0u);
-        const bool f1 = (d1 >= 14u) || ((ta | tb1) != 0u);
-        const uint32_t exp_lo0 = (!f0 && m0 == 35u) ? clip0 : 0u;
-        const uint32_t exp_lo1 = (!f1 && m1 == 35u) ? clip1 : 0u;
-        const uint32_t exp_cold = ((f0 || m0 > 49u) ? 1u : 0u) | ((f1 || m1 > 49u) ? 2u : 0u);
+        const bool f_any = (d >= 14u) || (d1 >= 14u) || ((ta | tb0 | tb1) != 0u);
+        const bool g_any = f_any || (m0 > 49u) || (m1 > 49u);
+        const uint32_t exp_lo0 = (!g_any && m0 == 35u) ? clip0 : 0u;
+        const uint32_t exp_lo1 = (!g_any && m1 == 35u) ? clip1 : 0u;
+        const uint32_t exp_cold = g_any ? 1u : 0u;
 
         require(out[id].x == exp_lo0, "TClip7 PTX lo0 peel mismatch");
         require(out[id].y == exp_lo1, "TClip7 PTX lo1 peel mismatch");
-        require(out[id].z == exp_cold, "TClip7 PTX cold_bits mismatch");
+        require(out[id].z == exp_cold, "TClip7 PTX cold_flag mismatch");
     }
-    std::puts("[TCLIP_GPU] PASS 5/7 fused PTX peel & cold-gate cases=4096");
+    std::puts("[TCLIP_GPU] PASS 5/7 fused PTX peel & unified cold-gate cases=4096");
 }
 
 } // namespace

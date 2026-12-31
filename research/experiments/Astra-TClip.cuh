@@ -173,14 +173,13 @@ __device__ __forceinline__ void tc7_repair_d15(
     }
 }
 
-// Cold handler for lanes with M > 49 || d >= 14 || tiny != 0 (0.53% of accs on Pearl).
+// Cold handler for lanes with max(M0,M1) > 49 || d0>=14 || d1>=14 || (ta|tb0|tb1)!=0.
 // Reads uint4{N, z10, z11, sign} from L1-cached __ldg S1_cold and replays on SMEM linear p8!
 __device__ __forceinline__ void tc7_cold_replay_pair(
     uint32_t a_p8_ptr, uint32_t b_p8_ptr,
     const uint4* s1_a_ptr, const uint4* s1_b_ptr,
     uint32_t pair, uint32_t ta, uint32_t tb0, uint32_t tb1,
     uint32_t clip0, uint32_t clip1,
-    bool need0, bool need1,
     uint32_t& lo0, uint32_t& lo1, uint32_t& d15_bad) {
     const uint4 sa  = __ldg(s1_a_ptr);
     const uint4 sb0 = __ldg(s1_b_ptr);
@@ -188,7 +187,7 @@ __device__ __forceinline__ void tc7_cold_replay_pair(
 
     uint32_t m0 = 0u, m1 = 0u;
     asm("{\n\t"
-        ".reg .b32 mag, cut, q0, q1;\n\t"
+        ".reg .b32 mag, cut, ae0, ae1, be0, be1, t0, t1;\n\t"
         ".reg .pred c0, c1, d0, d1, e0, e1, e_any;\n\t"
         "abs.f16x2 mag, %3;\n\t"
         "mov.b32 cut, 0x46804680; setp.ge.f16x2 c0|c1, mag, cut;\n\t"
@@ -196,17 +195,14 @@ __device__ __forceinline__ void tc7_cold_replay_pair(
         "mov.b32 cut, 0x47804780; setp.ge.f16x2 e0|e1, mag, cut;\n\t"
         "or.pred e_any, e0, e1;\n\t"
         "@e_any or.b32 %2, %2, 1;\n\t"
-        "and.b32 q0, %4, %7;\n\t"
-        "and.b32 q1, %4, %10;\n\t"
-        "@c0 lop3.b32 q0, %4, %8,  q0, 0xea;\n\t"
-        "@c0 lop3.b32 q0, %5, %7,  q0, 0xea;\n\t"
-        "@c1 lop3.b32 q1, %4, %11, q1, 0xea;\n\t"
-        "@c1 lop3.b32 q1, %5, %10, q1, 0xea;\n\t"
-        "@d0 lop3.b32 q0, %4, %9,  q0, 0xea;\n\t"
-        "@d0 lop3.b32 q0, %6, %7,  q0, 0xea;\n\t"
-        "@d1 lop3.b32 q1, %4, %12, q1, 0xea;\n\t"
-        "@d1 lop3.b32 q1, %6, %10, q1, 0xea;\n\t"
-        "mov.b32 %0, q0; mov.b32 %1, q1;\n\t"
+        "selp.b32 ae0, %5,  0, c0; @d0 or.b32 ae0, ae0, %6;\n\t"
+        "selp.b32 be0, %8,  0, c0; @d0 or.b32 be0, be0, %9;\n\t"
+        "lop3.b32 t0,  %4,  %7,  be0, 0xe0;\n\t"
+        "lop3.b32 %0,  ae0, %7,  t0,  0xea;\n\t"
+        "selp.b32 ae1, %5,  0, c1; @d1 or.b32 ae1, ae1, %6;\n\t"
+        "selp.b32 be1, %11, 0, c1; @d1 or.b32 be1, be1, %12;\n\t"
+        "lop3.b32 t1,  %4,  %10, be1, 0xe0;\n\t"
+        "lop3.b32 %1,  ae1, %10, t1,  0xea;\n\t"
         "}"
         : "=r"(m0), "=r"(m1), "+r"(d15_bad)
         : "r"(pair),
@@ -216,8 +212,8 @@ __device__ __forceinline__ void tc7_cold_replay_pair(
 
     const uint32_t sx0 = sa.w ^ sb0.w;
     const uint32_t sx1 = sa.w ^ sb1.w;
-    uint32_t r0 = need0 ? (m0 | ta | tb0) : 0u;
-    uint32_t r1 = need1 ? (m1 | ta | tb1) : 0u;
+    uint32_t r0 = m0 | ta | tb0;
+    uint32_t r1 = m1 | ta | tb1;
     if ((r0 | r1) != 0u) {
         tc7_onehot_linear_smem(
             a_p8_ptr, b_p8_ptr, ta, tb0, tb1, sx0, sx1,
@@ -258,42 +254,39 @@ __device__ __forceinline__ R256Pending tc7_tri_pre(
         asm("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre1) : "f"(__uint_as_float(p1 - sc1 - 0x40800000u)));
     }
 
-    // 5/7 Tensor algebraic peel & cold-gate in 17 fused PTX instructions (for 2 accumulators!)
-    uint32_t cold_bits;
+    // Ultra-compact 5/7 Tensor algebraic peel & unified pair cold-gate (13 PTX insts for 2 accs!)
+    uint32_t cold_flag;
     asm("{\n\t"
-        ".reg .b32 mag, cut, m0, m1, t0, t1;\n\t"
-        ".reg .pred c0, c1, d0, d1, f0, f1, n0, n1, g0, g1;\n\t"
+        ".reg .b32 mag, cut, m0, m1, t_any, m_max;\n\t"
+        ".reg .pred c0, c1, d0, d1, d_any, f_any, g_any, n0, n1;\n\t"
         "abs.f16x2 mag, %3;\n\t"
         "mov.b32 cut, 0x46804680; setp.ge.f16x2 c0|c1, mag, cut;\n\t"
         "mov.b32 cut, 0x47004700; setp.ge.f16x2 d0|d1, mag, cut;\n\t"
+        "or.pred d_any, d0, d1;\n\t"
         "mov.b32 m0, %4; mov.b32 m1, %5;\n\t"
         "@c0 add.u32 m0, m0, %6;\n\t"
         "@c1 add.u32 m1, m1, %7;\n\t"
-        "or.b32 t0, %8, %9;\n\t"
-        "or.b32 t1, %8, %10;\n\t"
-        "setp.ne.or.u32 f0, t0, 0, d0;\n\t"
-        "setp.ne.or.u32 f1, t1, 0, d1;\n\t"
-        "setp.eq.and.u32 n0, m0, 35, !f0;\n\t"
-        "setp.eq.and.u32 n1, m1, 35, !f1;\n\t"
+        "lop3.b32 t_any, %8, %9, %10, 0xfe;\n\t"
+        "setp.ne.or.u32 f_any, t_any, 0, d_any;\n\t"
+        "max.u32 m_max, m0, m1;\n\t"
+        "setp.gt.or.u32 g_any, m_max, 49, f_any;\n\t"
+        "setp.eq.and.u32 n0, m0, 35, !g_any;\n\t"
+        "setp.eq.and.u32 n1, m1, 35, !g_any;\n\t"
         "@n0 add.u32 %0, %0, %11;\n\t"
         "@n1 add.u32 %1, %1, %12;\n\t"
-        "setp.gt.or.u32 g0, m0, 49, f0;\n\t"
-        "setp.gt.or.u32 g1, m1, 49, f1;\n\t"
-        "selp.u32 %2, 1, 0, g0;\n\t"
-        "@g1 or.b32 %2, %2, 2;\n\t"
+        "selp.u32 %2, 1, 0, g_any;\n\t"
         "}"
-        : "+r"(lo0), "+r"(lo1), "=r"(cold_bits)
+        : "+r"(lo0), "+r"(lo1), "=r"(cold_flag)
         : "r"(pair),
           "r"(uint32_t(c12_0)), "r"(uint32_t(c12_1)),
           "r"(uint32_t(cx_0)),  "r"(uint32_t(cx_1)),
           "r"(ta), "r"(tb0), "r"(tb1),
           "r"(clip0), "r"(clip1));
 
-    if (__builtin_expect(cold_bits != 0u, 0)) {
+    if (__builtin_expect(cold_flag != 0u, 0)) {
         tc7_cold_replay_pair(
             a_p8_ptr, b_p8_ptr, s1_a_ptr, s1_b_ptr,
             pair, ta, tb0, tb1, clip0, clip1,
-            (cold_bits & 1u) != 0u, (cold_bits & 2u) != 0u,
             lo0, lo1, d15_bad);
     }
 
