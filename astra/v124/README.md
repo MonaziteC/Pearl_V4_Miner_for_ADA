@@ -1,5 +1,3 @@
-# Astra V124 SM89
+# Astra V124 · archived experiment
 
-Extract the complete Pearl-Ada-Astra124-Windows artifact. Close competing GPU jobs. Run Hot124.cmd with the target card as CUDA device 0 at the usual 175 W setting. The test uses offline inputs only. Send Hot124.log including both oracle checks and the final PASS. Allow about seven minutes. HOT124 reports Full (packA + scan), wall, average sampled MHz and W, and regular fallback count. The fixed order is control, lane, xor, both, tail and reverse. Compare the two windows per arm and check control drift. Use a separate same-job live comparison for mining performance.
-
-The launcher ABI remains V122. ADA_ASTRA_ARM defaults to control (EB6). Candidate values are lane, xor, both and tail. No production default change. CPU mask removal comparison passed 1,000,000 cases (seed 124, exhaustive byte pairs plus random 32-bit pairs). Device results pending.
+No user test requested. Build 96218c94 included a separate hot runner that has been withdrawn. The standard workflow uses the original three-file bundle and unchanged `fp8-engine.exe --v122-bench 0` sequence. EB6 remains the default. See [static results](../../docs/algorithm-proposals/Astra-V124.md). No GPU performance result.

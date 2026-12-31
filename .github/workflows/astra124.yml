@@ -183,9 +183,6 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: v122-host-exe-${{ github.sha }}
@@ -200,7 +197,6 @@ jobs:
           Copy-Item pkg/Pearl-Ada.exe bundle/
           Copy-Item pkg/dist/fp8-engine.exe bundle/
           Copy-Item pkg/dist/fp8-payload.dll bundle/
-          Copy-Item astra/v124/Hot124.cmd bundle/
           $info = & ./bundle/fp8-engine.exe --payload-info
           $ver  = & ./bundle/Pearl-Ada.exe --version
           Write-Output "ENGINE: $info"

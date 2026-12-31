@@ -10,7 +10,6 @@
 #define ADA_V122_DEFINE_KERNELS 1
 #include "ada_v122_kernels.cuh"
 #include <algorithm>
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -514,28 +513,6 @@ int v122_run_bench(int dev) {
         stats[a].fu.push_back(fu_ms);
     };
 
-    if (std::getenv("ASTRA124_HOT")) {
-        using Clock = std::chrono::steady_clock;
-        for(int k=0;k<10;k++){
-            int a=k<5?k:9-k;
-            auto warm=Clock::now();
-            do { measure_one(a); } while(std::chrono::duration<double>(Clock::now()-warm).count()<(k==0?60.:5.));
-            double pa=0,sc=0,fu=0,mhz=0,pwr=0,elapsed=0;
-            int n=0,samples=0;
-            auto start=Clock::now();
-            do {
-                measure_one(a);
-                pa+=stats[a].pa.back(); sc+=stats[a].sc.back(); fu+=stats[a].fu.back();
-                if(n++%32==0 && nvml.ok){mhz+=nvml.sm_mhz(); pwr+=nvml.power_w(); ++samples;}
-                elapsed=std::chrono::duration<double>(Clock::now()-start).count();
-            } while(elapsed<30.);
-            double work=double(M)*N*K*n*1e-12;
-            std::printf("[HOT124] window=%d arm=%s n=%d pack_ms=%.5f scan_ms=%.5f Full=%.5f wall=%.5f MHz=%.1f W=%.2f fb=%u\n",
-                k+1,v122_arm_name(arms[a]),n,pa/n,sc/n,work*1000/fu,work/elapsed,samples?mhz/samples:-1.,samples?pwr/samples:-1.,stats[a].real_fb);
-            std::fflush(stdout);
-            stats[a].pa.clear(); stats[a].sc.clear(); stats[a].fu.clear();
-        }
-    }
     constexpr int ROUNDS = 6;
     for (int r = 0; r < ROUNDS; ++r) {
         for (int a = 0; a < 5; ++a) measure_one(a);
@@ -651,36 +628,6 @@ int v122_run_bench(int dev) {
     print_delta("A124_TAIL-CTRL", x4, x0);
 
     ck(cudaEventDestroy(ev0)); ck(cudaEventDestroy(ev1)); ck(cudaEventDestroy(ev2));
-    v122_launch(fn_tri_a, dim3(1600 * 128 / 32), dim3(256), nullptr, da.p, tri_a.p);
-    v122_launch(fn_tri_b, dim3(10240 * 128 / 32), dim3(256), nullptr, db.p, tri_b.p);
-    ck(cudaDeviceSynchronize());
-
-    {
-        ck(cudaMemset(dcnt.p, 0, 4));
-        ck(cudaMemset(ddig.p, 0xff, TILES * 8 * 4));
-        const uint8_t* nul8 = nullptr; const uint64_t* nul64 = nullptr;
-        WarpStats32* nuls = nullptr; uint32_t* nulp = nullptr;
-        const Meta15* ma = reinterpret_cast<const Meta15*>(tri_a.p);
-        const Meta15* mb = reinterpret_cast<const Meta15*>(tri_b.p);
-        v122_launch(fn_arm319, dim3(4000), dim3(256), nullptr,
-            da.p, db.p, nul8, nul8, ma, mb, nul64, M, N, K,
-            dkey.p, dbound.p, dcnt.p, dhits.p, ddig.p, nuls, nulp);
-        ck(cudaGetLastError());
-        ck(cudaDeviceSynchronize());
-        uint32_t cnt = 0;
-        ck(cudaMemcpy(&cnt, dcnt.p, 4, cudaMemcpyDeviceToHost));
-        ref_hits.resize(cnt);
-        if (cnt) ck(cudaMemcpy(ref_hits.data(), dhits.p, cnt * 4, cudaMemcpyDeviceToHost));
-        std::sort(ref_hits.begin(), ref_hits.end());
-        ck(cudaMemcpy(ref_dig.data(), ddig.p, TILES * 8 * 4, cudaMemcpyDeviceToHost));
-    }
-    pack_a_now();
-    std::printf("[ASTRA124] Post-run Regular oracle check\n");
-    if (!verify_v122("CTRL_V122_EB6", v122::ARM_BASE_SMEM5P_EB, fn_base_fb,     fn_base))     return 3;
-    if (!verify_v122("A124_LANE",      v122::ARM_LAZY_TINY,      fn_lt_fb,       fn_lt))       return 3;
-    if (!verify_v122("A124_XOR",      v122::ARM_LT_EB6F2I,      fn_eb6_fb,      fn_eb6))      return 3;
-    if (!verify_v122("A124_BOTH",      v122::ARM_LT_EB8F2I,      fn_eb8_fb,      fn_eb8))      return 3;
-    if (!verify_v122("A124_TAIL", v122::ARM_LT_EB6F2I_JMAX, fn_eb6_jmax_fb, fn_eb6_jmax)) return 3;
     std::printf("[ASTRA124_BENCH_DONE] ctrl_eb6_abba_scan_ms=%.4f ctrl_eb6_burst_scan_ms=%.4f PASS\n", base_sc, pwr_base_sc);
     return 0;
 }
