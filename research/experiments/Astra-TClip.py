@@ -30,7 +30,8 @@ def kernels(s):
              'ARM_ZR_Z9 = 17, ARM_TCLIP7 = 18, ARM_TCLIP7_EB4 = 19,')
     s = once(s, 'inline bool uses_zr_z9(Arm arm) { return arm == ARM_ZR_Z9; }',
              'inline bool uses_zr_z9(Arm arm) { return arm == ARM_ZR_Z9; }\n'
-             'inline bool uses_tclip7(Arm arm) { return arm == ARM_TCLIP7 || arm == ARM_TCLIP7_EB4; }')
+             'inline bool uses_tclip7(Arm arm) { return arm == ARM_TCLIP7 || arm == ARM_TCLIP7_EB4; }\n'
+             'constexpr size_t TILE_BYTES_TC7 = 128u * 13568u;')
     return once(s, '#include "Astra-ZR.cuh"',
                 '#include "Astra-ZR.cuh"\n#include "Astra-TClip.cuh"')
 
@@ -38,9 +39,9 @@ def kernels(s):
 def live(s):
     # Enlarge live buffers to fit TILE_BYTES_TC7 (1,736,704 B > 1,474,560 B) safely for all arms
     s = once(s, 'if (!pa) pa = std::make_unique<Buffer<uint8_t>>(25u * 128u * v122::STRIDE_5P);',
-             'if (!pa) pa = std::make_unique<Buffer<uint8_t>>(25u * v122::r256::TILE_BYTES_TC7);')
+             'if (!pa) pa = std::make_unique<Buffer<uint8_t>>(25u * v122::TILE_BYTES_TC7);')
     s = once(s, 'if (!pb) pb = std::make_unique<Buffer<uint8_t>>(160u * 128u * v122::STRIDE_5P);',
-             'if (!pb) pb = std::make_unique<Buffer<uint8_t>>(160u * v122::r256::TILE_BYTES_TC7);')
+             'if (!pb) pb = std::make_unique<Buffer<uint8_t>>(160u * v122::TILE_BYTES_TC7);')
     tag = '        if (arm == v122::ARM_ZR_Z9)    return "zrz9_scan";'
     s = once(s, tag, tag + '''
         if (arm == v122::ARM_TCLIP7)     return "tclip7_scan";
