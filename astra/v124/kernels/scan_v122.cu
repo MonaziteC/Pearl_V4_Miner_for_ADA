@@ -651,6 +651,36 @@ int v122_run_bench(int dev) {
     print_delta("A124_TAIL-CTRL", x4, x0);
 
     ck(cudaEventDestroy(ev0)); ck(cudaEventDestroy(ev1)); ck(cudaEventDestroy(ev2));
+    v122_launch(fn_tri_a, dim3(1600 * 128 / 32), dim3(256), nullptr, da.p, tri_a.p);
+    v122_launch(fn_tri_b, dim3(10240 * 128 / 32), dim3(256), nullptr, db.p, tri_b.p);
+    ck(cudaDeviceSynchronize());
+
+    {
+        ck(cudaMemset(dcnt.p, 0, 4));
+        ck(cudaMemset(ddig.p, 0xff, TILES * 8 * 4));
+        const uint8_t* nul8 = nullptr; const uint64_t* nul64 = nullptr;
+        WarpStats32* nuls = nullptr; uint32_t* nulp = nullptr;
+        const Meta15* ma = reinterpret_cast<const Meta15*>(tri_a.p);
+        const Meta15* mb = reinterpret_cast<const Meta15*>(tri_b.p);
+        v122_launch(fn_arm319, dim3(4000), dim3(256), nullptr,
+            da.p, db.p, nul8, nul8, ma, mb, nul64, M, N, K,
+            dkey.p, dbound.p, dcnt.p, dhits.p, ddig.p, nuls, nulp);
+        ck(cudaGetLastError());
+        ck(cudaDeviceSynchronize());
+        uint32_t cnt = 0;
+        ck(cudaMemcpy(&cnt, dcnt.p, 4, cudaMemcpyDeviceToHost));
+        ref_hits.resize(cnt);
+        if (cnt) ck(cudaMemcpy(ref_hits.data(), dhits.p, cnt * 4, cudaMemcpyDeviceToHost));
+        std::sort(ref_hits.begin(), ref_hits.end());
+        ck(cudaMemcpy(ref_dig.data(), ddig.p, TILES * 8 * 4, cudaMemcpyDeviceToHost));
+    }
+    pack_a_now();
+    std::printf("[ASTRA124] Post-run Regular oracle check\n");
+    if (!verify_v122("CTRL_V122_EB6", v122::ARM_BASE_SMEM5P_EB, fn_base_fb,     fn_base))     return 3;
+    if (!verify_v122("A124_LANE",      v122::ARM_LAZY_TINY,      fn_lt_fb,       fn_lt))       return 3;
+    if (!verify_v122("A124_XOR",      v122::ARM_LT_EB6F2I,      fn_eb6_fb,      fn_eb6))      return 3;
+    if (!verify_v122("A124_BOTH",      v122::ARM_LT_EB8F2I,      fn_eb8_fb,      fn_eb8))      return 3;
+    if (!verify_v122("A124_TAIL", v122::ARM_LT_EB6F2I_JMAX, fn_eb6_jmax_fb, fn_eb6_jmax)) return 3;
     std::printf("[ASTRA124_BENCH_DONE] ctrl_eb6_abba_scan_ms=%.4f ctrl_eb6_burst_scan_ms=%.4f PASS\n", base_sc, pwr_base_sc);
     return 0;
 }
