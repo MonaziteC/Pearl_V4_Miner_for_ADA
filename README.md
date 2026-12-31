@@ -1,5 +1,11 @@
 # Pearl_V4_Miner_for_ADA: Research
 
+## 后续研发依据 · SM89 Ada FP8
+
+以 [58 SM Ada FP8 实测与研发决策（2027-01-01）](research/SM89-58SM-FP8-Research-1.1.md) 作为后续方案设计、筛选和性能评审的基准。参考平台为 RTX 4070 SUPER（58 SM、175 W），EB6 离线长测为 **8.664 Full T**，墙钟为 **8.651 T**。
+
+新方案请在相同条件下与 EB6 对照，记录正确性、持续吞吐、频率和每 SM 驻留 CTA 数。评估新路线潜力时，分开报告合成微基准、模型估算和完整内核实测。若新证据改变结论，请附上测试条件、原始记录和对应提交。
+
 Build records, benchmark notes, and archives for the Windows x64 reference system (RTX 4070 SUPER, Ada SM89). Source lives on [`main`](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/tree/main); experiments go to [`develop`](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/tree/develop).
 
 - [Research archive by commit](research/archive/README.md): changes, CI and verification evidence.
