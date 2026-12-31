@@ -40,8 +40,8 @@ constexpr uint32_t TCU4_TINY_B_OFF  = 22784u;
 __device__ __forceinline__ int32_t rcp_f2i_carry(uint32_t p_u, uint32_t sc_u) {
     float inv_sc, neg_scaled;
     int32_t res;
-    asm("rcp.approx.f32 %0, %1;" : "=f"(inv_sc) : "f"(__uint_as_float(sc_u)));
-    asm("mul.f32 %0, %1, %2;" : "=f"(neg_scaled) : "f"(-__uint_as_float(p_u)), "f"(inv_sc));
+    asm("rcp.approx.ftz.f32 %0, %1;" : "=f"(inv_sc) : "f"(__uint_as_float(sc_u)));
+    asm("mul.ftz.f32 %0, %1, %2;" : "=f"(neg_scaled) : "f"(-__uint_as_float(p_u)), "f"(inv_sc));
     asm("cvt.rzi.s32.f32 %0, %1;" : "=r"(res) : "f"(neg_scaled));
     return res;
 }
