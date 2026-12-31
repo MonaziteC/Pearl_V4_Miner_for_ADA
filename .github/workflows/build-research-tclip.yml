@@ -1,0 +1,211 @@
+name: Astra TClip Windows 7-IMMA Bench
+on:
+  push:
+    branches: ['research']
+    paths:
+      - 'research/experiments/Astra-TClip.cu*'
+      - 'research/experiments/Astra-TClip-test.h'
+      - 'research/experiments/Astra-TClip.py'
+      - 'research/experiments/Astra-TClip.bat'
+      - '.github/workflows/build-research-tclip.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: astra-tclip-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  HOST_RUN_ID: '52275517505'
+  HOST_ARTIFACT: 'g64-host-exe-532e22b69c4697eb15dd6917477542c95ed60c7a'
+  HOST_SHA256: '50c1f29490fa5e027fad224ab0b5bf39a6643f036f87bd66fb566698fda3f774'
+
+jobs:
+  v122-payload:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          ref: 'ae8fbf14c9ceaa7ca14bc1754390ca6e33542b75'
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: research-src
+          persist-credentials: false
+      - name: Integrate Astra-TClip with the pinned EB6 host and CUDA runtime
+        run: |
+          python research-src/research/experiments/Astra-TClip.py prepare "$env:GITHUB_SHA"
+          if ($LASTEXITCODE -ne 0) { throw 'Astra-TClip integration failed' }
+          Get-Content -Raw research-src/research/experiments/Astra-TClip.bat | Set-Content -Encoding ascii -NoNewline build/audit/Start.bat
+      - name: Generate canonical device helpers
+        run: python experiments/fp8/gen_scan_common32.py
+      - uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
+        with:
+          cuda: '12.8.1'
+          method: 'network'
+          sub-packages: '["nvcc","cudart","cuobjdump","nvdisasm","nvprune"]'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Compile SM89 Astra-TClip (R256_EB6, ZR_FAST, TCLIP7, TCLIP7_EB4)
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          New-Item -ItemType Directory -Force build/v122,build/sm89,build/audit,build/dist | Out-Null
+          nvcc --version | Set-Content -Encoding utf8 build/audit/cuda-version.txt
+
+          & nvcc -O3 -std=c++20 -cudart static -gencode arch=compute_120,code=sm_120 -c kernels/f780.cu -o build/v122/f780.obj
+          if ($LASTEXITCODE -ne 0) { throw 'f780 compile failed' }
+          & nvprune -arch sm_89 -o build/sm89/f780.obj build/v122/f780.obj
+          if ($LASTEXITCODE -ne 0) { throw 'f780 prune failed' }
+
+          & nvcc -O3 -std=c++17 -lineinfo -cudart static -Ibuild/generated -Ikernels -gencode arch=compute_89,code=sm_89 -c kernels/scan_native38.cu -o build/v122/native38.obj
+          if ($LASTEXITCODE -ne 0) { throw 'native38 compile failed' }
+
+          $fbArgs = @('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1','-DADA_A3_RTZ_LOWACC=1','-DADA_A3_REPLAY_ALU=1')
+          & nvcc @fbArgs -c kernels/scan_fallback38.cu -o build/v122/fallback38.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/rtz-fallback-ptxas.txt
+          if ($LASTEXITCODE -ne 0) { throw 'fallback38 compile failed' }
+
+          & nvcc @fbArgs -DADA_V122_BUILD=1 -c kernels/scan_v122.cu -o build/v122/scan_v122.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/v122-ptxas.txt
+          if ($LASTEXITCODE -ne 0) { throw 'scan_v122 compile failed' }
+
+          $drvArgs = @('-O3','-std=c++17','-lineinfo','-Xptxas=-v','-cudart','static','-Ibuild/generated','-Ikernels','-gencode','arch=compute_89,code=sm_89','-DADA_V79_LOCAL=1','-DADA_V80_SIGNED=1','-DADA_V81_DESCENDING=1','-DADA_V82_B_LUT=1','-DADA_V82_B_PACK=1','-DADA_V122_BUILD=1')
+          & nvcc @drvArgs -c kernels/scan_driver38.cu -o build/v122/driver38.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/v122-driver-ptxas.txt
+          if ($LASTEXITCODE -ne 0) { throw 'driver38 compile failed' }
+
+          & nvcc @fbArgs -gencode arch=compute_120,code=sm_120 -DADA_V91_SCAN_WAIT=1 -DADA_V122_BUILD=1 -c kernels/scan_dispatch38.cu -o build/v122/dispatch38.obj 2>&1 | ForEach-Object ToString | Tee-Object build/audit/v122-dispatch-ptxas.txt
+          if ($LASTEXITCODE -ne 0) { throw 'dispatch38 compile failed' }
+          & nvprune -arch sm_89 -o build/sm89/dispatch38.obj build/v122/dispatch38.obj
+          if ($LASTEXITCODE -ne 0) { throw 'dispatch38 prune failed' }
+
+          & nvcc -shared -cudart static -gencode arch=compute_89,code=sm_89 build/v122/driver38.obj build/sm89/dispatch38.obj build/v122/fallback38.obj build/v122/native38.obj build/v122/scan_v122.obj build/sm89/f780.obj -o build/dist/fp8-payload.dll
+          if ($LASTEXITCODE -ne 0) { throw 'DLL link failed' }
+          foreach ($x in @('build/dist/fp8-payload.lib','build/dist/fp8-payload.exp')) {
+            if (Test-Path -LiteralPath $x -PathType Leaf) { Remove-Item -LiteralPath $x }
+          }
+
+      - name: Build matching fp8-engine.exe loader and verify --payload-info
+        run: |
+          cl /nologo /O2 /MT /EHsc /std:c++17 kernels/payload_host.cpp /Fe:build/dist/fp8-engine.exe
+          if ($LASTEXITCODE -ne 0) { throw 'fp8-engine.exe compile failed' }
+          $info = & ./build/dist/fp8-engine.exe --payload-info
+          Write-Output $info
+          if ($LASTEXITCODE -ne 0 -or $info -notmatch 'PAYLOAD_INFO abi=1 algorithm=122') { throw "Unexpected payload info: $info" }
+
+      - name: Check Astra-TClip CPU reference and all DLL selectors without a GPU
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          & ./build/dist/fp8-engine.exe --tclip-selftest
+          if ($LASTEXITCODE -ne 0) { throw 'CPU reference failed' }
+          foreach ($pair in @('default,ASTRA_R256_EB6','r256,ASTRA_R256_EB6','zrfast,ASTRA_ZR_FAST','tclip7,ASTRA_TCLIP7','tclip7e4,ASTRA_TCLIP7_EB4','n9fr,ASTRA_R240_N9FR')) {
+            $arm,$expected = $pair.Split(',')
+            if ($arm -eq 'default') { Remove-Item Env:ADA_V122_ARM -ErrorAction SilentlyContinue }
+            else { $env:ADA_V122_ARM=$arm }
+            $out = & ./build/dist/fp8-engine.exe --tclip-info
+            Write-Output $out
+            if ($LASTEXITCODE -ne 0 -or $out -notmatch "arm=$expected ") { throw "Wrong selected kernel for ${arm}: $out" }
+          }
+          $env:ADA_V122_ARM = 'invalid'
+          & ./build/dist/fp8-engine.exe --tclip-info
+          if ($LASTEXITCODE -ne 1) { throw 'Unknown selector was accepted' }
+          exit 0
+
+      - name: Audit linked SM89 SASS for Astra-TClip and R256/ZR_FAST controls
+        run: |
+          python research-src/research/experiments/Astra-TClip.py audit
+          if ($LASTEXITCODE -ne 0) { throw 'SM89 SASS audit failed' }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tclip-payload-and-audit-${{ github.sha }}
+          path: |
+            build/dist/fp8-payload.dll
+            build/dist/fp8-engine.exe
+            build/audit/
+          retention-days: 7
+
+  v122-package:
+    needs: [v122-payload]
+    runs-on: windows-2022
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.HOST_ARTIFACT }}
+          run-id: ${{ env.HOST_RUN_ID }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: pkg
+      - uses: actions/download-artifact@v4
+        with:
+          name: tclip-payload-and-audit-${{ github.sha }}
+          path: pkg
+      - name: Verify runnable bundle & write SHA256SUMS
+        run: |
+          New-Item -ItemType Directory -Force bundle | Out-Null
+          $hostHash = (Get-FileHash pkg/Pearl-Ada.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hostHash -ne $env:HOST_SHA256) { throw "Pearl-Ada.exe SHA256 mismatch: $hostHash" }
+          Copy-Item pkg/Pearl-Ada.exe bundle/
+          Copy-Item pkg/dist/fp8-engine.exe bundle/
+          Copy-Item pkg/dist/fp8-payload.dll bundle/
+          Copy-Item pkg/audit/COMMIT.txt bundle/
+          Copy-Item pkg/audit/audit.json bundle/SM89-Audit.json
+          $audit = Get-Content -Raw bundle/SM89-Audit.json | ConvertFrom-Json
+          if ($audit.errors.Count -ne 0 -or $audit.sha256 -ne (Get-FileHash bundle/fp8-payload.dll).Hash) { throw 'Payload audit does not match DLL' }
+          $menu = (Get-Content -Raw pkg/audit/Start.bat).Replace("`r`n","`n").Replace("`n","`r`n")
+          [IO.File]::WriteAllText("$pwd/bundle/Start.bat",$menu,[Text.Encoding]::ASCII)
+          & ./bundle/Pearl-Ada.exe --help
+          if ($LASTEXITCODE -ne 0) { throw 'Host CLI failed' }
+          & ./bundle/fp8-engine.exe --tclip-info
+          if ($LASTEXITCODE -ne 0) { throw 'TClip loader check failed' }
+          $info = & ./bundle/fp8-engine.exe --payload-info
+          $ver  = & ./bundle/Pearl-Ada.exe --version
+          Write-Output "ENGINE: $info"
+          Write-Output "HOST:   $ver"
+          if ($LASTEXITCODE -ne 0 -or $info -notmatch 'algorithm=122' -or $ver -notmatch 'host=V122') {
+            throw "Bundle version verification failed"
+          }
+          $files = @('Pearl-Ada.exe','fp8-engine.exe','fp8-payload.dll','Start.bat','SM89-Audit.json','COMMIT.txt')
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash (Join-Path bundle $f) -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $f"
+          }
+          $lines | Set-Content -Encoding ascii bundle/SHA256SUMS.txt
+          Get-Content bundle/SHA256SUMS.txt
+      - name: Check both Windows menu routes with stub commands and no network
+        run: |
+          $menu = Get-Content -Raw bundle/Start.bat
+          $test = $menu.Replace('fp8-engine.exe --tclip-bench %GPU%', 'echo ROUTE_BENCH %GPU%').Replace('Pearl-Ada.exe --pool ', 'echo ROUTE_MINE ')
+          if ($test -match '(?im)^(Pearl-Ada\.exe |fp8-engine\.exe --tclip-bench)') { throw 'Stub failure' }
+          $test = $test.Replace('choice /c 12 /n /m "Select [1/2] "', 'cmd /c exit %ROUTE_MODE%').Replace("pause`r`n","rem pause`r`n")
+          $test | Set-Content -Encoding ascii bundle/route-test.bat
+          $env:PEARL_WALLET = 'test-only'
+          try {
+            $env:ROUTE_MODE = '1'
+            $b = cmd.exe /d /c bundle\route-test.bat | Out-String
+            $env:ROUTE_MODE = '2'
+            $default = cmd.exe /d /c bundle\route-test.bat | Out-String
+            if ($default -notmatch 'arm=ASTRA_R256_EB6 ' -or $default -notmatch 'ROUTE_MINE' -or $default -match 'ROUTE_BENCH') { throw 'Default must be R256_EB6' }
+            Write-Output $default
+            $r1 = cmd.exe /d /c bundle\route-test.bat zrfast | Out-String
+            $r2 = cmd.exe /d /c bundle\route-test.bat tclip7 | Out-String
+            $r3 = cmd.exe /d /c bundle\route-test.bat tclip7e4 | Out-String
+            $rn = cmd.exe /d /c bundle\route-test.bat n9fr | Out-String
+            Write-Output $b,$r1,$r2,$r3,$rn
+            if ($r1 -notmatch 'arm=ASTRA_ZR_FAST ' -or $r2 -notmatch 'arm=ASTRA_TCLIP7 ' -or $r3 -notmatch 'arm=ASTRA_TCLIP7_EB4 ' -or $rn -notmatch 'arm=ASTRA_R240_N9FR ') { throw 'Wrong live arm' }
+            if ($r1 -notmatch 'ROUTE_MINE' -or $r2 -notmatch 'ROUTE_MINE' -or $r3 -notmatch 'ROUTE_MINE' -or $rn -notmatch 'ROUTE_MINE') { throw 'Missing mining route' }
+            if ($b -notmatch 'ROUTE_BENCH 0' -or $b -match 'ROUTE_MINE') { throw 'Bench route failed' }
+            if ($r2 -notmatch 'ROUTE_MINE prl-test.suprnova.cc:3390 --worker 4070S-TCLIP --gpu 0 --seconds 0' -or $r2 -match 'ROUTE_BENCH') { throw 'Mining route failed' }
+          } finally { Remove-Item -LiteralPath bundle/route-test.bat }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pearl-Ada-Astra-TClip-Windows-${{ github.sha }}
+          path: bundle/
+          retention-days: 14
