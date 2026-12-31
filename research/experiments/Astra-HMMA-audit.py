@@ -12,8 +12,12 @@ AUDIT_DIR = sys.argv[2] if len(sys.argv) > 2 else "build/audit"
 os.makedirs(AUDIT_DIR, exist_ok=True)
 
 # 1. Dump full SASS via cuobjdump
-cmd = ["cuobjdump", "--dump-sass", "--arch", "sm_89", EXE_PATH]
-proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
+cmd = ["cuobjdump", "--dump-sass", "-arch", "sm_89", EXE_PATH]
+proc = subprocess.run(cmd, capture_output=True, text=True)
+if proc.returncode != 0:
+    print("cuobjdump stdout:", proc.stdout, file=sys.stderr)
+    print("cuobjdump stderr:", proc.stderr, file=sys.stderr)
+    sys.exit(proc.returncode)
 sass_text = proc.stdout
 with open(os.path.join(AUDIT_DIR, "hmma-sm89-full.sass"), "w", encoding="utf-8") as f:
     f.write(sass_text)

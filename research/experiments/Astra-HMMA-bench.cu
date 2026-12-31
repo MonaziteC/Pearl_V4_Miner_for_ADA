@@ -525,7 +525,7 @@ __device__ __forceinline__ uint32_t exact_b200_warp_step(uint8_t xa, uint8_t xb,
     return __float_as_uint(__ll2float_rz(sum) * __uint_as_float(uint32_t(anchor + 102) << 23));
 }
 
-__device__ __noinline__ void hmma_repair_d15(
+__device__ __forceinline__ void hmma_repair_d15(
     uint32_t (&prev)[4][4],
     const uint8_t* __restrict__ raw_a, const uint8_t* __restrict__ raw_b,
     unsigned tile_a, unsigned tile_b,
@@ -553,7 +553,12 @@ __device__ __noinline__ void hmma_repair_d15(
             }
             if (src == lane) {
 #pragma unroll
-                for (int i = 0; i < 4; ++i) prev[j][i] = v[i];
+                for (unsigned r = 0; r < 4u; ++r) {
+                    if (r == j) {
+#pragma unroll
+                        for (int i = 0; i < 4; ++i) prev[r][i] = v[i];
+                    }
+                }
             }
         }
     }
