@@ -320,10 +320,10 @@ __global__ void __launch_bounds__(256, 2) r256_rcp_scan_db2cta(
                 da_p8, db_p8, fb_count, t0, t1, t2, t3, t4, t5, t6, t7);
         }
 
-        const ExpPlanes ap0_h = load_planes_s1(da_s1);
-        const ExpPlanes ap1_h = load_planes_s1(da_s1 + 128u);
-        ExpPlanes bp0_c = load_planes_s1(db_s1);
-        ExpPlanes bp1_c = load_planes_s1(db_s1 + 16u);
+        const ExpPlanes ap0_h = a2p_load(da_s1);
+        const ExpPlanes ap1_h = a2p_load(da_s1 + 128u);
+        ExpPlanes bp0_c = a2p_load(db_s1);
+        ExpPlanes bp1_c = a2p_load(db_s1 + 16u);
         int vv_c[4], hi_c[4];
 #pragma unroll
         for (int i = 0; i < 4; ++i) { vv_c[i] = vv0[i]; hi_c[i] = hi0[i]; }
@@ -359,8 +359,8 @@ __global__ void __launch_bounds__(256, 2) r256_rcp_scan_db2cta(
 #pragma unroll
             for (int i = 0; i < 4; ++i) hi_n[i] = int32_t((uint32_t(uu_n[i]) << 8) + uint32_t(cr_n[i]));
 
-            const ExpPlanes bp0_n = load_planes_s1(db_s1 + unsigned(j + 1) * 128u);
-            const ExpPlanes bp1_n = load_planes_s1(db_s1 + unsigned(j + 1) * 128u + 16u);
+            const ExpPlanes bp0_n = a2p_load(db_s1 + unsigned(j + 1) * 128u);
+            const ExpPlanes bp1_n = a2p_load(db_s1 + unsigned(j + 1) * 128u + 16u);
 
             if constexpr (j == 2) {
                 const R256Pending tp = r256_rcp_tri_pre<true>(
