@@ -107,3 +107,4 @@ Do not count calibration or synthetic test as real mining performance. Do not cl
   Host stub test passed for option parsing and flag preservation. CUDA build pending.
 
 - [Astra V124](algorithm-proposals/Astra-V124.md) A09/E01/E04 VARIANT / COMBINATION. EB6 lane D guard and highest-bit XOR replay. GPU results pending.
+  [96218c94 Windows CI](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/actions/runs/53012237752) passed, 127 registers, two CTAs, no spills. LANE hot count increased 549 to 561, XOR unchanged. No device speed claim.
