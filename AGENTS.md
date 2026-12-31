@@ -17,3 +17,7 @@ These instructions also apply to AI coding assistants and future branches. The r
 ## Branch roles
 
 Read the [319 reference baseline](https://github.com/MonaziteC/Pearl_V4_Miner_for_ADA/blob/main/research/BASELINE.md) before touching a worktree. Preserve local-only work and compare it to the archived tip before migration. Use `main` for the accepted reference, `develop` for experiments and integration, and `research` for documentation. Keep the ABI loader, Windows host, and CUDA payload separate. All archived references and original arithmetic gates remain controls. A successful build alone does not qualify a new mining baseline.
+
+## Windows test packages (mandatory)
+
+Follow the [development guide](docs/DEVELOPMENT_GUIDE.md) for every future user test package. Ship exactly Bench.cmd and Mine.cmd as the two CMD launchers. Preserve the fast one-click comparison, stage timings, percentages and deltas. Mine applies the winner only after the latest complete successful Bench for this build and GPU. Otherwise use the previous validated baseline, including after an interrupted rerun. Do not change the user workflow without approval.
