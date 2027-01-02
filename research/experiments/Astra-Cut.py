@@ -23,9 +23,9 @@ once = r256['once']
 
 def kernels(s):
     s = once(s, 'ARM_R256_NOP8_EB4 = 14,',
-             'ARM_R256_NOP8_EB4 = 14, ARM_R256_CUT = 15, ARM_R256_CUT_ILV = 16, ARM_R256_CUT_256B = 17,')
+             'ARM_R256_NOP8_EB4 = 14, ARM_R256_CUT = 15, ARM_R256_CUT_128B = 16, ARM_R256_CUT_256B = 17,')
     s = once(s, 'inline bool uses_r256(Arm arm) { return arm == ARM_R256_EB6 || arm == ARM_R256_EB4 || arm == ARM_R256_NOP8_EB6 || arm == ARM_R256_NOP8_EB4; }',
-             'inline bool uses_cut(Arm arm) { return arm == ARM_R256_CUT || arm == ARM_R256_CUT_ILV || arm == ARM_R256_CUT_256B; }\n'
+             'inline bool uses_cut(Arm arm) { return arm == ARM_R256_CUT || arm == ARM_R256_CUT_128B || arm == ARM_R256_CUT_256B; }\n'
              'inline bool uses_r256(Arm arm) { return arm == ARM_R256_EB6 || arm == ARM_R256_EB4 || arm == ARM_R256_NOP8_EB6 || arm == ARM_R256_NOP8_EB4 || uses_cut(arm); }')
     return once(s, '#include "Astra-R256.cuh"',
                 '#include "Astra-R256.cuh"\n#include "Astra-Cut.cuh"')
@@ -35,7 +35,7 @@ def live(s):
     tag = '        if (arm == v122::ARM_R256_NOP8_EB4) return "r256n4_scan";'
     return once(s, tag, tag + '''
         if (arm == v122::ARM_R256_CUT)       return "cut_scan";
-        if (arm == v122::ARM_R256_CUT_ILV)   return "cut_ilv_scan";
+        if (arm == v122::ARM_R256_CUT_128B)  return "cut_128b_scan";
         if (arm == v122::ARM_R256_CUT_256B)  return "cut_256b_scan";''')
 
 
@@ -59,25 +59,25 @@ def registry(s):
 
     start = '    if (!std::strcmp(name,"n9f_scan"))'
     extra = (
-        '    if (!std::strcmp(name,"cut_scan"))         return reinterpret_cast<const void*>(v122::r256::cut_scan_db2cta<0,0,false>);\n'
-        '    if (!std::strcmp(name,"cut_scan_fb"))      return reinterpret_cast<const void*>(v122::r256::cut_scan_db2cta<0,0,true>);\n'
-        '    if (!std::strcmp(name,"cut_ilv_scan"))     return reinterpret_cast<const void*>(v122::r256::cut_scan_db2cta<0,1,false>);\n'
-        '    if (!std::strcmp(name,"cut_ilv_scan_fb"))  return reinterpret_cast<const void*>(v122::r256::cut_scan_db2cta<0,1,true>);\n'
-        '    if (!std::strcmp(name,"cut_256b_scan"))    return reinterpret_cast<const void*>(v122::r256::cut_scan_db2cta<1,1,false>);\n'
-        '    if (!std::strcmp(name,"cut_256b_scan_fb")) return reinterpret_cast<const void*>(v122::r256::cut_scan_db2cta<1,1,true>);\n'
+        '    if (!std::strcmp(name,"cut_scan"))         return reinterpret_cast<const void*>(v122::r256::cut_scan_db2cta<0,1,false>);\n'
+        '    if (!std::strcmp(name,"cut_scan_fb"))      return reinterpret_cast<const void*>(v122::r256::cut_scan_db2cta<0,1,true>);\n'
+        '    if (!std::strcmp(name,"cut_128b_scan"))    return reinterpret_cast<const void*>(v122::r256::cut_scan_db2cta<1,1,false>);\n'
+        '    if (!std::strcmp(name,"cut_128b_scan_fb")) return reinterpret_cast<const void*>(v122::r256::cut_scan_db2cta<1,1,true>);\n'
+        '    if (!std::strcmp(name,"cut_256b_scan"))    return reinterpret_cast<const void*>(v122::r256::cut_scan_db2cta<2,1,false>);\n'
+        '    if (!std::strcmp(name,"cut_256b_scan_fb")) return reinterpret_cast<const void*>(v122::r256::cut_scan_db2cta<2,1,true>);\n'
     )
     s = once(s, start, extra + start)
 
     s = once(s, '    if (!std::strcmp(env,"n9fr"))   return v122::ARM_N9FR;',
              '    if (!std::strcmp(env,"cut"))    return v122::ARM_R256_CUT;\n'
-             '    if (!std::strcmp(env,"cutilv")) return v122::ARM_R256_CUT_ILV;\n'
+             '    if (!std::strcmp(env,"cut128")) return v122::ARM_R256_CUT_128B;\n'
              '    if (!std::strcmp(env,"cut256")) return v122::ARM_R256_CUT_256B;\n'
              '    if (!std::strcmp(env,"n9fr"))   return v122::ARM_N9FR;')
     s = once(s, 'one of: r256, r256e4, r256n, r256n4, n9fr,',
-             'one of: r256, cut, cutilv, cut256, n9fr, r256e4, r256n, r256n4,')
+             'one of: r256, cut, cut128, cut256, n9fr, r256e4, r256n, r256n4,')
     s = once(s, '        case v122::ARM_319:',
              '        case v122::ARM_R256_CUT:      return "ASTRA_R256_CUT";\n'
-             '        case v122::ARM_R256_CUT_ILV:  return "ASTRA_R256_CUT_ILV";\n'
+             '        case v122::ARM_R256_CUT_128B: return "ASTRA_R256_CUT_128B";\n'
              '        case v122::ARM_R256_CUT_256B: return "ASTRA_R256_CUT_256B";\n'
              '        case v122::ARM_319:')
 
@@ -85,16 +85,16 @@ def registry(s):
     s = once(s, '    r256_test::run();', '    r256_test::run();\n    require(astra_cut_test::run_cpu_tests(), "CUT CPU test failed");')
     s = once(s, '    r256_check_gpu();', '    r256_check_gpu();\n    cut_check_gpu();')
 
-    # 4 bench arms: R256_EB6, R256_CUT, R256_CUT_ILV, R256_CUT_256B (all share exact R256 packA/packB!)
+    # 4 bench arms: R256_EB6, R256_CUT, R256_CUT_128B, R256_CUT_256B (all share exact R256 packA/packB!)
     s = once(s, 'const v122::Arm arms[n_arms]={v122::ARM_R256_EB6,v122::ARM_R256_EB4,v122::ARM_R256_NOP8_EB6,v122::ARM_R256_NOP8_EB4};',
-             'const v122::Arm arms[n_arms]={v122::ARM_R256_EB6,v122::ARM_R256_CUT,v122::ARM_R256_CUT_ILV,v122::ARM_R256_CUT_256B};')
+             'const v122::Arm arms[n_arms]={v122::ARM_R256_EB6,v122::ARM_R256_CUT,v122::ARM_R256_CUT_128B,v122::ARM_R256_CUT_256B};')
     s = once(s, '''    const void* prod[n_arms]={scan_lookup_v122("r256_scan"),scan_lookup_v122("r256e4_scan"),
         scan_lookup_v122("r256n_scan"),scan_lookup_v122("r256n4_scan")};
     const void* counted[n_arms]={scan_lookup_v122("r256_scan_fb"),scan_lookup_v122("r256e4_scan_fb"),
         scan_lookup_v122("r256n_scan_fb"),scan_lookup_v122("r256n4_scan_fb")};''', '''    const void* prod[n_arms]={scan_lookup_v122("r256_scan"),scan_lookup_v122("cut_scan"),
-        scan_lookup_v122("cut_ilv_scan"),scan_lookup_v122("cut_256b_scan")};
+        scan_lookup_v122("cut_128b_scan"),scan_lookup_v122("cut_256b_scan")};
     const void* counted[n_arms]={scan_lookup_v122("r256_scan_fb"),scan_lookup_v122("cut_scan_fb"),
-        scan_lookup_v122("cut_ilv_scan_fb"),scan_lookup_v122("cut_256b_scan_fb")};''')
+        scan_lookup_v122("cut_128b_scan_fb"),scan_lookup_v122("cut_256b_scan_fb")};''')
 
     # No repack needed between arms (all 4 use exact R256 layout!)
     s = once(s, '''            } else if(i==2) {
@@ -191,7 +191,7 @@ def registry(s):
     s = once(s, old_burst, new_burst)
 
     s = once(s, 'best==0?"r256":best==1?"r256e4":best==2?"r256n":"r256n4"',
-             'best==0?"r256":best==1?"cut":best==2?"cutilv":"cut256"')
+             'best==0?"r256":best==1?"cut":best==2?"cut128":"cut256"')
     s = s.replace('[R256_PAIR]', '[CUT_PAIR]').replace('[R256_BASE]', '[CUT_BASE]')
     s = s.replace('[R256_RESULT]', '[CUT_RESULT]').replace('[R256_BENCH_DONE]', '[CUT_BENCH_DONE]')
     return s
@@ -217,7 +217,7 @@ def integrate():
     for name in ('Astra-Cut.cuh', 'ada_v122_kernels.cuh'):
         shutil.copy2(K / name, OUT / name)
     with (OUT / 'COMMIT.txt').open('a', encoding='ascii') as f:
-        f.write('AstraCut_v2=R256_EB6(frozen) vs CUT(LOP3-0xfe+deferred-sc+cp2048+shadow-replay), CUT_ILV(+0-reg 1x1 IMMA ilv), CUT_256B(+L2::256B)\n')
+        f.write('AstraCut_v5=R256_EB6(frozen) vs CUT(519h/314INT32/1074st), CUT_128B(+L2::128B), CUT_256B(+L2::256B)\n')
 
 
 def analyze_pipes_and_stalls(lines):
@@ -332,12 +332,12 @@ def audit():
         ('packB_r256', 'r256_packILi10240ELb0E'),
         ('R256',       'r256_scan_db2ctaILi0ELi1ELb0E'),
         ('R256_fb',    'r256_scan_db2ctaILi0ELi1ELb1E'),
-        ('CUT',        'cut_scan_db2ctaILi0ELi0ELb0E'),
-        ('CUT_fb',     'cut_scan_db2ctaILi0ELi0ELb1E'),
-        ('CUT_ILV',    'cut_scan_db2ctaILi0ELi1ELb0E'),
-        ('CUT_ILV_fb', 'cut_scan_db2ctaILi0ELi1ELb1E'),
-        ('CUT_256B',   'cut_scan_db2ctaILi1ELi1ELb0E'),
-        ('CUT_256B_fb','cut_scan_db2ctaILi1ELi1ELb1E'),
+        ('CUT',        'cut_scan_db2ctaILi0ELi1ELb0E'),
+        ('CUT_fb',     'cut_scan_db2ctaILi0ELi1ELb1E'),
+        ('CUT_128B',   'cut_scan_db2ctaILi1ELi1ELb0E'),
+        ('CUT_128B_fb','cut_scan_db2ctaILi1ELi1ELb1E'),
+        ('CUT_256B',   'cut_scan_db2ctaILi2ELi1ELb0E'),
+        ('CUT_256B_fb','cut_scan_db2ctaILi2ELi1ELb1E'),
     ]
 
     for label, marker in targets:
@@ -379,8 +379,8 @@ def audit():
     base = report['R256']
     base_int32 = base['pipes'].get('int32_alu', 0)
     base_lsu   = base['pipes'].get('lsu', 0)
-    print('\n=== TRUE PER-PIPE & SM89 HARDWARE-STALL AUDIT (Astra-Cut v2) ===', flush=True)
-    for label in ('R256', 'CUT', 'CUT_ILV', 'CUT_256B'):
+    print('\n=== TRUE PER-PIPE & SM89 HARDWARE-STALL AUDIT (Astra-Cut v5) ===', flush=True)
+    for label in ('R256', 'CUT', 'CUT_128B', 'CUT_256B'):
         r = report[label]
         p = r['pipes']
         print(f"{label:8s} | regs={r['regs']:3d} occ={r['occ']} kb={r['loop_kb']:5.2f} bar={r['bar_after']:2d} | "

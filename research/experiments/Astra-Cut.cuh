@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: ISC
 // Included inside namespace v122::r256 after Astra-R256.cuh.
 //
-// Astra-Cut v4 — Pure-Subtraction + Zero-Reg IMMA Interleaving + Stall Elimination on Frozen R256_EB6 (64x64, 2 CTAs/SM, 38,400 B SMEM):
-//   1. ASTRA_R256_CUT       (L2_256B=0, ILV=0):
-//      - Cold-only da0_p8_32+cur_off / db0_p8_32+cur_off (-2 hot IADD3)
-//      - Hoisted s1_dp_dst0 before K-loop (-2 hot INT32: eliminates IMAD.SHL.U32 + 1x IADD3)
-//      - panel_base+2048 64-bit cp.async hoisting (-2 hot IMAD.X, -1 IADD3)
-//      - Deferred sc inside cut_tri_end_from_e for 6 BAR_AFT accs (-6 hot IMAD.MOV.U32, BAR_AFT >= 64)
-//      - d14_onehot_u_cut: hoisted p8+32 & b_lo/b_hi, back-to-back LDS.U8, fused LOP3(P3,u)+branch
-//   2. ASTRA_R256_CUT_ILV   (L2_256B=0, ILV=1):
-//      - ASTRA_R256_CUT + zero-reg 1-by-1 IMMA interleaving (j=0,1 + j=2 bp_n split, kills all 15-cyc IMMA clumps!)
-//   3. ASTRA_R256_CUT_256B  (L2_256B=1, ILV=1):
-//      - ASTRA_R256_CUT_ILV + SM89 cp.async.ca.shared.global.L2::256B (LDGSTS.E.LTC256B.128, 0 R2UR, 0 extra insts)
+// Astra-Cut v5 — Pure-Subtraction + Zero-Reg IMMA Interleaving + SM89 L2 Sector Prefetch Sweep
+// on Frozen R256_EB6 Geometry (64x64, 256 thr, 2 CTAs/SM, 38,400 B SMEM, 0 spill, 0 LDL, 0 LDG):
+//   All 3 candidate arms share the strictly-better CUT core (hot=519 [-13], INT32=314 [-11], CTRL=67 [-2],
+//   LSU=38 [+0], hot_stalls=1074 [-29], hot_hi_stalls=159 [-46], bar_after=64 [+6], replay_stalls=81.2 [-1.0]):
+//   1. ASTRA_R256_CUT       (L2_MODE=0): standard cp.async.ca (pure compute + stall-elimination isolation)
+//   2. ASTRA_R256_CUT_128B  (L2_MODE=1): + SM89 cp.async.ca.shared.global.L2::128B (LDGSTS.E.LTC128B.128, 0 extra insts)
+//   3. ASTRA_R256_CUT_256B  (L2_MODE=2): + SM89 cp.async.ca.shared.global.L2::256B (LDGSTS.E.LTC256B.128, 0 extra insts)
 #pragma once
+
+__device__ __forceinline__ void cp_async16_128b(uint32_t smem_ptr, const void* gmem_ptr) {
+    asm volatile("cp.async.ca.shared.global.L2::128B [%0], [%1], 16;"
+                 :: "r"(smem_ptr), "l"(gmem_ptr) : "memory");
+}
 
 __device__ __forceinline__ void cp_async16_256b(uint32_t smem_ptr, const void* gmem_ptr) {
     asm volatile("cp.async.ca.shared.global.L2::256B [%0], [%1], 16;"
@@ -169,12 +170,12 @@ __device__ __forceinline__ void cut_tri(
 }
 
 // =========================================================================
-// Astra-Cut v4 2-CTA DB Scan Kernel (64x64, 256 thr, 38,400 B SMEM, 2 CTAs/SM)
-//   - <0, 0>: ASTRA_R256_CUT      (pure subtraction: -10+ INT32, 0 IMAD.MOV.U32, bar=64, shadow replay)
-//   - <0, 1>: ASTRA_R256_CUT_ILV  (+ zero-reg 1-by-1 IMMA interleave: kills ALL 15-cyc IMMA clumps!)
-//   - <1, 1>: ASTRA_R256_CUT_256B (CUT_ILV + SM89 L2::256B sector prefetch, 0 R2UR, 0 extra insts)
+// Astra-Cut v5 2-CTA DB Scan Kernel (64x64, 256 thr, 38,400 B SMEM, 2 CTAs/SM)
+//   - <0, 1>: ASTRA_R256_CUT      (core pure-subtraction + zero-reg IMMA ilv, standard ca)
+//   - <1, 1>: ASTRA_R256_CUT_128B (core + SM89 L2::128B sector prefetch, 0 extra insts)
+//   - <2, 1>: ASTRA_R256_CUT_256B (core + SM89 L2::256B sector prefetch, 0 extra insts)
 // =========================================================================
-template<int L2_256B, int ILV_MODE, bool COUNT_FB>
+template<int L2_MODE, int ILV_MODE, bool COUNT_FB>
 __global__ void __launch_bounds__(256, 2) cut_scan_db2cta(
     const uint8_t* __restrict__ pack_a,
     const uint8_t* __restrict__ pack_b,
@@ -218,41 +219,32 @@ __global__ void __launch_bounds__(256, 2) cut_scan_db2cta(
     const unsigned r_dp = tx & 63u;
     const uint32_t s1_dst = S1_OFF_R256 + side * 1024u + kline;
     const uint32_t dp_dst = DP_OFF_R256 + side * 256u + 4u * r_dp;
-    // Hoist single unified destination SMEM pointer for s1/dp before K-loop (-2 hot INT32!)
     const uint32_t s1_dp_dst0 = smem_base + (load_s1 ? s1_dst : dp_dst);
     const uint32_t xy_dst0    = smem_base + xy;
 
-    // Offset panel_base by +2048 so issue_p3_a uses [p0-2048] and [p0] (0 64-bit adds!)
-    // and issue_p3_b uses only 2 64-bit adds instead of 3 (-2 IMAD.X, -1 IADD3).
     const uint32_t s1_dp_off = load_s1 ? 6144u : (6144u - 12u * r_dp);
     const uint8_t* panel_base = (side ? pack_b : pack_a) + size_t(tile) * (128u * STRIDE_R256) + kline + 2048u;
 
+    auto cp16 = [&](uint32_t dst, const void* src) {
+        if constexpr (L2_MODE == 1)      cp_async16_128b(dst, src);
+        else if constexpr (L2_MODE == 2) cp_async16_256b(dst, src);
+        else                             cp_async16_ca(dst, static_cast<const uint8_t*>(src));
+    };
+
     auto issue_p3_a = [&](const uint8_t* p0, uint32_t stage_off) {
         const uint32_t de = xy_dst0 + stage_off;
-        if constexpr (L2_256B == 1) {
-            cp_async16_256b(de,         p0 - 2048);
-            cp_async16_256b(de + 2080u, p0);
-        } else {
-            cp_async16_ca(de,         p0 - 2048);
-            cp_async16_ca(de + 2080u, p0);
-        }
+        cp16(de,         p0 - 2048);
+        cp16(de + 2080u, p0);
     };
     auto issue_p3_b = [&](const uint8_t* p0, uint32_t stage_off) {
         const uint32_t dt = xy_dst0 + stage_off + AUX_OFF_R256;
         const uint32_t d3 = s1_dp_dst0 + stage_off;
         const uint8_t* p1 = p0 + 4096;
         const uint8_t* p2 = p0 + s1_dp_off;
-        if constexpr (L2_256B == 1) {
-            cp_async16_256b(dt,         p1 - 2048);
-            cp_async16_256b(dt + 2080u, p1);
-            if (load_s1) cp_async16_256b(d3, p2);
-            else         cp_async4_ca(d3, p2);
-        } else {
-            cp_async16_ca(dt,         p1 - 2048);
-            cp_async16_ca(dt + 2080u, p1);
-            if (load_s1) cp_async16_ca(d3, p2);
-            else         cp_async4_ca(d3, p2);
-        }
+        cp16(dt,         p1 - 2048);
+        cp16(dt + 2080u, p1);
+        if (load_s1) cp16(d3, p2);
+        else         cp_async4_ca(d3, p2);
         asm volatile("cp.async.commit_group;" ::: "memory");
     };
 
@@ -398,44 +390,25 @@ __global__ void __launch_bounds__(256, 2) cut_scan_db2cta(
                 bp0_c = bp0_n; bp1_c = bp1_n;
             } else {
                 adj_mma8(aq[0], bv_n, vv_n);
-                if constexpr (ILV_MODE == 1) {
-                    // Break j=2 15-cyc IMMA clump at 0 extra registers using bp_n loads!
-                    bp0_n = a2p_load(db_s1 + unsigned(j + 1) * 128u);
-                }
+                bp0_n = a2p_load(db_s1 + unsigned(j + 1) * 128u);
                 adj_mma8(aq[1], bu_n, uu_n);
-                if constexpr (ILV_MODE == 1) {
-                    bp1_n = a2p_load(db_s1 + unsigned(j + 1) * 128u + 16u);
-                }
+                bp1_n = a2p_load(db_s1 + unsigned(j + 1) * 128u + 16u);
                 adj_mma8_seed(aq[1], bv_n, cr_n, bias4);
                 adj_mma8(aq[0], bu_n, cr_n);
                 int hi_n[4];
 #pragma unroll
                 for (int i = 0; i < 4; ++i) hi_n[i] = int32_t((uint32_t(uu_n[i]) << 8) + uint32_t(cr_n[i]));
-                if constexpr (ILV_MODE == 0) {
-                    bp0_n = a2p_load(db_s1 + unsigned(j + 1) * 128u);
-                    bp1_n = a2p_load(db_s1 + unsigned(j + 1) * 128u + 16u);
-                }
 
-                if constexpr (j == 2) {
-                    const CutPending tp = cut_tri_pre<128u, OB, true>(
-                        da0_p8_32, db0_p8_32, cur_off, da_dp + 32u, dp_b0, dp_b1,
-                        ap1_h, bp0_c, bp1_c, ta1_h, tb0, tb1, pair1,
-                        prev[2][2], prev[2][3],
-                        (uint32_t(vv_c[2]) << 6) + 0x40000000u,
-                        (uint32_t(vv_c[3]) << 6) + 0x40000000u, d15_bad);
-                    tp_j2r1 = CutPendingLite{tp.lo0, tp.lo1, tp.e0, tp.e1};
-                    hi_j2r1_0 = hi_c[2];
-                    hi_j2r1_1 = hi_c[3];
-                } else {
-                    cut_tri<128u, OB>(
-                        da0_p8_32, db0_p8_32, cur_off, da_dp + 32u, dp_b0, dp_b1,
-                        ap1_h, bp0_c, bp1_c, ta1_h, tb0, tb1, pair1,
-                        prev[j][2], prev[j][3],
-                        (uint32_t(vv_c[2]) << 6) + 0x40000000u, hi_c[2],
-                        (uint32_t(vv_c[3]) << 6) + 0x40000000u, hi_c[3], d15_bad);
-                }
+                const CutPending tp = cut_tri_pre<128u, OB, true>(
+                    da0_p8_32, db0_p8_32, cur_off, da_dp + 32u, dp_b0, dp_b1,
+                    ap1_h, bp0_c, bp1_c, ta1_h, tb0, tb1, pair1,
+                    prev[2][2], prev[2][3],
+                    (uint32_t(vv_c[2]) << 6) + 0x40000000u,
+                    (uint32_t(vv_c[3]) << 6) + 0x40000000u, d15_bad);
+                tp_j2r1 = CutPendingLite{tp.lo0, tp.lo1, tp.e0, tp.e1};
+                hi_j2r1_0 = hi_c[2];
+                hi_j2r1_1 = hi_c[3];
 
-                if constexpr (STEP_MODE != 2 && j == 0) issue_p3_b(nbase, nxt_off);
 #pragma unroll
                 for (int i = 0; i < 4; ++i) { vv_c[i] = vv_n[i]; hi_c[i] = hi_n[i]; }
                 bp0_c = bp0_n; bp1_c = bp1_n;

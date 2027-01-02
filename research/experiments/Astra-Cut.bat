@@ -1,11 +1,11 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0" || exit /b 1
-title Pearl Ada - Astra-Cut v2 (R256_EB6 vs CUT / CUT_ILV / CUT_256B)
+title Pearl Ada - Astra-Cut v5 (R256_EB6 vs CUT / CUT_128B / CUT_256B)
 set "ADA_V122_ARM=r256"
 if /i "%~1"=="r256" set "ADA_V122_ARM=r256"
 if /i "%~1"=="cut" set "ADA_V122_ARM=cut"
-if /i "%~1"=="cutilv" set "ADA_V122_ARM=cutilv"
+if /i "%~1"=="cut128" set "ADA_V122_ARM=cut128"
 if /i "%~1"=="cut256" set "ADA_V122_ARM=cut256"
 if /i "%~1"=="n9fr" set "ADA_V122_ARM=n9fr"
 if not "%~1"=="" if /i not "%~1"=="%ADA_V122_ARM%" goto invalid
@@ -14,9 +14,9 @@ set "POOL=prl-test.suprnova.cc:3390"
 set "WORKER=4070S-CUT"
 set "SECONDS=0"
 echo.
-echo     Pearl Ada    /    Astra-Cut v2 (Pure-Subtraction and Stall Elimination)    /    GPU %GPU%
+echo     Pearl Ada    /    Astra-Cut v5 (Pure-Subtraction and Stall Elimination)    /    GPU %GPU%
 echo.
-echo     [1] Bench       R256_EB6 / CUT / CUT_ILV / CUT_256B (32k Gate + ABBA + 3s Steady)
+echo     [1] Bench       R256_EB6 / CUT / CUT_128B / CUT_256B (32k Gate + ABBA + 3s Steady)
 echo     [2] Mine        Suprnova testnet, %ADA_V122_ARM%, Ctrl+C to stop
 echo.
 choice /c 12 /n /m "Select [1/2] "
@@ -46,7 +46,7 @@ pause
 exit /b 0
 
 :invalid
-echo Usage: Start.bat [r256 ^| cut ^| cutilv ^| cut256 ^| n9fr]
+echo Usage: Start.bat [r256 ^| cut ^| cut128 ^| cut256 ^| n9fr]
 goto fail
 :missing
 echo Missing a required file. Extract the entire ZIP to one folder.
