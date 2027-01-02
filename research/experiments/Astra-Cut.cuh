@@ -1,61 +1,25 @@
 // SPDX-License-Identifier: ISC
 // Included inside namespace v122::r256 after Astra-R256.cuh.
 //
-// Astra-Cut v1 — Pure-Subtraction + Hardware-Stall-Elimination Arms on Frozen R256_EB6 (64x64, 2 CTAs/SM, 38,400 B SMEM):
-//   1. ASTRA_R256_CUT      (L2_HINT=0, ILV=0):
-//      - Non-volatile pure-register MMA (breaks 15-cyc back-to-back IMMA/QMMA stall clumps)
-//      - Early a2p_load + hi0 before any_fb VOTE (hides 26-cyc PLOP3->VOTE->BRA stall)
-//      - Deferred sc inside r256_tri_end_from_e for 6 BAR_AFT accs (-6 live regs across BAR.SYNC, BAR_AFT >= 62)
-//      - panel_base+2048 64-bit cp.async hoisting (-6..8 hot INT32)
-//      - d14_onehot_u_cut: hoisted p8+32, fused u=r0|r1|ta, back-to-back LDS.U8, shadow-hidden mask/do_add/u
-//   2. ASTRA_R256_CUT_L2   (L2_HINT=1, ILV=0):
-//      - ASTRA_R256_CUT + SM89 PTX L2::cache_hint + L2::256B (evict_last on 30.3 MiB A, evict_first on 194 MiB B)
-//   3. ASTRA_R256_CUT_ILV  (L2_HINT=1, ILV=1):
-//      - ASTRA_R256_CUT_L2 + explicit 1-by-1 IMMA interleaving across r=0/r=1 to keep every IMMA 10+ scalar insts apart
+// Astra-Cut v2 — Pure-Subtraction + Hardware-Stall-Elimination Arms on Frozen R256_EB6 (64x64, 2 CTAs/SM, 38,400 B SMEM):
+//   1. ASTRA_R256_CUT       (L2_256B=0, ILV=0):
+//      - Single-instruction LOP3 0xfe u=r0|r1|ta fusion (-8 hot LOP3 vs v1)
+//      - Deferred sc inside cut_tri_end_from_e for 6 BAR_AFT accs (-6 hot IMAD.MOV.U32, BAR_AFT >= 64)
+//      - panel_base+2048 64-bit cp.async hoisting (-2 hot IMAD.X, -1 IADD3)
+//      - Early a2p_load + hi0 + cp_a before any_fb VOTE (hides 26-cyc PLOP3->VOTE stall)
+//      - d14_onehot_u_cut: hoisted p8+32 & b_lo/b_hi, back-to-back LDS.U8, fused LOP3+loop inside shadow
+//   2. ASTRA_R256_CUT_ILV   (L2_256B=0, ILV=1):
+//      - ASTRA_R256_CUT + zero-extra-reg 1-by-1 IMMA interleaving after r=0 (kills both 31-cyc IMMA clumps!)
+//   3. ASTRA_R256_CUT_256B  (L2_256B=1, ILV=1):
+//      - ASTRA_R256_CUT_ILV + SM89 cp.async.ca.shared.global.L2::256B (LDGSTS.E.LTC256B.128, 0 R2UR, 0 extra insts!)
 #pragma once
 
-__device__ __forceinline__ void cut_e5m2_qmma(
-    const AFrag& a, const BFrag& b, float (&d)[4]) {
-    asm("mma.sync.aligned.m16n8k32.row.col.f32.e5m2.e5m2.f32 "
-        "{%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%10,%11,%12,%13};"
-        : "=f"(d[0]), "=f"(d[1]), "=f"(d[2]), "=f"(d[3])
-        : "r"(a.v[0]), "r"(a.v[1]), "r"(a.v[2]), "r"(a.v[3]),
-          "r"(b.v[0]), "r"(b.v[1]),
-          "f"(d[0]), "f"(d[1]), "f"(d[2]), "f"(d[3]));
+__device__ __forceinline__ void cp_async16_256b(uint32_t smem_ptr, const void* gmem_ptr) {
+    asm volatile("cp.async.ca.shared.global.L2::256B [%0], [%1], 16;"
+                 :: "r"(smem_ptr), "l"(gmem_ptr) : "memory");
 }
 
-__device__ __forceinline__ void cut_mma8(
-    const AFrag& a, const BFrag& b, int (&d)[4]) {
-    asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 "
-        "{%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%10,%11,%12,%13};"
-        : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3])
-        : "r"(a.v[0]), "r"(a.v[1]), "r"(a.v[2]), "r"(a.v[3]),
-          "r"(b.v[0]), "r"(b.v[1]),
-          "r"(d[0]), "r"(d[1]), "r"(d[2]), "r"(d[3]));
-}
-
-__device__ __forceinline__ void cut_mma8_seed(
-    const AFrag& a, const BFrag& b, int (&d)[4], const int (&c)[4]) {
-    asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 "
-        "{%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%10,%11,%12,%13};"
-        : "=&r"(d[0]), "=&r"(d[1]), "=&r"(d[2]), "=&r"(d[3])
-        : "r"(a.v[0]), "r"(a.v[1]), "r"(a.v[2]), "r"(a.v[3]),
-          "r"(b.v[0]), "r"(b.v[1]),
-          "r"(c[0]), "r"(c[1]), "r"(c[2]), "r"(c[3]));
-}
-
-__device__ __forceinline__ void cp_async16_l2(uint32_t smem_ptr, const void* gmem_ptr, uint64_t policy) {
-    asm volatile("cp.async.ca.shared.global.L2::cache_hint.L2::256B [%0], [%1], 16, %2;"
-                 :: "r"(smem_ptr), "l"(gmem_ptr), "l"(policy) : "memory");
-}
-
-__device__ __forceinline__ void cp_async4_l2(uint32_t smem_ptr, const void* gmem_ptr, uint64_t policy) {
-    asm volatile("cp.async.ca.shared.global.L2::cache_hint [%0], [%1], 4, %2;"
-                 :: "r"(smem_ptr), "l"(gmem_ptr), "l"(policy) : "memory");
-}
-
-// Back-to-back LDS.U8 + shadow-hidden mask/do_add/u + pre-adjusted p8+32 replay.
-// Reduces replay instructions (33 -> ~25) and static stalls (94 -> ~55, -40%+).
+// Back-to-back LDS.U8 + shadow-hidden mask/do_add + fused LOP3(u, again) + internal loop.
 template<uint32_t OA, uint32_t OB>
 __device__ __forceinline__ void d14_onehot_u_cut(
     uint32_t da_p8_32, uint32_t db_p8_32,
@@ -66,55 +30,56 @@ __device__ __forceinline__ void d14_onehot_u_cut(
     const uint32_t a_base = da_p8_32 + OA;
     const uint32_t b_lo   = db_p8_32 + OB;
     const uint32_t b_hi   = db_p8_32 + (OB + 1040u);
-    do {
-        asm volatile(
-            "{\n\t"
-            ".reg .pred choose, tiny, neg, do_add;\n\t"
-            ".reg .u32 idx, bit, bbase, aptr, bptr, xa, xb;\n\t"
-            ".reg .u32 clip, nclip, mask, tm, sb, ea, eb, ma, mb, sh, p, z;\n\t"
-            "setp.gt.u32 choose, %1, %0;\n\t"
-            "bfind.u32 idx, %4;\n\t"
-            "selp.u32 bbase, %7, %6, choose;\n\t"
-            "add.u32 aptr, %5, idx;\n\t"
-            "add.u32 bptr, bbase, idx;\n\t"
-            "ld.shared.u8 xa, [aptr];\n\t"
-            "ld.shared.u8 xb, [bptr];\n\t"
-            "bmsk.clamp.b32 bit, idx, 1;\n\t"
-            "@choose  xor.b32 %1, %1, bit;\n\t"
-            "@!choose xor.b32 %0, %0, bit;\n\t"
-            "or.b32 %4, %0, %1;\n\t"
-            "selp.b32 clip, %14, %13, choose;\n\t"
-            "selp.b32 tm, %10, %9, choose;\n\t"
-            "lop3.b32 tm, tm, %8, bit, 0xa8;\n\t"
-            "setp.ne.u32 tiny, tm, 0;\n\t"
-            "selp.b32 sb, %12, %11, choose;\n\t"
-            "and.b32 sb, sb, bit;\n\t"
-            "setp.ne.u32 neg, sb, 0;\n\t"
-            "not.b32 nclip, clip;\n\t"
-            "selp.b32 mask, nclip, clip, tiny;\n\t"
-            "xor.pred do_add, tiny, neg;\n\t"
-            "shr.u32 ea, xa, 4;\n\t"
-            "shr.u32 eb, xb, 4;\n\t"
-            "add.u32 sh, ea, eb;\n\t"
-            "and.b32 ma, xa, 15;\n\t"
-            "and.b32 mb, xb, 15;\n\t"
-            "mul.lo.u32 p, ma, mb;\n\t"
-            "shl.b32 p, p, sh;\n\t"
-            "and.b32 z, p, mask;\n\t"
-            "@!do_add neg.s32 z, z;\n\t"
-            "@choose  add.u32 %3, %3, z;\n\t"
-            "@!choose add.u32 %2, %2, z;\n\t"
-            "}"
-            : "+r"(m0), "+r"(m1), "+r"(lo0), "+r"(lo1), "+r"(u)
-            : "r"(a_base), "r"(b_lo), "r"(b_hi),
-              "r"(ta), "r"(tb0), "r"(tb1),
-              "r"(sx0), "r"(sx1),
-              "r"(clip0), "r"(clip1)
-            : "memory");
-    } while (u != 0u);
+    asm volatile(
+        "{\n\t"
+        ".reg .pred choose, tiny, neg, do_add, again;\n\t"
+        ".reg .u32 idx, bit, bbase, aptr, bptr, xa, xb;\n\t"
+        ".reg .u32 clip, nclip, mask, tm, sb, ea, eb, ma, mb, sh, p, z;\n\t"
+        "L_cut_rep_%=:\n\t"
+        "setp.gt.u32 choose, %1, %0;\n\t"
+        "bfind.u32 idx, %4;\n\t"
+        "selp.u32 bbase, %7, %6, choose;\n\t"
+        "add.u32 aptr, %5, idx;\n\t"
+        "add.u32 bptr, bbase, idx;\n\t"
+        "ld.shared.u8 xa, [aptr];\n\t"
+        "ld.shared.u8 xb, [bptr];\n\t"
+        "bmsk.clamp.b32 bit, idx, 1;\n\t"
+        "@choose  xor.b32 %1, %1, bit;\n\t"
+        "@!choose xor.b32 %0, %0, bit;\n\t"
+        "or.b32 %4, %0, %1;\n\t"
+        "setp.ne.u32 again, %4, 0;\n\t"
+        "selp.b32 clip, %14, %13, choose;\n\t"
+        "selp.b32 tm, %10, %9, choose;\n\t"
+        "lop3.b32 tm, tm, %8, bit, 0xa8;\n\t"
+        "setp.ne.u32 tiny, tm, 0;\n\t"
+        "selp.b32 sb, %12, %11, choose;\n\t"
+        "and.b32 sb, sb, bit;\n\t"
+        "setp.ne.u32 neg, sb, 0;\n\t"
+        "not.b32 nclip, clip;\n\t"
+        "selp.b32 mask, nclip, clip, tiny;\n\t"
+        "xor.pred do_add, tiny, neg;\n\t"
+        "shr.u32 ea, xa, 4;\n\t"
+        "shr.u32 eb, xb, 4;\n\t"
+        "add.u32 sh, ea, eb;\n\t"
+        "and.b32 ma, xa, 15;\n\t"
+        "and.b32 mb, xb, 15;\n\t"
+        "mul.lo.u32 p, ma, mb;\n\t"
+        "shl.b32 p, p, sh;\n\t"
+        "and.b32 z, p, mask;\n\t"
+        "@!do_add neg.s32 z, z;\n\t"
+        "@choose  add.u32 %3, %3, z;\n\t"
+        "@!choose add.u32 %2, %2, z;\n\t"
+        "@again bra L_cut_rep_%=;\n\t"
+        "}"
+        : "+r"(m0), "+r"(m1), "+r"(lo0), "+r"(lo1), "+r"(u)
+        : "r"(a_base), "r"(b_lo), "r"(b_hi),
+          "r"(ta), "r"(tb0), "r"(tb1),
+          "r"(sx0), "r"(sx1),
+          "r"(clip0), "r"(clip1)
+        : "memory");
 }
 
-// Deferred-sc tri_end: computes sc = (e<<23)+0xf3800000 after BAR.SYNC (-6 live regs across BAR.SYNC!)
+// Deferred-sc tri_end: computes sc = (e<<23)+0xf3800000 after BAR.SYNC (-6 live regs, -6 IMAD.MOV.U32!)
 __device__ __forceinline__ uint32_t cut_tri_end_from_e(
     uint32_t lo_u, int32_t hi_b, uint32_t p_old, uint32_t e) {
     uint32_t sc;
@@ -172,8 +137,9 @@ __device__ __forceinline__ CutPending cut_tri_pre(
     lo0 = uint32_t(lo0_s);
     lo1 = uint32_t(lo1_s);
 
-    // Fuse P3 and u into a single SM89 LOP3.LUT P3, u, r0, r1, ta, 0xfe!
-    const uint32_t u = r0 | r1 | ta;
+    // Explicit 1-instruction LOP3.LUT P3, u, r0, r1, ta, 0xfe!
+    uint32_t u;
+    asm("lop3.b32 %0, %1, %2, %3, 0xfe;" : "=r"(u) : "r"(r0), "r"(r1), "r"(ta));
     if (__builtin_expect(u != 0u, 0)) {
         uint32_t ta_cold = ta;
         asm("" : "+r"(ta_cold));
@@ -202,12 +168,12 @@ __device__ __forceinline__ void cut_tri(
 }
 
 // =========================================================================
-// Astra-Cut v1 2-CTA DB Scan Kernel (64x64, 256 thr, 38,400 B SMEM, 2 CTAs/SM)
-//   - <0, 0>: ASTRA_R256_CUT     (core pure-subtraction + stall elimination)
-//   - <1, 0>: ASTRA_R256_CUT_L2  (+ SM89 L2::evict_last(A) / evict_first(B) + L2::256B)
-//   - <1, 1>: ASTRA_R256_CUT_ILV (+ explicit 1-by-1 IMMA interleaving across r=0/r=1)
+// Astra-Cut v2 2-CTA DB Scan Kernel (64x64, 256 thr, 38,400 B SMEM, 2 CTAs/SM)
+//   - <0, 0>: ASTRA_R256_CUT      (core pure-subtraction + early hoist + shadow replay)
+//   - <0, 1>: ASTRA_R256_CUT_ILV  (+ zero-extra-reg 1-by-1 IMMA interleave after r=0)
+//   - <1, 1>: ASTRA_R256_CUT_256B (+ SM89 L2::256B sector prefetch, 0 R2UR, 0 extra insts)
 // =========================================================================
-template<int L2_HINT, int ILV_MODE, bool COUNT_FB>
+template<int L2_256B, int ILV_MODE, bool COUNT_FB>
 __global__ void __launch_bounds__(256, 2) cut_scan_db2cta(
     const uint8_t* __restrict__ pack_a,
     const uint8_t* __restrict__ pack_b,
@@ -231,7 +197,6 @@ __global__ void __launch_bounds__(256, 2) cut_scan_db2cta(
     const unsigned row0 = wr * 16u + g;
     const unsigned col0 = wc * 32u + 2u * t;
 
-    // Pre-adjusted +32u bases for d14_onehot_u_cut (0 extra adds in replay!)
     const uint32_t da0_p8_base = smem_base + AUX_OFF_R256 + 16u * row0 + 1024u * (row0 & 3u);
     const uint32_t db0_p8_base = smem_base + AUX_OFF_R256 + 4160u + 16u * col0 + 1024u * (col0 & 3u);
     const uint32_t da0_p8_32   = da0_p8_base + 32u;
@@ -254,24 +219,15 @@ __global__ void __launch_bounds__(256, 2) cut_scan_db2cta(
     const unsigned dp_dst = DP_OFF_R256 + side * 256u + 4u * r_dp;
 
     // Offset panel_base by +2048 so issue_p3_a uses [p0-2048] and [p0] (0 64-bit adds!)
-    // and issue_p3_b uses only 2 64-bit adds instead of 4!
+    // and issue_p3_b uses only 2 64-bit adds instead of 3 (-2 IMAD.X, -1 IADD3).
     const uint32_t s1_dp_off = load_s1 ? 6144u : (6144u - 12u * r_dp);
     const uint8_t* panel_base = (side ? pack_b : pack_a) + size_t(tile) * (128u * STRIDE_R256) + kline + 2048u;
 
-    uint64_t l2_pol = 0ull;
-    if constexpr (L2_HINT == 1) {
-        if (!side) {
-            asm volatile("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;" : "=l"(l2_pol));
-        } else {
-            asm volatile("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(l2_pol));
-        }
-    }
-
     auto issue_p3_a = [&](const uint8_t* p0, uint32_t stage_off) {
         const uint32_t de = smem_base + stage_off + xy;
-        if constexpr (L2_HINT == 1) {
-            cp_async16_l2(de,         p0 - 2048, l2_pol);
-            cp_async16_l2(de + 2080u, p0,        l2_pol);
+        if constexpr (L2_256B == 1) {
+            cp_async16_256b(de,         p0 - 2048);
+            cp_async16_256b(de + 2080u, p0);
         } else {
             cp_async16_ca(de,         p0 - 2048);
             cp_async16_ca(de + 2080u, p0);
@@ -282,11 +238,11 @@ __global__ void __launch_bounds__(256, 2) cut_scan_db2cta(
         const uint32_t dt = enc_b + AUX_OFF_R256 + xy;
         const uint8_t* p1 = p0 + 4096;
         const uint8_t* p2 = p0 + s1_dp_off;
-        if constexpr (L2_HINT == 1) {
-            cp_async16_l2(dt,         p1 - 2048, l2_pol);
-            cp_async16_l2(dt + 2080u, p1,        l2_pol);
-            if (load_s1) cp_async16_l2(enc_b + s1_dst, p2, l2_pol);
-            else         cp_async4_l2(enc_b + dp_dst, p2, l2_pol);
+        if constexpr (L2_256B == 1) {
+            cp_async16_256b(dt,         p1 - 2048);
+            cp_async16_256b(dt + 2080u, p1);
+            if (load_s1) cp_async16_256b(enc_b + s1_dst, p2);
+            else         cp_async4_ca(enc_b + dp_dst, p2);
         } else {
             cp_async16_ca(dt,         p1 - 2048);
             cp_async16_ca(dt + 2080u, p1);
@@ -335,9 +291,10 @@ __global__ void __launch_bounds__(256, 2) cut_scan_db2cta(
         const uint32_t aux_b_ptr = enc_b + AUX_OFF_R256 + 4160u + qb;
         const AFrag a_e5 = v70_a_matrix<0>(aux_a);
 
+        // Keep volatile QMMA/IMMA alternation so ptxas never clumps 3x QMMA or emits st=14 PRMT!
         auto run_e5 = [&](int jj, uint32_t& p_lo, uint32_t& p_hi) {
             float a[4] = {};
-            cut_e5m2_qmma(a_e5, bsingle(aux_b_ptr + 128u * unsigned(jj)), a);
+            e5m2_qmma(a_e5, bsingle(aux_b_ptr + 128u * unsigned(jj)), a);
             asm("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(p_lo) : "r"(__float_as_uint(a[0])), "r"(__float_as_uint(a[1])));
             asm("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(p_hi) : "r"(__float_as_uint(a[2])), "r"(__float_as_uint(a[3])));
         };
@@ -345,21 +302,19 @@ __global__ void __launch_bounds__(256, 2) cut_scan_db2cta(
         aq[0] = v70_a_matrix<0>(av);
         const BFrag bv0 = bsingle(bv);
         run_e5(0, t0, t1);
-        cut_mma8(aq[0], bv0, vv0);
+        adj_mma8(aq[0], bv0, vv0);
         aq[1] = v70_a_matrix<32>(av);
         const BFrag bu0 = bsingle(bv + 32u);
         run_e5(1, t2, t3);
-        cut_mma8(aq[1], bu0, uu0);
-        run_e5(2, t4, t5);
-        cut_mma8_seed(aq[1], bv0, cr0, bias4);
-        run_e5(3, t6, t7);
-        cut_mma8(aq[0], bu0, cr0);
-
-        // Interleave ExpPlanes loads + hi0 + early cp.async_a with m_tops reduction to hide 26-cyc PLOP3->VOTE stall!
+        adj_mma8(aq[1], bu0, uu0);
         const uint32_t m01 = min_f16x2(t0, t1);
-        const uint32_t m23 = min_f16x2(t2, t3);
         const ExpPlanes ap0_h = a2p_load(da_s1);
+        run_e5(2, t4, t5);
+        adj_mma8_seed(aq[1], bv0, cr0, bias4);
+        const uint32_t m23 = min_f16x2(t2, t3);
         const ExpPlanes ap1_h = a2p_load(da_s1 + 128u);
+        run_e5(3, t6, t7);
+        adj_mma8(aq[0], bu0, cr0);
         const uint32_t m45 = min_f16x2(t4, t5);
         const uint32_t m67 = min_f16x2(t6, t7);
         ExpPlanes bp0_c = a2p_load(db_s1);
@@ -408,38 +363,36 @@ __global__ void __launch_bounds__(256, 2) cut_scan_db2cta(
             const uint32_t dp_b0 = db_dp + unsigned(j) * 32u;
             const uint32_t dp_b1 = dp_b0 + 4u;
 
+            // r=0 always finishes first so vv_c[0..1], hi_c[0..1] die immediately (0 extra regs!).
+            cut_tri<0u, OB>(
+                da_p8_32, db_p8_32, da_dp, dp_b0, dp_b1,
+                ap0_h, bp0_c, bp1_c, ta0_h, tb0, tb1, pair0,
+                prev[j][0], prev[j][1],
+                (uint32_t(vv_c[0]) << 6) + 0x40000000u, hi_c[0],
+                (uint32_t(vv_c[1]) << 6) + 0x40000000u, hi_c[1], d15_bad);
+
+            const BFrag bv_n = bsingle(bv + 128u * unsigned(j + 1));
+            const BFrag bu_n = bsingle(bv + 32u + 128u * unsigned(j + 1));
+
             if constexpr (ILV_MODE == 1) {
-                // Explicit 1-by-1 IMMA interleaving across r=0 pre, r=0 end, r=1 pre!
-                const BFrag bv_n = bsingle(bv + 128u * unsigned(j + 1));
-                const BFrag bu_n = bsingle(bv + 32u + 128u * unsigned(j + 1));
-                cut_mma8(aq[0], bv_n, vv_n);
-
-                const CutPending tp_r0 = cut_tri_pre<0u, OB, false>(
-                    da_p8_32, db_p8_32, da_dp, dp_b0, dp_b1,
-                    ap0_h, bp0_c, bp1_c, ta0_h, tb0, tb1, pair0,
-                    prev[j][0], prev[j][1],
-                    (uint32_t(vv_c[0]) << 6) + 0x40000000u,
-                    (uint32_t(vv_c[1]) << 6) + 0x40000000u, d15_bad);
-
-                cut_mma8(aq[1], bu_n, uu_n);
-                prev[j][0] = r256_tri_end_i32(tp_r0.lo0, hi_c[0], tp_r0.pre0, tp_r0.e0, tp_r0.sc0);
-                prev[j][1] = r256_tri_end_i32(tp_r0.lo1, hi_c[1], tp_r0.pre1, tp_r0.e1, tp_r0.sc1);
-
-                cut_mma8_seed(aq[1], bv_n, cr_n, bias4);
+                // Zero-extra-reg 1-by-1 IMMA interleaving across bp_n loads, r=1 pre, and r=1 end!
+                adj_mma8(aq[0], bv_n, vv_n);
                 bp0_n = a2p_load(db_s1 + unsigned(j + 1) * 128u);
                 bp1_n = a2p_load(db_s1 + unsigned(j + 1) * 128u + 16u);
+                adj_mma8(aq[1], bu_n, uu_n);
 
                 if constexpr (j == 2) {
-                    cut_mma8(aq[0], bu_n, cr_n);
                     const CutPending tp = cut_tri_pre<128u, OB, true>(
                         da_p8_32, db_p8_32, da_dp + 32u, dp_b0, dp_b1,
                         ap1_h, bp0_c, bp1_c, ta1_h, tb0, tb1, pair1,
                         prev[2][2], prev[2][3],
                         (uint32_t(vv_c[2]) << 6) + 0x40000000u,
                         (uint32_t(vv_c[3]) << 6) + 0x40000000u, d15_bad);
+                    adj_mma8_seed(aq[1], bv_n, cr_n, bias4);
                     tp_j2r1 = CutPendingLite{tp.lo0, tp.lo1, tp.e0, tp.e1};
                     hi_j2r1_0 = hi_c[2];
                     hi_j2r1_1 = hi_c[3];
+                    adj_mma8(aq[0], bu_n, cr_n);
                 } else {
                     const CutPending tp_r1 = cut_tri_pre<128u, OB, false>(
                         da_p8_32, db_p8_32, da_dp + 32u, dp_b0, dp_b1,
@@ -447,31 +400,23 @@ __global__ void __launch_bounds__(256, 2) cut_scan_db2cta(
                         prev[j][2], prev[j][3],
                         (uint32_t(vv_c[2]) << 6) + 0x40000000u,
                         (uint32_t(vv_c[3]) << 6) + 0x40000000u, d15_bad);
-                    cut_mma8(aq[0], bu_n, cr_n);
+                    adj_mma8_seed(aq[1], bv_n, cr_n, bias4);
                     prev[j][2] = r256_tri_end_i32(tp_r1.lo0, hi_c[2], tp_r1.pre0, tp_r1.e0, tp_r1.sc0);
                     prev[j][3] = r256_tri_end_i32(tp_r1.lo1, hi_c[3], tp_r1.pre1, tp_r1.e1, tp_r1.sc1);
+                    if constexpr (STEP_MODE != 2 && j == 0) issue_p3_b(nbase, nxt_off);
+                    adj_mma8(aq[0], bu_n, cr_n);
                 }
                 int hi_n[4];
 #pragma unroll
                 for (int i = 0; i < 4; ++i) hi_n[i] = int32_t((uint32_t(uu_n[i]) << 8) + uint32_t(cr_n[i]));
-                if constexpr (STEP_MODE != 2 && j == 0) issue_p3_b(nbase, nxt_off);
 #pragma unroll
                 for (int i = 0; i < 4; ++i) { vv_c[i] = vv_n[i]; hi_c[i] = hi_n[i]; }
                 bp0_c = bp0_n; bp1_c = bp1_n;
             } else {
-                cut_tri<0u, OB>(
-                    da_p8_32, db_p8_32, da_dp, dp_b0, dp_b1,
-                    ap0_h, bp0_c, bp1_c, ta0_h, tb0, tb1, pair0,
-                    prev[j][0], prev[j][1],
-                    (uint32_t(vv_c[0]) << 6) + 0x40000000u, hi_c[0],
-                    (uint32_t(vv_c[1]) << 6) + 0x40000000u, hi_c[1], d15_bad);
-
-                const BFrag bv_n = bsingle(bv + 128u * unsigned(j + 1));
-                const BFrag bu_n = bsingle(bv + 32u + 128u * unsigned(j + 1));
-                cut_mma8(aq[0], bv_n, vv_n);
-                cut_mma8(aq[1], bu_n, uu_n);
-                cut_mma8_seed(aq[1], bv_n, cr_n, bias4);
-                cut_mma8(aq[0], bu_n, cr_n);
+                adj_mma8(aq[0], bv_n, vv_n);
+                adj_mma8(aq[1], bu_n, uu_n);
+                adj_mma8_seed(aq[1], bv_n, cr_n, bias4);
+                adj_mma8(aq[0], bu_n, cr_n);
                 int hi_n[4];
 #pragma unroll
                 for (int i = 0; i < 4; ++i) hi_n[i] = int32_t((uint32_t(uu_n[i]) << 8) + uint32_t(cr_n[i]));

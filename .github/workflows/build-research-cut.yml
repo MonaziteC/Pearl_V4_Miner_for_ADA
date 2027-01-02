@@ -102,7 +102,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $false
           & ./build/dist/fp8-engine.exe --cut-selftest
           if ($LASTEXITCODE -ne 0) { throw 'CPU reference failed' }
-          foreach ($pair in @('default,ASTRA_R256_EB6','r256,ASTRA_R256_EB6','cut,ASTRA_R256_CUT','cutl2,ASTRA_R256_CUT_L2','cutilv,ASTRA_R256_CUT_ILV','n9fr,ASTRA_R240_N9FR')) {
+          foreach ($pair in @('default,ASTRA_R256_EB6','r256,ASTRA_R256_EB6','cut,ASTRA_R256_CUT','cutilv,ASTRA_R256_CUT_ILV','cut256,ASTRA_R256_CUT_256B','n9fr,ASTRA_R240_N9FR')) {
             $arm,$expected = $pair.Split(',')
             if ($arm -eq 'default') { Remove-Item Env:ADA_V122_ARM -ErrorAction SilentlyContinue }
             else { $env:ADA_V122_ARM=$arm }
@@ -196,11 +196,11 @@ jobs:
             if ($default -notmatch 'arm=ASTRA_R256_EB6 ' -or $default -notmatch 'ROUTE_MINE' -or $default -match 'ROUTE_BENCH') { throw 'Default must be R256_EB6' }
             Write-Output $default
             $r1 = cmd.exe /d /c bundle\route-test.bat cut | Out-String
-            $r2 = cmd.exe /d /c bundle\route-test.bat cutl2 | Out-String
-            $r3 = cmd.exe /d /c bundle\route-test.bat cutilv | Out-String
+            $r2 = cmd.exe /d /c bundle\route-test.bat cutilv | Out-String
+            $r3 = cmd.exe /d /c bundle\route-test.bat cut256 | Out-String
             $rn = cmd.exe /d /c bundle\route-test.bat n9fr | Out-String
             Write-Output $b,$r1,$r2,$r3,$rn
-            if ($r1 -notmatch 'arm=ASTRA_R256_CUT ' -or $r2 -notmatch 'arm=ASTRA_R256_CUT_L2 ' -or $r3 -notmatch 'arm=ASTRA_R256_CUT_ILV ' -or $rn -notmatch 'arm=ASTRA_R240_N9FR ') { throw 'Wrong live arm' }
+            if ($r1 -notmatch 'arm=ASTRA_R256_CUT ' -or $r2 -notmatch 'arm=ASTRA_R256_CUT_ILV ' -or $r3 -notmatch 'arm=ASTRA_R256_CUT_256B ' -or $rn -notmatch 'arm=ASTRA_R240_N9FR ') { throw 'Wrong live arm' }
             if ($r1 -notmatch 'ROUTE_MINE' -or $r2 -notmatch 'ROUTE_MINE' -or $r3 -notmatch 'ROUTE_MINE' -or $rn -notmatch 'ROUTE_MINE') { throw 'Missing mining route' }
             if ($b -notmatch 'ROUTE_BENCH 0' -or $b -match 'ROUTE_MINE') { throw 'Bench route failed' }
             if ($r3 -notmatch 'ROUTE_MINE prl-test.suprnova.cc:3390 --worker 4070S-CUT --gpu 0 --seconds 0' -or $r3 -match 'ROUTE_BENCH') { throw 'Mining route failed' }
