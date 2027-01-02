@@ -165,24 +165,87 @@ __device__ __forceinline__ uint32_t xswz_fallback_d_smem(
 }
 
 template<bool COUNT_FB>
-__device__ __forceinline__ void xswz_patch_slot(
-    uint32_t da_p8, uint32_t db_p8, unsigned slot, uint32_t* fb_count, uint32_t& t) {
-    const uint32_t lo_h = t & 0xffffu;
-    const uint32_t hi_h = t >> 16;
-    if (lo_h < 0x3c00u || hi_h < 0x3c00u) {
-        uint32_t new_lo = lo_h, new_hi = hi_h;
+__device__ __forceinline__ void xswz_patch_all_tops8(
+    uint32_t da_p8, uint32_t db_p8, uint32_t* fb_count,
+    uint32_t& t0, uint32_t& t1, uint32_t& t2, uint32_t& t3,
+    uint32_t& t4, uint32_t& t5, uint32_t& t6, uint32_t& t7) {
 #pragma unroll 1
-        for (int c = 0; c < 2; ++c) {
-            const uint32_t cur_h = c ? hi_h : lo_h;
-            if (cur_h < 0x3c00u) {
-                const uint32_t a_base = da_p8 + ((slot & 1u) ? 256u : 0u);
-                const uint32_t b_base = db_p8 + (slot >> 1) * 256u + (c ? 32u : 0u);
-                const uint32_t d_raw = xswz_fallback_d_smem<COUNT_FB>(a_base, b_base, fb_count);
-                const uint32_t patched = 0x2800u + (d_raw << 10);
-                if (c) new_hi = patched; else new_lo = patched;
+    for (int slot = 0; slot < 8; ++slot) {
+        uint32_t t = t0;
+        const uint32_t lo_h = t & 0xffffu;
+        const uint32_t hi_h = t >> 16;
+        if (lo_h < 0x3c00u || hi_h < 0x3c00u) {
+            uint32_t new_lo = lo_h, new_hi = hi_h;
+#pragma unroll 1
+            for (int c = 0; c < 2; ++c) {
+                const uint32_t cur_h = c ? hi_h : lo_h;
+                if (cur_h < 0x3c00u) {
+                    const uint32_t a_base = da_p8 + ((slot & 1) ? 256u : 0u);
+                    const uint32_t b_base = db_p8 + unsigned(slot >> 1) * 256u + (c ? 32u : 0u);
+                    const uint32_t d_raw = xswz_fallback_d_smem<COUNT_FB>(a_base, b_base, fb_count);
+                    const uint32_t patched = 0x2800u + (d_raw << 10);
+                    if (c) new_hi = patched; else new_lo = patched;
+                }
             }
+            t = new_lo | (new_hi << 16);
         }
-        t = new_lo | (new_hi << 16);
+        t0 = t1; t1 = t2; t2 = t3; t3 = t4; t4 = t5; t5 = t6; t6 = t7; t7 = t;
+    }
+}
+
+template<bool COUNT_FB>
+__device__ __forceinline__ void xswz_patch_all_tops4(
+    uint32_t da_p8, uint32_t db_p8, uint32_t* fb_count,
+    uint32_t& t0, uint32_t& t1, uint32_t& t2, uint32_t& t3) {
+#pragma unroll 1
+    for (int slot = 0; slot < 4; ++slot) {
+        uint32_t t = t0;
+        const uint32_t lo_h = t & 0xffffu;
+        const uint32_t hi_h = t >> 16;
+        if (lo_h < 0x3c00u || hi_h < 0x3c00u) {
+            uint32_t new_lo = lo_h, new_hi = hi_h;
+#pragma unroll 1
+            for (int c = 0; c < 2; ++c) {
+                const uint32_t cur_h = c ? hi_h : lo_h;
+                if (cur_h < 0x3c00u) {
+                    const uint32_t a_base = da_p8 + ((slot & 1) ? 256u : 0u);
+                    const uint32_t b_base = db_p8 + unsigned(slot >> 1) * 256u + (c ? 32u : 0u);
+                    const uint32_t d_raw = xswz_fallback_d_smem<COUNT_FB>(a_base, b_base, fb_count);
+                    const uint32_t patched = 0x2800u + (d_raw << 10);
+                    if (c) new_hi = patched; else new_lo = patched;
+                }
+            }
+            t = new_lo | (new_hi << 16);
+        }
+        t0 = t1; t1 = t2; t2 = t3; t3 = t;
+    }
+}
+
+template<bool COUNT_FB>
+__device__ __forceinline__ void xswz_patch_all_tops2(
+    uint32_t da_p8, uint32_t db_p8, uint32_t* fb_count,
+    uint32_t& t0, uint32_t& t1) {
+#pragma unroll 1
+    for (int slot = 0; slot < 2; ++slot) {
+        uint32_t t = t0;
+        const uint32_t lo_h = t & 0xffffu;
+        const uint32_t hi_h = t >> 16;
+        if (lo_h < 0x3c00u || hi_h < 0x3c00u) {
+            uint32_t new_lo = lo_h, new_hi = hi_h;
+#pragma unroll 1
+            for (int c = 0; c < 2; ++c) {
+                const uint32_t cur_h = c ? hi_h : lo_h;
+                if (cur_h < 0x3c00u) {
+                    const uint32_t a_base = da_p8 + ((slot & 1) ? 256u : 0u);
+                    const uint32_t b_base = db_p8 + (c ? 32u : 0u);
+                    const uint32_t d_raw = xswz_fallback_d_smem<COUNT_FB>(a_base, b_base, fb_count);
+                    const uint32_t patched = 0x2800u + (d_raw << 10);
+                    if (c) new_hi = patched; else new_lo = patched;
+                }
+            }
+            t = new_lo | (new_hi << 16);
+        }
+        t0 = t1; t1 = t;
     }
 }
 
@@ -203,7 +266,7 @@ __device__ __forceinline__ uint32_t xswz_op_b32(
 }
 
 template<int NJ>
-__device__ __noinline__ void xswz_repair_d15(
+__device__ __forceinline__ void xswz_repair_d15(
     uint32_t (&prev)[NJ][4],
     const uint8_t* pack_a, const uint8_t* pack_b32,
     unsigned tile_a, unsigned tile_b32,
@@ -399,44 +462,36 @@ __global__ void __launch_bounds__(256, 2) xswz_64x64_scan(
     const uint32_t db0_dp_base = smem_base + b_half_off + XB_DP_OFF + 4u * col0;
 
     const unsigned row_a_x = wr * 16u + (lane & 15u);
-    const unsigned qa_x = 32u * row_a_x + (((lane >> 4) << 4) ^ ((row_a_x & 4u) << 2));
+    const uint32_t qa_x0 = smem_base + 32u * row_a_x + (((lane >> 4) << 4) ^ ((row_a_x & 4u) << 2));
     const unsigned col_b_x = lane & 7u;
-    const unsigned qb_x = 32u * col_b_x + ((((lane >> 3) & 1u) << 4) ^ ((col_b_x & 4u) << 2));
+    const uint32_t qb_x0 = smem_base + b_half_off + 32u * col_b_x + ((((lane >> 3) & 1u) << 4) ^ ((col_b_x & 4u) << 2));
 
+    // Unified contiguous 16B-only cp.async loader:
+    //   warps 0..3 (128 thr): A    (592x16B = 4*128 + 80, step=2048B)
+    //   warps 4..5 ( 64 thr): B_lo (296x16B = 4*64  + 40, step=1024B)
+    //   warps 6..7 ( 64 thr): B_hi (296x16B = 4*64  + 40, step=1024B)
     const auto tc = v100::single_pass_tile(cta);
     const bool is_b = (tx >= 128u);
-    const unsigned t_side = tx & 127u;
-    const unsigned b_half = t_side >> 6;       // 0 = B_lo, 1 = B_hi
-    const unsigned t64 = t_side & 63u;
-    const unsigned kline_a = t_side * 16u;     // 0..2032
-    const unsigned kline_b = t64 * 16u;        // 0..1008
-    const uint8_t* base_a = pack_a   + size_t(tc.row) * TILE_BYTES_XA;
-    const uint8_t* base_b = pack_b32 + size_t(tc.col * 2u + b_half) * TILE_BYTES_XB32;
-    const uint32_t b_dst_rel = XB_BASE_OFF + b_half * 4736u;
+    const unsigned b_half = (tx >> 6) & 1u;
+    const unsigned t_ld = is_b ? (tx & 63u) : tx;
+    const uint32_t c_step = is_b ? 1024u : 2048u;
+    const size_t g_stride = is_b ? STRIDE_XSWZ_B32 : STRIDE_XSWZ_A;
+    const bool has_tail = is_b ? (t_ld < 40u) : (t_ld < 80u);
+    const uint8_t* g_base = is_b
+        ? (pack_b32 + size_t(tc.col * 2u + b_half) * TILE_BYTES_XB32 + 16u * t_ld)
+        : (pack_a   + size_t(tc.row) * TILE_BYTES_XA + 16u * t_ld);
+    const uint32_t s_base = smem_base + (is_b ? (XB_BASE_OFF + b_half * 4736u) : 0u) + 16u * t_ld;
 
-    auto issue_p3_a = [&](const uint8_t* pa, const uint8_t* pb, uint32_t stage_off) {
-        const uint32_t sb = smem_base + stage_off;
-        if (!is_b) {
-            cp_async16_ca(sb + XA_V_OFF + kline_a, pa + XA_V_OFF + kline_a);
-            cp_async16_ca(sb + XA_U_OFF + kline_a, pa + XA_U_OFF + kline_a);
-        } else {
-            cp_async16_ca(sb + b_dst_rel + XB_V_OFF + kline_b, pb + XB_V_OFF + kline_b);
-            cp_async16_ca(sb + b_dst_rel + XB_U_OFF + kline_b, pb + XB_U_OFF + kline_b);
-        }
+    auto issue_p3_a = [&](const uint8_t* gp, uint32_t stage_off) {
+        const uint32_t s0 = s_base + stage_off;
+        cp_async16_ca(s0,          gp);
+        cp_async16_ca(s0 + c_step, gp + c_step);
     };
-    auto issue_p3_b = [&](const uint8_t* pa, const uint8_t* pb, uint32_t stage_off) {
-        const uint32_t sb = smem_base + stage_off;
-        if (!is_b) {
-            cp_async16_ca(sb + XA_E5_OFF + kline_a, pa + XA_E5_OFF + kline_a);
-            cp_async16_ca(sb + XA_P8_OFF + kline_a, pa + XA_P8_OFF + kline_a);
-            if (t_side < 64u) cp_async16_ca(sb + XA_S1_OFF + kline_a, pa + XA_S1_OFF + kline_a);
-            else              cp_async4_ca(sb + XA_DP_OFF + 4u * t64, pa + XA_DP_OFF + 4u * t64);
-        } else {
-            cp_async16_ca(sb + b_dst_rel + XB_E5_OFF + kline_b, pb + XB_E5_OFF + kline_b);
-            cp_async16_ca(sb + b_dst_rel + XB_P8_OFF + kline_b, pb + XB_P8_OFF + kline_b);
-            if (t64 < 32u) cp_async16_ca(sb + b_dst_rel + XB_S1_OFF + kline_b, pb + XB_S1_OFF + kline_b);
-            else           cp_async4_ca(sb + b_dst_rel + XB_DP_OFF + 4u * (t64 - 32u), pb + XB_DP_OFF + 4u * (t64 - 32u));
-        }
+    auto issue_p3_b = [&](const uint8_t* gp, uint32_t stage_off) {
+        const uint32_t s0 = s_base + stage_off;
+        cp_async16_ca(s0 + 2u * c_step, gp + 2u * c_step);
+        cp_async16_ca(s0 + 3u * c_step, gp + 3u * c_step);
+        if (has_tail) cp_async16_ca(s0 + 4u * c_step, gp + 4u * c_step);
         asm volatile("cp.async.commit_group;" ::: "memory");
     };
 
@@ -452,23 +507,25 @@ __global__ void __launch_bounds__(256, 2) xswz_64x64_scan(
         "}"
         : "=r"(bias4[0]), "=r"(bias4[1]), "=r"(bias4[2]), "=r"(bias4[3]));
 
-    issue_p3_a(base_a, base_b, 0u);
-    issue_p3_b(base_a, base_b, 0u);
+    issue_p3_a(g_base, 0u);
+    issue_p3_b(g_base, 0u);
     asm volatile("cp.async.wait_group 0;" ::: "memory");
     __syncthreads();
 
-    auto run_step = [&](auto step_mode_tag, int s, const uint8_t* na, const uint8_t* nb) {
+    auto run_step = [&](auto step_mode_tag, int s, const uint8_t* ng) {
         constexpr int STEP_MODE = decltype(step_mode_tag)::value;
         const uint32_t cur_off = (s & 1) ? STAGE_BYTES_XSWZ64 : 0u;
         const uint32_t nxt_off = (s & 1) ? 0u : STAGE_BYTES_XSWZ64;
-        const uint32_t sb = smem_base + cur_off;
+        (void)nxt_off;
 
-        const uint32_t av_p = sb + XA_V_OFF + qa_x;
-        const uint32_t au_p = sb + XA_U_OFF + qa_x;
-        const uint32_t bv_p = sb + b_half_off + XB_V_OFF + qb_x;
-        const uint32_t bu_p = sb + b_half_off + XB_U_OFF + qb_x;
-        const uint32_t e5_a = sb + XA_E5_OFF + qa_x;
-        const uint32_t e5_b = sb + b_half_off + XB_E5_OFF + qb_x;
+        const uint32_t qa = qa_x0 + cur_off;
+        const uint32_t qb = qb_x0 + cur_off;
+        const uint32_t av_p = qa + XA_V_OFF;
+        const uint32_t au_p = qa + XA_U_OFF;
+        const uint32_t bv_p = qb + XB_V_OFF;
+        const uint32_t bu_p = qb + XB_U_OFF;
+        const uint32_t e5_a = qa + XA_E5_OFF;
+        const uint32_t e5_b = qb + XB_E5_OFF;
 
         const uint32_t da_p8 = da0_p8_base + cur_off;
         const uint32_t db_p8 = db0_p8_base + cur_off;
@@ -478,14 +535,15 @@ __global__ void __launch_bounds__(256, 2) xswz_64x64_scan(
         const uint32_t db_dp = db0_dp_base + cur_off;
 
         // K32-unified FP32 FMNMX d>=14 warp guard (15 idle FP32 FMNMX + 1 VOTE instead of 8x VOTE!)
-        float mp = 0.0f;
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            const float m0 = fmaxf(fabsf(__uint_as_float(prev[j][0])), fabsf(__uint_as_float(prev[j][1])));
-            const float m1 = fmaxf(fabsf(__uint_as_float(prev[j][2])), fabsf(__uint_as_float(prev[j][3])));
-            mp = fmaxf(mp, fmaxf(m0, m1));
-        }
-        const uint32_t warp_d14 = __any_sync(0xffffffffu, mp >= 32768.0f);
+        const float mj0 = fmaxf(fmaxf(fabsf(__uint_as_float(prev[0][0])), fabsf(__uint_as_float(prev[0][1]))),
+                                fmaxf(fabsf(__uint_as_float(prev[0][2])), fabsf(__uint_as_float(prev[0][3]))));
+        const float mj1 = fmaxf(fmaxf(fabsf(__uint_as_float(prev[1][0])), fabsf(__uint_as_float(prev[1][1]))),
+                                fmaxf(fabsf(__uint_as_float(prev[1][2])), fabsf(__uint_as_float(prev[1][3]))));
+        const float mj2 = fmaxf(fmaxf(fabsf(__uint_as_float(prev[2][0])), fabsf(__uint_as_float(prev[2][1]))),
+                                fmaxf(fabsf(__uint_as_float(prev[2][2])), fabsf(__uint_as_float(prev[2][3]))));
+        const float mj3 = fmaxf(fmaxf(fabsf(__uint_as_float(prev[3][0])), fabsf(__uint_as_float(prev[3][1]))),
+                                fmaxf(fabsf(__uint_as_float(prev[3][2])), fabsf(__uint_as_float(prev[3][3]))));
+        const uint32_t warp_d14 = __any_sync(0xffffffffu, fmaxf(fmaxf(mj0, mj1), fmaxf(mj2, mj3)) >= 32768.0f);
 
         uint32_t t0, t1, t2, t3, t4, t5, t6, t7;
         AFrag aq[2];
@@ -528,14 +586,7 @@ __global__ void __launch_bounds__(256, 2) xswz_64x64_scan(
             "selp.u32 %0,1,0,f; }"
             : "=r"(any_fb) : "r"(m_tops));
         if (__builtin_expect(any_fb != 0u, 0)) {
-            xswz_patch_slot<COUNT_FB>(da_p8, db_p8, 0u, fb_count, t0);
-            xswz_patch_slot<COUNT_FB>(da_p8, db_p8, 1u, fb_count, t1);
-            xswz_patch_slot<COUNT_FB>(da_p8, db_p8, 2u, fb_count, t2);
-            xswz_patch_slot<COUNT_FB>(da_p8, db_p8, 3u, fb_count, t3);
-            xswz_patch_slot<COUNT_FB>(da_p8, db_p8, 4u, fb_count, t4);
-            xswz_patch_slot<COUNT_FB>(da_p8, db_p8, 5u, fb_count, t5);
-            xswz_patch_slot<COUNT_FB>(da_p8, db_p8, 6u, fb_count, t6);
-            xswz_patch_slot<COUNT_FB>(da_p8, db_p8, 7u, fb_count, t7);
+            xswz_patch_all_tops8<COUNT_FB>(da_p8, db_p8, fb_count, t0, t1, t2, t3, t4, t5, t6, t7);
         }
 
         const ExpPlanes ap0_h = a2p_load(da_s1);
@@ -545,7 +596,7 @@ __global__ void __launch_bounds__(256, 2) xswz_64x64_scan(
         const uint32_t ta0_h = ap0_h.b[2];
         const uint32_t ta1_h = ap1_h.b[2];
 
-        if constexpr (STEP_MODE != 2) issue_p3_a(na, nb, nxt_off);
+        if constexpr (STEP_MODE != 2) issue_p3_a(ng, nxt_off);
 
         int vv_c[4], hi_c[4];
 #pragma unroll
@@ -558,6 +609,7 @@ __global__ void __launch_bounds__(256, 2) xswz_64x64_scan(
             constexpr int j = decltype(jtag)::value;
             const uint32_t pair0 = (j == 0) ? t0 : (j == 1 ? t2 : t4);
             const uint32_t pair1 = (j == 0) ? t1 : (j == 1 ? t3 : t5);
+
             int vv_n[4] = {}, uu_n[4] = {}, cr_n[4];
             ExpPlanes bp0_n{}, bp1_n{};
 
@@ -605,7 +657,7 @@ __global__ void __launch_bounds__(256, 2) xswz_64x64_scan(
                     (uint32_t(vv_c[3]) << 6) + 0x40000000u, hi_c[3], d15_bad);
             }
 
-            if constexpr (STEP_MODE != 2 && j == 0) issue_p3_b(na, nb, nxt_off);
+            if constexpr (STEP_MODE != 2 && j == 0) issue_p3_b(ng, nxt_off);
 #pragma unroll
             for (int i = 0; i < 4; ++i) { vv_c[i] = vv_n[i]; hi_c[i] = hi_n[i]; }
             bp0_c = bp0_n; bp1_c = bp1_n;
@@ -648,15 +700,13 @@ __global__ void __launch_bounds__(256, 2) xswz_64x64_scan(
         prev[3][3] = r256_tri_end_f2i(tp1.lo1, hi_c[3], prev[3][3], tp1.e1, tp1.sc1);
     };
 
-    const uint8_t* next_a = base_a + STRIDE_XSWZ_A;
-    const uint8_t* next_b = base_b + STRIDE_XSWZ_B32;
+    const uint8_t* next_g = g_base + g_stride;
 #pragma unroll 1
     for (int s = 0; s < 127; ++s) {
-        run_step(JTag<1>{}, s, next_a, next_b);
-        next_a += STRIDE_XSWZ_A;
-        next_b += STRIDE_XSWZ_B32;
+        run_step(JTag<1>{}, s, next_g);
+        next_g += g_stride;
     }
-    run_step(JTag<2>{}, 127, next_a, next_b);
+    run_step(JTag<2>{}, 127, next_g);
     bar_pin_acc ^= uint32_t(bias4[0] ^ bias4[1] ^ bias4[2] ^ bias4[3]);
     if (__builtin_expect(diag != nullptr, 0) && lane == 0u) {
         diag[0] = static_cast<unsigned long long>(bar_pin_acc);
@@ -712,43 +762,35 @@ __global__ void __launch_bounds__(256, 3) xswz_64x32_3cta_scan(
     const uint32_t db0_dp_base = smem_base + XB_BASE_OFF + XB_DP_OFF + 4u * col0;
 
     const unsigned row_a_x = wr * 16u + (lane & 15u);
-    const unsigned qa_x = 32u * row_a_x + (((lane >> 4) << 4) ^ ((row_a_x & 4u) << 2));
+    const uint32_t qa_x0 = smem_base + 32u * row_a_x + (((lane >> 4) << 4) ^ ((row_a_x & 4u) << 2));
     const unsigned col_b_x = wc * 16u + (lane & 7u);
-    const unsigned qb_x = 32u * col_b_x + ((((lane >> 3) & 1u) << 4) ^ ((col_b_x & 4u) << 2));
+    const uint32_t qb_x0 = smem_base + XB_BASE_OFF + 32u * col_b_x + ((((lane >> 3) & 1u) << 4) ^ ((col_b_x & 4u) << 2));
 
     // Pair consecutive CTAs (cta>>1, cta&1) so adjacent waves share exact same L2-resident A tile!
+    // Unified contiguous 16B-only cp.async loader (ONLY 4 LDGSTS.E.128, 1 g_ptr/thread, 0 branches!):
+    //   warps 0..4 (160 thr): A (592x16B = 3*160 + 112, step=2560B)
+    //   warps 5..7 ( 96 thr): B (296x16B = 3*96  +   8, step=1536B)
     const auto tc = v100::single_pass_tile(cta >> 1);
     const unsigned tile_b32 = tc.col * 2u + (cta & 1u);
+    const bool is_b = (tx >= 160u);
+    const unsigned t_ld = is_b ? (tx - 160u) : tx;
+    const uint32_t c_step = is_b ? 1536u : 2560u;
+    const size_t g_stride = is_b ? STRIDE_XSWZ_B32 : STRIDE_XSWZ_A;
+    const bool has_tail = is_b ? (t_ld < 8u) : (t_ld < 112u);
+    const uint8_t* g_base = is_b
+        ? (pack_b32 + size_t(tile_b32) * TILE_BYTES_XB32 + 16u * t_ld)
+        : (pack_a   + size_t(tc.row)   * TILE_BYTES_XA   + 16u * t_ld);
+    const uint32_t s_base = smem_base + (is_b ? XB_BASE_OFF : 0u) + 16u * t_ld;
 
-    const bool is_b = (tx >= 128u);
-    const unsigned t_side = tx & 127u;
-    const unsigned kline = t_side * 16u; // 0..2032
-    const uint8_t* base_a = pack_a   + size_t(tc.row) * TILE_BYTES_XA;
-    const uint8_t* base_b = pack_b32 + size_t(tile_b32) * TILE_BYTES_XB32;
-
-    auto issue_p3_a = [&](const uint8_t* pa, const uint8_t* pb, uint32_t stage_off) {
-        const uint32_t sb = smem_base + stage_off;
-        if (!is_b) {
-            cp_async16_ca(sb + XA_V_OFF + kline, pa + XA_V_OFF + kline);
-            cp_async16_ca(sb + XA_U_OFF + kline, pa + XA_U_OFF + kline);
-        } else {
-            // Contiguous B_v (1024 B) + B_u (1024 B) = 2048 B in ONE cp.async16!
-            cp_async16_ca(sb + XB_BASE_OFF + kline, pb + kline);
-        }
+    auto issue_p3_a = [&](const uint8_t* gp, uint32_t stage_off) {
+        const uint32_t s0 = s_base + stage_off;
+        cp_async16_ca(s0,          gp);
+        cp_async16_ca(s0 + c_step, gp + c_step);
     };
-    auto issue_p3_b = [&](const uint8_t* pa, const uint8_t* pb, uint32_t stage_off) {
-        const uint32_t sb = smem_base + stage_off;
-        if (!is_b) {
-            cp_async16_ca(sb + XA_E5_OFF + kline, pa + XA_E5_OFF + kline);
-            cp_async16_ca(sb + XA_P8_OFF + kline, pa + XA_P8_OFF + kline);
-            if (t_side < 64u) cp_async16_ca(sb + XA_S1_OFF + kline, pa + XA_S1_OFF + kline);
-            else              cp_async4_ca(sb + XA_DP_OFF + 4u * (t_side - 64u), pa + XA_DP_OFF + 4u * (t_side - 64u));
-        } else {
-            // Contiguous B_e5 (1024 B) + B_p8 (1024 B) = 2048 B in ONE cp.async16!
-            cp_async16_ca(sb + XB_BASE_OFF + XB_E5_OFF + kline, pb + XB_E5_OFF + kline);
-            if (t_side < 32u)      cp_async16_ca(sb + XB_BASE_OFF + XB_S1_OFF + kline, pb + XB_S1_OFF + kline);
-            else if (t_side < 64u) cp_async4_ca(sb + XB_BASE_OFF + XB_DP_OFF + 4u * (t_side - 32u), pb + XB_DP_OFF + 4u * (t_side - 32u));
-        }
+    auto issue_p3_b = [&](const uint8_t* gp, uint32_t stage_off) {
+        const uint32_t s0 = s_base + stage_off;
+        cp_async16_ca(s0 + 2u * c_step, gp + 2u * c_step);
+        if (has_tail) cp_async16_ca(s0 + 3u * c_step, gp + 3u * c_step);
         asm volatile("cp.async.commit_group;" ::: "memory");
     };
 
@@ -764,23 +806,25 @@ __global__ void __launch_bounds__(256, 3) xswz_64x32_3cta_scan(
         "}"
         : "=r"(bias4[0]), "=r"(bias4[1]), "=r"(bias4[2]), "=r"(bias4[3]));
 
-    issue_p3_a(base_a, base_b, 0u);
-    issue_p3_b(base_a, base_b, 0u);
+    issue_p3_a(g_base, 0u);
+    issue_p3_b(g_base, 0u);
     asm volatile("cp.async.wait_group 0;" ::: "memory");
     __syncthreads();
 
-    auto run_step = [&](auto step_mode_tag, int s, const uint8_t* na, const uint8_t* nb) {
+    auto run_step = [&](auto step_mode_tag, int s, const uint8_t* ng) {
         constexpr int STEP_MODE = decltype(step_mode_tag)::value;
         const uint32_t cur_off = (s & 1) ? STAGE_BYTES_64X32 : 0u;
         const uint32_t nxt_off = (s & 1) ? 0u : STAGE_BYTES_64X32;
-        const uint32_t sb = smem_base + cur_off;
+        (void)nxt_off;
 
-        const uint32_t av_p = sb + XA_V_OFF + qa_x;
-        const uint32_t au_p = sb + XA_U_OFF + qa_x;
-        const uint32_t bv_p = sb + XB_BASE_OFF + XB_V_OFF + qb_x;
-        const uint32_t bu_p = sb + XB_BASE_OFF + XB_U_OFF + qb_x;
-        const uint32_t e5_a = sb + XA_E5_OFF + qa_x;
-        const uint32_t e5_b = sb + XB_BASE_OFF + XB_E5_OFF + qb_x;
+        const uint32_t qa = qa_x0 + cur_off;
+        const uint32_t qb = qb_x0 + cur_off;
+        const uint32_t av_p = qa + XA_V_OFF;
+        const uint32_t au_p = qa + XA_U_OFF;
+        const uint32_t bv_p = qb + XB_V_OFF;
+        const uint32_t bu_p = qb + XB_U_OFF;
+        const uint32_t e5_a = qa + XA_E5_OFF;
+        const uint32_t e5_b = qb + XB_E5_OFF;
 
         const uint32_t da_p8 = da0_p8_base + cur_off;
         const uint32_t db_p8 = db0_p8_base + cur_off;
@@ -821,13 +865,10 @@ __global__ void __launch_bounds__(256, 3) xswz_64x32_3cta_scan(
             "selp.u32 %0,1,0,f; }"
             : "=r"(any_fb) : "r"(m_tops));
         if (__builtin_expect(any_fb != 0u, 0)) {
-            xswz_patch_slot<COUNT_FB>(da_p8, db_p8, 0u, fb_count, t0);
-            xswz_patch_slot<COUNT_FB>(da_p8, db_p8, 1u, fb_count, t1);
-            xswz_patch_slot<COUNT_FB>(da_p8, db_p8, 2u, fb_count, t2);
-            xswz_patch_slot<COUNT_FB>(da_p8, db_p8, 3u, fb_count, t3);
+            xswz_patch_all_tops4<COUNT_FB>(da_p8, db_p8, fb_count, t0, t1, t2, t3);
         }
 
-        if constexpr (STEP_MODE != 2) issue_p3_a(na, nb, nxt_off);
+        if constexpr (STEP_MODE != 2) issue_p3_a(ng, nxt_off);
 
         // Sequential j=0 then j=1 keeps live registers strictly <= 80 (ZERO spills at 3 CTAs/SM!)
         const AFrag aq0 = v70_a_matrix<0>(av_p);
@@ -857,7 +898,7 @@ __global__ void __launch_bounds__(256, 3) xswz_64x32_3cta_scan(
                          (uint32_t(vv[0]) << 6) + 0x40000000u, hi[0],
                          (uint32_t(vv[1]) << 6) + 0x40000000u, hi[1], d15_bad);
             }
-            if constexpr (STEP_MODE != 2) issue_p3_b(na, nb, nxt_off);
+            if constexpr (STEP_MODE != 2) issue_p3_b(ng, nxt_off);
             {
                 const ExpPlanes ap1 = a2p_load(da_s1 + 128u);
                 xswz_tri(da_p8 + 256u, db_p8, da_dp + 32u, db_dp, db_dp + 4u,
@@ -919,15 +960,13 @@ __global__ void __launch_bounds__(256, 3) xswz_64x32_3cta_scan(
         prev[1][3] = r256_tri_end_f2i(tp1.lo1, hi[3], prev[1][3], tp1.e1, tp1.sc1);
     };
 
-    const uint8_t* next_a = base_a + STRIDE_XSWZ_A;
-    const uint8_t* next_b = base_b + STRIDE_XSWZ_B32;
+    const uint8_t* next_g = g_base + g_stride;
 #pragma unroll 1
     for (int s = 0; s < 127; ++s) {
-        run_step(JTag<1>{}, s, next_a, next_b);
-        next_a += STRIDE_XSWZ_A;
-        next_b += STRIDE_XSWZ_B32;
+        run_step(JTag<1>{}, s, next_g);
+        next_g += g_stride;
     }
-    run_step(JTag<2>{}, 127, next_a, next_b);
+    run_step(JTag<2>{}, 127, next_g);
     bar_pin_acc ^= uint32_t(bias4[0] ^ bias4[1] ^ bias4[2] ^ bias4[3]);
     if (__builtin_expect(diag != nullptr, 0) && lane == 0u) {
         diag[0] = static_cast<unsigned long long>(bar_pin_acc);
@@ -1012,41 +1051,29 @@ __global__ void __launch_bounds__(512, 2) xswz_64x32_w32_scan(
     const uint32_t db0_dp_base = smem_base + XB_BASE_OFF + XB_DP_OFF + 4u * col0;
 
     const unsigned row_a_x = wr * 16u + (lane & 15u);
-    const unsigned qa_x = 32u * row_a_x + (((lane >> 4) << 4) ^ ((row_a_x & 4u) << 2));
+    const uint32_t qa_x0 = smem_base + 32u * row_a_x + (((lane >> 4) << 4) ^ ((row_a_x & 4u) << 2));
     const unsigned col_b_x = wc * 8u + (lane & 7u);
-    const unsigned qb_x = 32u * col_b_x + ((((lane >> 3) & 1u) << 4) ^ ((col_b_x & 4u) << 2));
+    const uint32_t qb_x0 = smem_base + XB_BASE_OFF + 32u * col_b_x + ((((lane >> 3) & 1u) << 4) ^ ((col_b_x & 4u) << 2));
 
+    // Unified contiguous 16B-only cp.async loader (ONLY 2 LDGSTS.E.128, 1 g_ptr/thread, 0 branches!):
+    //   warps  0.. 9 (320 thr): A (592x16B = 1*320 + 272, step=5120B)
+    //   warps 10..15 (192 thr): B (296x16B = 1*192 + 104, step=3072B)
     const auto tc = v100::single_pass_tile(cta >> 1);
     const unsigned tile_b32 = tc.col * 2u + (cta & 1u);
-    const uint8_t* base_a = pack_a   + size_t(tc.row) * TILE_BYTES_XA;
-    const uint8_t* base_b = pack_b32 + size_t(tile_b32) * TILE_BYTES_XB32;
+    const bool is_b = (tx >= 320u);
+    const unsigned t_ld = is_b ? (tx - 320u) : tx;
+    const uint32_t c_step = is_b ? 3072u : 5120u;
+    const size_t g_stride = is_b ? STRIDE_XSWZ_B32 : STRIDE_XSWZ_A;
+    const bool has_tail = is_b ? (t_ld < 104u) : (t_ld < 272u);
+    const uint8_t* g_base = is_b
+        ? (pack_b32 + size_t(tile_b32) * TILE_BYTES_XB32 + 16u * t_ld)
+        : (pack_a   + size_t(tc.row)   * TILE_BYTES_XA   + 16u * t_ld);
+    const uint32_t s_base = smem_base + (is_b ? XB_BASE_OFF : 0u) + 16u * t_ld;
 
-    // Warp-uniform 512-thread loader: at most 2 cp.async per thread, 0 intra-warp divergence!
-    auto issue_stage = [&](const uint8_t* pa, const uint8_t* pb, uint32_t stage_off) {
-        const uint32_t sb = smem_base + stage_off;
-        if (tx < 128u) {
-            const unsigned k = tx * 16u;
-            cp_async16_ca(sb + XA_V_OFF + k, pa + XA_V_OFF + k);
-            cp_async16_ca(sb + XA_U_OFF + k, pa + XA_U_OFF + k);
-        } else if (tx < 256u) {
-            const unsigned k = (tx - 128u) * 16u;
-            cp_async16_ca(sb + XA_E5_OFF + k, pa + XA_E5_OFF + k);
-            cp_async16_ca(sb + XA_P8_OFF + k, pa + XA_P8_OFF + k);
-        } else if (tx < 384u) {
-            const unsigned k = (tx - 256u) * 16u;
-            cp_async16_ca(sb + XB_BASE_OFF + k,             pb + k);
-            cp_async16_ca(sb + XB_BASE_OFF + XB_E5_OFF + k, pb + XB_E5_OFF + k);
-        } else if (tx < 448u) {
-            const unsigned k = (tx - 384u) * 16u;
-            cp_async16_ca(sb + XA_S1_OFF + k, pa + XA_S1_OFF + k);
-        } else if (tx < 480u) {
-            const unsigned k = (tx - 448u) * 16u;
-            cp_async16_ca(sb + XB_BASE_OFF + XB_S1_OFF + k, pb + XB_S1_OFF + k);
-        } else {
-            const unsigned u = tx - 480u; // 0..31
-            cp_async8_ca(sb + XA_DP_OFF + 8u * u,             pa + XA_DP_OFF + 8u * u);
-            cp_async4_ca(sb + XB_BASE_OFF + XB_DP_OFF + 4u * u, pb + XB_DP_OFF + 4u * u);
-        }
+    auto issue_stage = [&](const uint8_t* gp, uint32_t stage_off) {
+        const uint32_t s0 = s_base + stage_off;
+        cp_async16_ca(s0, gp);
+        if (has_tail) cp_async16_ca(s0 + c_step, gp + c_step);
         asm volatile("cp.async.commit_group;" ::: "memory");
     };
 
@@ -1062,16 +1089,18 @@ __global__ void __launch_bounds__(512, 2) xswz_64x32_w32_scan(
         "}"
         : "=r"(bias4[0]), "=r"(bias4[1]), "=r"(bias4[2]), "=r"(bias4[3]));
 
-    issue_stage(base_a, base_b, 0u);
+    issue_stage(g_base, 0u);
     asm volatile("cp.async.wait_group 0;" ::: "memory");
     __syncthreads();
 
-    auto run_step = [&](auto step_mode_tag, int s, const uint8_t* na, const uint8_t* nb) {
+    auto run_step = [&](auto step_mode_tag, int s, const uint8_t* ng) {
         constexpr int STEP_MODE = decltype(step_mode_tag)::value;
         const uint32_t cur_off = (s & 1) ? STAGE_BYTES_64X32 : 0u;
         const uint32_t nxt_off = (s & 1) ? 0u : STAGE_BYTES_64X32;
-        const uint32_t sb = smem_base + cur_off;
+        (void)nxt_off;
 
+        const uint32_t qa = qa_x0 + cur_off;
+        const uint32_t qb = qb_x0 + cur_off;
         const uint32_t da_p8 = da0_p8_base + cur_off;
         const uint32_t db_p8 = db0_p8_base + cur_off;
         const uint32_t da_s1 = da0_s1_base + cur_off;
@@ -1087,8 +1116,8 @@ __global__ void __launch_bounds__(512, 2) xswz_64x32_w32_scan(
         uint32_t t0, t1;
         {
             float a[4] = {};
-            const AFrag a_e5 = v70_a_matrix<0>(sb + XA_E5_OFF + qa_x);
-            e5m2_qmma(a_e5, bsingle(sb + XB_BASE_OFF + XB_E5_OFF + qb_x), a);
+            const AFrag a_e5 = v70_a_matrix<0>(qa + XA_E5_OFF);
+            e5m2_qmma(a_e5, bsingle(qb + XB_E5_OFF), a);
             asm("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(t0) : "r"(__float_as_uint(a[0])), "r"(__float_as_uint(a[1])));
             asm("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(t1) : "r"(__float_as_uint(a[2])), "r"(__float_as_uint(a[3])));
         }
@@ -1103,20 +1132,19 @@ __global__ void __launch_bounds__(512, 2) xswz_64x32_w32_scan(
             "selp.u32 %0,1,0,f; }"
             : "=r"(any_fb) : "r"(m_tops));
         if (__builtin_expect(any_fb != 0u, 0)) {
-            xswz_patch_slot<COUNT_FB>(da_p8, db_p8, 0u, fb_count, t0);
-            xswz_patch_slot<COUNT_FB>(da_p8, db_p8, 1u, fb_count, t1);
+            xswz_patch_all_tops2<COUNT_FB>(da_p8, db_p8, fb_count, t0, t1);
         }
 
         // Issue next stage prefetch early (only 2 cp.async/thread!)
-        if constexpr (STEP_MODE != 2) issue_stage(na, nb, nxt_off);
+        if constexpr (STEP_MODE != 2) issue_stage(ng, nxt_off);
 
         int vv[4] = {}, uu[4] = {}, cr[4];
         {
-            const AFrag aq0 = v70_a_matrix<0>(sb + XA_V_OFF + qa_x);
-            const BFrag bv  = bsingle(sb + XB_BASE_OFF + XB_V_OFF + qb_x);
+            const AFrag aq0 = v70_a_matrix<0>(qa + XA_V_OFF);
+            const BFrag bv  = bsingle(qb + XB_V_OFF);
             adj_mma8(aq0, bv, vv);
-            const AFrag aq1 = v70_a_matrix<0>(sb + XA_U_OFF + qa_x);
-            const BFrag bu  = bsingle(sb + XB_BASE_OFF + XB_U_OFF + qb_x);
+            const AFrag aq1 = v70_a_matrix<0>(qa + XA_U_OFF);
+            const BFrag bu  = bsingle(qb + XB_U_OFF);
             adj_mma8(aq1, bu, uu);
             adj_mma8_seed(aq1, bv, cr, bias4);
             adj_mma8(aq0, bu, cr);
@@ -1160,15 +1188,13 @@ __global__ void __launch_bounds__(512, 2) xswz_64x32_w32_scan(
         prev[0][3] = r256_tri_end_f2i(tp1.lo1, hi[3], prev[0][3], tp1.e1, tp1.sc1);
     };
 
-    const uint8_t* next_a = base_a + STRIDE_XSWZ_A;
-    const uint8_t* next_b = base_b + STRIDE_XSWZ_B32;
+    const uint8_t* next_g = g_base + g_stride;
 #pragma unroll 1
     for (int s = 0; s < 127; ++s) {
-        run_step(JTag<1>{}, s, next_a, next_b);
-        next_a += STRIDE_XSWZ_A;
-        next_b += STRIDE_XSWZ_B32;
+        run_step(JTag<1>{}, s, next_g);
+        next_g += g_stride;
     }
-    run_step(JTag<2>{}, 127, next_a, next_b);
+    run_step(JTag<2>{}, 127, next_g);
     bar_pin_acc ^= uint32_t(bias4[0] ^ bias4[1] ^ bias4[2] ^ bias4[3]);
     if (__builtin_expect(diag != nullptr, 0) && lane == 0u) {
         diag[0] = static_cast<unsigned long long>(bar_pin_acc);
