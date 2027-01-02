@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: ISC
 // Included inside namespace v122::r256 after Astra-R256.cuh.
 //
-// Astra-Prime v1 — Zero-ILV Scoreboard-Clean + L2::128B + Compact 31i Replay + Clean EB8/Merged-Stage Sweep
+// Astra-Prime v3 — Scoreboard-Clean L2::128B + Pure-Subtraction + 31i do-while Replay + Merged-Stage / EB8 Sweep
 // on Frozen R256_EB6 Geometry (64x64, 256 thr, 2 CTAs/SM, 38,400 B SMEM, 0 spill, 0 LDL, 0 LDG):
-//   Fixes both Astra-Cut v5 regressions (eliminates ILV -> hot_wm <= 35, keeps da/db_p8_32 hoisted -> replay <= 31i)
-//   while locking in every verified win (L2::128B +1.11%, deferred sc -6 IMAD.MOV.U32, panel_base+2048 -5 INT32,
-//   hidden any_fb 26-cyc VOTE stall, 2-pre-inst @P/@!P LDS.U8 replay):
-//   1. ASTRA_R256_P128B      (EB8=0, MERGE_STAGE=0): EB6 + L2::128B + pure subtraction + 31i replay + zero ILV
-//   2. ASTRA_R256_P128B_EB8  (EB8=1, MERGE_STAGE=0): Arm 1 + clean EB8 (8 accs behind BAR.SYNC, 0 JMAX, 24 live regs)
-//   3. ASTRA_R256_P128B_EB8M (EB8=1, MERGE_STAGE=1): Arm 2 + single-burst issue_stage_all (-3 @!PT LDS, early prefetch)
+//   1. ASTRA_R256_P128B      (EB8=0, MERGE_STAGE=0): Verbatim R256_EB6 schedule + L2::128B + panel_base+2048 + 31i do-while replay
+//   2. ASTRA_R256_P128B_M1   (EB8=0, MERGE_STAGE=1): Arm 1 + merged single-burst issue_stage_all (-3 @!PT LDS, LSU=35)
+//   3. ASTRA_R256_P128B_EB8M (EB8=1, MERGE_STAGE=1): Arm 2 + clean EB8 (8 accs behind BAR.SYNC, deferred sc, BAR_AFT=82)
 #pragma once
 
 __device__ __forceinline__ void prime_cp_async16_128b(uint32_t smem_ptr, const void* gmem_ptr) {
@@ -16,68 +13,65 @@ __device__ __forceinline__ void prime_cp_async16_128b(uint32_t smem_ptr, const v
                  :: "r"(smem_ptr), "l"(gmem_ptr) : "memory");
 }
 
-// Compact SMEM one-hot replay (2 pre-loop + 29 inner = 31i, strictly < R256 33.0i and < 82.2 stalls):
-//   - Pre-loop: ONLY m0 = r0|ta, m1 = r1|ta (u is reused from hot LOP3; OA/OB/OB+1040 folded into LDS.U8 imm!)
-//   - Inner: aptr/bptr depend ONLY on idx (not choose), dual-predicated LDS.U8 fires immediately,
-//     mask/do_add hidden inside 24-cyc LDS shadow, 4-inst post-p tail.
+// Compact SMEM one-hot replay using C++ do-while (3 pre + 28 inner = 31.0i, strictly < R256 33.0i & 82.2st):
+//   - Eliminates both pre-loop b_lo/b_hi IADD3s AND inner SEL bbase by folding OA/OB/OB+1040 into LDS.U8 imm!
+//   - Keeps C++ do-while so ptxas freely floats pre-barrier F2I/tri_end across j=2 IMMAs (hot_wm <= 35, hot_stalls < 1103!).
 template<uint32_t OA, uint32_t OB>
 __device__ __forceinline__ void d14_onehot_u_prime(
     uint32_t da_p8_32, uint32_t db_p8_32,
     uint32_t ta, uint32_t tb0, uint32_t tb1,
     uint32_t sx0, uint32_t sx1,
     uint32_t clip0, uint32_t clip1,
-    uint32_t u, uint32_t& m0, uint32_t& m1, uint32_t& lo0, uint32_t& lo1) {
+    uint32_t& m0, uint32_t& m1, uint32_t& lo0, uint32_t& lo1) {
     constexpr uint32_t OB_HI = OB + 1040u;
-    asm volatile(
-        "{\n\t"
-        ".reg .pred choose, tiny, neg, do_add, again;\n\t"
-        ".reg .u32 idx, bit, aptr, bptr, xa, xb;\n\t"
-        ".reg .u32 mask, tm, sb, ea, eb, ma, mb, sh, p, z;\n\t"
-        "L_prime_rep_%=:\n\t"
-        "bfind.u32 idx, %4;\n\t"
-        "setp.gt.u32 choose, %1, %0;\n\t"
-        "add.u32 aptr, %5, idx;\n\t"
-        "add.u32 bptr, %6, idx;\n\t"
-        "ld.shared.u8 xa, [aptr+%14];\n\t"
-        "@!choose ld.shared.u8 xb, [bptr+%15];\n\t"
-        "@choose  ld.shared.u8 xb, [bptr+%16];\n\t"
-        "bmsk.clamp.b32 bit, idx, 1;\n\t"
-        "@choose  xor.b32 %1, %1, bit;\n\t"
-        "@!choose xor.b32 %0, %0, bit;\n\t"
-        "or.b32 %4, %0, %1;\n\t"
-        "setp.ne.u32 again, %4, 0;\n\t"
-        "selp.b32 mask, %13, %12, choose;\n\t"
-        "selp.b32 tm, %9, %8, choose;\n\t"
-        "lop3.b32 tm, tm, %7, bit, 0xa8;\n\t"
-        "setp.ne.u32 tiny, tm, 0;\n\t"
-        "selp.b32 sb, %11, %10, choose;\n\t"
-        "and.b32 sb, sb, bit;\n\t"
-        "setp.ne.u32 neg, sb, 0;\n\t"
-        "@tiny not.b32 mask, mask;\n\t"
-        "xor.pred do_add, tiny, neg;\n\t"
-        "shr.u32 ea, xa, 4;\n\t"
-        "shr.u32 eb, xb, 4;\n\t"
-        "add.u32 sh, ea, eb;\n\t"
-        "and.b32 ma, xa, 15;\n\t"
-        "and.b32 mb, xb, 15;\n\t"
-        "mul.lo.u32 p, ma, mb;\n\t"
-        "shl.b32 p, p, sh;\n\t"
-        "and.b32 z, p, mask;\n\t"
-        "@!do_add neg.s32 z, z;\n\t"
-        "@choose  add.u32 %3, %3, z;\n\t"
-        "@!choose add.u32 %2, %2, z;\n\t"
-        "@again bra L_prime_rep_%=;\n\t"
-        "}"
-        : "+r"(m0), "+r"(m1), "+r"(lo0), "+r"(lo1), "+r"(u)
-        : "r"(da_p8_32), "r"(db_p8_32),
-          "r"(ta), "r"(tb0), "r"(tb1),
-          "r"(sx0), "r"(sx1),
-          "r"(clip0), "r"(clip1),
-          "n"(OA), "n"(OB), "n"(OB_HI)
-        : "memory");
+    uint32_t u = m0 | m1;
+    do {
+        asm volatile(
+            "{\n\t"
+            ".reg .pred choose,tiny,neg;\n\t"
+            ".reg .u32 clip,idx,bit,aptr,bptr,xa,xb,ea,eb,ma,mb,sh,p,z,tm,sb;\n\t"
+            "bfind.u32 idx,%4;\n\t"
+            "setp.gt.u32 choose,%1,%0;\n\t"
+            "add.u32 aptr,%5,idx;\n\t"
+            "add.u32 bptr,%6,idx;\n\t"
+            "ld.shared.u8 xa,[aptr+%14];\n\t"
+            "@!choose ld.shared.u8 xb,[bptr+%15];\n\t"
+            "@choose  ld.shared.u8 xb,[bptr+%16];\n\t"
+            "bmsk.clamp.b32 bit,idx,1;\n\t"
+            "@choose  xor.b32 %1,%1,bit;\n\t"
+            "@!choose xor.b32 %0,%0,bit;\n\t"
+            "selp.b32 clip,%13,%12,choose;\n\t"
+            "selp.b32 tm,%9,%8,choose;\n\t"
+            "lop3.b32 tm,tm,%7,bit,0xa8;\n\t"
+            "setp.ne.u32 tiny,tm,0;\n\t"
+            "selp.b32 sb,%11,%10,choose;\n\t"
+            "and.b32 sb,sb,bit;\n\t"
+            "setp.ne.u32 neg,sb,0;\n\t"
+            "shr.u32 ea,xa,4;\n\t"
+            "shr.u32 eb,xb,4;\n\t"
+            "add.u32 sh,ea,eb;\n\t"
+            "and.b32 ma,xa,15;\n\t"
+            "and.b32 mb,xb,15;\n\t"
+            "mul.lo.u32 p,ma,mb;\n\t"
+            "shl.b32 p,p,sh;\n\t"
+            "lop3.b32 z,p,clip,0,0x30;\n\t"
+            "@!tiny sub.u32 z,z,p;\n\t"
+            "@neg neg.s32 z,z;\n\t"
+            "@choose  add.u32 %3,%3,z;\n\t"
+            "@!choose add.u32 %2,%2,z;\n\t"
+            "or.b32 %4,%0,%1;\n\t"
+            "}"
+            : "+r"(m0), "+r"(m1), "+r"(lo0), "+r"(lo1), "+r"(u)
+            : "r"(da_p8_32), "r"(db_p8_32),
+              "r"(ta), "r"(tb0), "r"(tb1),
+              "r"(sx0), "r"(sx1),
+              "r"(clip0), "r"(clip1),
+              "n"(OA), "n"(OB), "n"(OB_HI)
+            : "memory");
+    } while (u != 0u);
 }
 
-// Deferred-sc tri_end: computes sc = (e<<23)+0xf3800000 after BAR.SYNC (-6 IMAD.MOV.U32, enables 24-reg EB8!)
+// Deferred-sc tri_end (used only in EB8 mode so 4 deferred pairs stay in 24 live regs, 0 spill).
 __device__ __forceinline__ uint32_t prime_tri_end_from_e(
     uint32_t lo_u, int32_t hi_b, uint32_t p_old, uint32_t e) {
     uint32_t sc;
@@ -93,10 +87,10 @@ struct PrimePending {
 
 struct PrimePendingLite {
     uint32_t lo0, lo1;
-    uint32_t e0, e1;
+    uint32_t e0, e1, sc0, sc1;
 };
 
-template<uint32_t OA, uint32_t OB, bool DEFER_SC>
+template<uint32_t OA, uint32_t OB, bool DEFER_F2I, bool DEFER_SC>
 __device__ __forceinline__ PrimePending prime_tri_pre(
     bool early_hi,
     uint32_t da_p8_32, uint32_t db_p8_32,
@@ -126,11 +120,11 @@ __device__ __forceinline__ PrimePending prime_tri_pre(
         asm("mad.lo.u32 %0, %1, 0x00800000, 0xf3800000;" : "=r"(sc1) : "r"(e1));
     }
     asm("bmsk.wrap.b32 %0,0,%1;" : "=r"(clip0) : "r"(e0));
-    if constexpr (!DEFER_SC) {
+    if constexpr (!DEFER_F2I) {
         asm("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre0) : "f"(__uint_as_float(p0 - sc0 - 0x40800000u)));
     }
     asm("bmsk.wrap.b32 %0,0,%1;" : "=r"(clip1) : "r"(e1));
-    if constexpr (!DEFER_SC) {
+    if constexpr (!DEFER_F2I) {
         asm("cvt.rzi.s32.f32 %0,%1;" : "=r"(pre1) : "f"(__uint_as_float(p1 - sc1 - 0x40800000u)));
     }
 
@@ -145,16 +139,14 @@ __device__ __forceinline__ PrimePending prime_tri_pre(
     lo0 = uint32_t(lo0_s);
     lo1 = uint32_t(lo1_s);
 
-    // Pure native C++ gate -> 1 hot LOP3.LUT P, RZ, r0, r1, ta, 0xfe (0 duplicate hot LOP3!)
     if (__builtin_expect((r0 | r1 | ta) != 0u, 0)) {
         uint32_t ta_cold = ta;
         asm("" : "+r"(ta_cold));
         r0 |= ta_cold;
         r1 |= ta_cold;
-        const uint32_t u = r0 | r1;
         d14_onehot_u_prime<OA, OB>(da_p8_32, db_p8_32,
                                    ta_cold, tb0, tb1, sx0, sx1,
-                                   clip0, clip1, u, r0, r1, lo0, lo1);
+                                   clip0, clip1, r0, r1, lo0, lo1);
     }
     return PrimePending{lo0, lo1, pre0, pre1, e0, e1, sc0, sc1};
 }
@@ -169,7 +161,7 @@ __device__ __forceinline__ void prime_tri(
     uint32_t tops, uint32_t& p0, uint32_t& p1,
     uint32_t lo0, int32_t hi0, uint32_t lo1, int32_t hi1,
     uint32_t& d15_bad) {
-    const PrimePending tp = prime_tri_pre<OA, OB, false>(
+    const PrimePending tp = prime_tri_pre<OA, OB, false, false>(
         early_hi, da_p8_32, db_p8_32, da_dp, db_dp0, db_dp1,
         ap, bp0, bp1, ta, tb0, tb1, tops, p0, p1, lo0, hi0, lo1, hi1, d15_bad);
     p0 = r256_tri_end_i32(tp.lo0, hi0, tp.pre0, tp.e0, tp.sc0);
@@ -177,10 +169,10 @@ __device__ __forceinline__ void prime_tri(
 }
 
 // =========================================================================
-// Astra-Prime v2 2-CTA DB Scan Kernel (64x64, 256 thr, 38,400 B SMEM, 2 CTAs/SM)
-//   - <0, 0>: ASTRA_R256_P128B      (EB6 + L2::128B + pure subtraction + 32i replay + ZERO ILV)
+// Astra-Prime v3 2-CTA DB Scan Kernel (64x64, 256 thr, 38,400 B SMEM, 2 CTAs/SM)
+//   - <0, 0>: ASTRA_R256_P128B      (EB6 + L2::128B + panel_base+2048 + 31i do-while replay, verbatim R256 sc)
 //   - <0, 1>: ASTRA_R256_P128B_M1   (EB6 + L2::128B + single-burst issue_stage_all, -3 @!PT LDS)
-//   - <1, 1>: ASTRA_R256_P128B_EB8M (EB8 + L2::128B + single-burst issue_stage_all, BAR_AFT=82)
+//   - <1, 1>: ASTRA_R256_P128B_EB8M (EB8 + L2::128B + single-burst issue_stage_all, deferred sc, BAR_AFT=82)
 // =========================================================================
 template<int EB8_MODE, int MERGE_STAGE, bool COUNT_FB>
 __global__ void __launch_bounds__(256, 2) prime_scan_db2cta(
@@ -195,6 +187,7 @@ __global__ void __launch_bounds__(256, 2) prime_scan_db2cta(
     unsigned long long* __restrict__ diag) {
 
     extern __shared__ __align__(128) uint8_t dyn_smem[];
+    constexpr bool DEFER_SC = (EB8_MODE >= 1);
     const unsigned cta = blockIdx.x;
     if (cta >= 4000u) return;
     const unsigned tx = threadIdx.x;
@@ -285,7 +278,6 @@ __global__ void __launch_bounds__(256, 2) prime_scan_db2cta(
         (void)nxt_off;
         const uint32_t enc_b = smem_base + cur_off;
         const uint32_t av = enc_b + qa, bv = enc_b + 4160u + qb;
-        // Keep da_p8_32 / db_p8_32 hoisted like R256_EB6 -> ZERO cold IADD3 bloat in replay!
         const uint32_t da_p8_32 = da0_p8_32 + cur_off;
         const uint32_t db_p8_32 = db0_p8_32 + cur_off;
         const uint32_t da_s1 = da0_s1_base + cur_off;
@@ -308,7 +300,6 @@ __global__ void __launch_bounds__(256, 2) prime_scan_db2cta(
             asm("prmt.b32 %0,%1,%2,0x7f3b;" : "=r"(p_hi) : "r"(__float_as_uint(a[2])), "r"(__float_as_uint(a[3])));
         };
 
-        // Verbatim R256_EB6 QMMA/IMMA + any_fb + S1/prefetch prologue (keeps hot_wm <= 35 & low stalls!)
         aq[0] = v70_a_matrix<0>(av);
         const BFrag bv0 = bsingle(bv);
         run_e5(0, t0, t1);
@@ -363,7 +354,6 @@ __global__ void __launch_bounds__(256, 2) prime_scan_db2cta(
         PrimePendingLite tp_j2r1{};
         int hi_j2r1_0 = 0, hi_j2r1_1 = 0;
 
-        // Verbatim R256_EB6 step_pipe ordering: ZERO ILV, ALL 4 IMMAs run BEFORE r=1 replay!
         auto step_pipe = [&](auto jtag) {
             constexpr int j = decltype(jtag)::value;
             constexpr uint32_t OB = unsigned(j) * 128u;
@@ -379,13 +369,13 @@ __global__ void __launch_bounds__(256, 2) prime_scan_db2cta(
             const uint32_t dp_b1 = dp_b0 + 4u;
 
             if constexpr (EB8_MODE >= 1 && j == 2) {
-                const PrimePending tp0 = prime_tri_pre<0u, OB, true>(
+                const PrimePending tp0 = prime_tri_pre<0u, OB, true, DEFER_SC>(
                     false, da_p8_32, db_p8_32, da_dp, dp_b0, dp_b1,
                     ap0_h, bp0_c, bp1_c, ta0_h, tb0, tb1, pair0,
                     prev[2][0], prev[2][1],
                     (uint32_t(vv_c[0]) << 6) + 0x40000000u, hi_c[0],
                     (uint32_t(vv_c[1]) << 6) + 0x40000000u, hi_c[1], d15_bad);
-                tp_j2r0 = PrimePendingLite{tp0.lo0, tp0.lo1, tp0.e0, tp0.e1};
+                tp_j2r0 = PrimePendingLite{tp0.lo0, tp0.lo1, tp0.e0, tp0.e1, tp0.sc0, tp0.sc1};
                 hi_j2r0_0 = hi_c[0];
                 hi_j2r0_1 = hi_c[1];
             } else {
@@ -397,7 +387,6 @@ __global__ void __launch_bounds__(256, 2) prime_scan_db2cta(
                     (uint32_t(vv_c[1]) << 6) + 0x40000000u, hi_c[1], d15_bad);
             }
 
-            // Compute next j+1 4-IMMA slice BEFORE r=1 replay (exact R256_EB6 schedule!)
             const BFrag bv_n = bsingle(bv + 128u * unsigned(j + 1));
             const BFrag bu_n = bsingle(bv + 32u + 128u * unsigned(j + 1));
             adj_mma8(aq[0], bv_n, vv_n);
@@ -411,13 +400,13 @@ __global__ void __launch_bounds__(256, 2) prime_scan_db2cta(
             bp1_n = a2p_load(db_s1 + unsigned(j + 1) * 128u + 16u);
 
             if constexpr (j == 2) {
-                const PrimePending tp1 = prime_tri_pre<128u, OB, true>(
+                const PrimePending tp1 = prime_tri_pre<128u, OB, true, DEFER_SC>(
                     false, da_p8_32, db_p8_32, da_dp + 32u, dp_b0, dp_b1,
                     ap1_h, bp0_c, bp1_c, ta1_h, tb0, tb1, pair1,
                     prev[2][2], prev[2][3],
                     (uint32_t(vv_c[2]) << 6) + 0x40000000u, hi_c[2],
                     (uint32_t(vv_c[3]) << 6) + 0x40000000u, hi_c[3], d15_bad);
-                tp_j2r1 = PrimePendingLite{tp1.lo0, tp1.lo1, tp1.e0, tp1.e1};
+                tp_j2r1 = PrimePendingLite{tp1.lo0, tp1.lo1, tp1.e0, tp1.e1, tp1.sc0, tp1.sc1};
                 hi_j2r1_0 = hi_c[2];
                 hi_j2r1_1 = hi_c[3];
             } else {
@@ -447,13 +436,13 @@ __global__ void __launch_bounds__(256, 2) prime_scan_db2cta(
         const uint32_t tb1 = bp1_c.b[2];
         const uint32_t dp_b0 = db_dp + 96u;
         const uint32_t dp_b1 = dp_b0 + 4u;
-        const PrimePending tp0 = prime_tri_pre<0u, 384u, true>(
+        const PrimePending tp0 = prime_tri_pre<0u, 384u, true, DEFER_SC>(
             false, da_p8_32, db_p8_32, da_dp, dp_b0, dp_b1,
             ap0_h, bp0_c, bp1_c, ta0_h, tb0, tb1, t6,
             prev[3][0], prev[3][1],
             (uint32_t(vv_c[0]) << 6) + 0x40000000u, hi_c[0],
             (uint32_t(vv_c[1]) << 6) + 0x40000000u, hi_c[1], d15_bad);
-        const PrimePending tp1 = prime_tri_pre<128u, 384u, true>(
+        const PrimePending tp1 = prime_tri_pre<128u, 384u, true, DEFER_SC>(
             false, da_p8_32, db_p8_32, da_dp + 32u, dp_b0, dp_b1,
             ap1_h, bp0_c, bp1_c, ta1_h, tb0, tb1, t7,
             prev[3][2], prev[3][3],
@@ -468,16 +457,23 @@ __global__ void __launch_bounds__(256, 2) prime_scan_db2cta(
             bar_pin_acc ^= clk_u;
         }
 
-        if constexpr (EB8_MODE >= 1) {
+        if constexpr (DEFER_SC) {
             prev[2][0] = prime_tri_end_from_e(tp_j2r0.lo0, hi_j2r0_0, prev[2][0], tp_j2r0.e0);
             prev[2][1] = prime_tri_end_from_e(tp_j2r0.lo1, hi_j2r0_1, prev[2][1], tp_j2r0.e1);
+            prev[2][2] = prime_tri_end_from_e(tp_j2r1.lo0, hi_j2r1_0, prev[2][2], tp_j2r1.e0);
+            prev[2][3] = prime_tri_end_from_e(tp_j2r1.lo1, hi_j2r1_1, prev[2][3], tp_j2r1.e1);
+            prev[3][0] = prime_tri_end_from_e(tp0.lo0, hi_c[0], prev[3][0], tp0.e0);
+            prev[3][1] = prime_tri_end_from_e(tp0.lo1, hi_c[1], prev[3][1], tp0.e1);
+            prev[3][2] = prime_tri_end_from_e(tp1.lo0, hi_c[2], prev[3][2], tp1.e0);
+            prev[3][3] = prime_tri_end_from_e(tp1.lo1, hi_c[3], prev[3][3], tp1.e1);
+        } else {
+            prev[2][2] = r256_tri_end_f2i(tp_j2r1.lo0, hi_j2r1_0, prev[2][2], tp_j2r1.e0, tp_j2r1.sc0);
+            prev[2][3] = r256_tri_end_f2i(tp_j2r1.lo1, hi_j2r1_1, prev[2][3], tp_j2r1.e1, tp_j2r1.sc1);
+            prev[3][0] = r256_tri_end_f2i(tp0.lo0, hi_c[0], prev[3][0], tp0.e0, tp0.sc0);
+            prev[3][1] = r256_tri_end_f2i(tp0.lo1, hi_c[1], prev[3][1], tp0.e1, tp0.sc1);
+            prev[3][2] = r256_tri_end_f2i(tp1.lo0, hi_c[2], prev[3][2], tp1.e0, tp1.sc0);
+            prev[3][3] = r256_tri_end_f2i(tp1.lo1, hi_c[3], prev[3][3], tp1.e1, tp1.sc1);
         }
-        prev[2][2] = prime_tri_end_from_e(tp_j2r1.lo0, hi_j2r1_0, prev[2][2], tp_j2r1.e0);
-        prev[2][3] = prime_tri_end_from_e(tp_j2r1.lo1, hi_j2r1_1, prev[2][3], tp_j2r1.e1);
-        prev[3][0] = prime_tri_end_from_e(tp0.lo0, hi_c[0], prev[3][0], tp0.e0);
-        prev[3][1] = prime_tri_end_from_e(tp0.lo1, hi_c[1], prev[3][1], tp0.e1);
-        prev[3][2] = prime_tri_end_from_e(tp1.lo0, hi_c[2], prev[3][2], tp1.e0);
-        prev[3][3] = prime_tri_end_from_e(tp1.lo1, hi_c[3], prev[3][3], tp1.e1);
     };
 
     const uint8_t* next_ptr = panel_base + STRIDE_R256;

@@ -57,18 +57,15 @@ __global__ void prime_ptx_probe(int32_t* out_ok) {
                                      clip0, clip1, r0a, r1a, lo0a, lo1a);
         }
 
-        uint32_t r0b = m0_init, r1b = m1_init;
+        uint32_t r0b = m0_init | ta, r1b = m1_init | ta;
         uint32_t lo0b = 0x40000000u, lo1b = 0x40000000u;
-        const uint32_t u = r0b | r1b | ta;
-        if (u) {
-            r0b |= ta;
-            r1b |= ta;
+        if (r0b | r1b) {
             if (hi_off) {
                 v122::r256::d14_onehot_u_prime<128u, 384u>(da + 32u, db + 32u, ta, tb0, tb1, sx0, sx1,
-                                                           clip0, clip1, u, r0b, r1b, lo0b, lo1b);
+                                                           clip0, clip1, r0b, r1b, lo0b, lo1b);
             } else {
                 v122::r256::d14_onehot_u_prime<0u, 0u>(da + 32u, db + 32u, ta, tb0, tb1, sx0, sx1,
-                                                       clip0, clip1, u, r0b, r1b, lo0b, lo1b);
+                                                       clip0, clip1, r0b, r1b, lo0b, lo1b);
             }
         }
         if (lo0a != lo0b || lo1a != lo1b || r0a != r0b || r1a != r1b) ok = 0;
