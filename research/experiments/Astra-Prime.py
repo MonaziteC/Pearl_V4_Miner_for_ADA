@@ -23,9 +23,9 @@ once = r256['once']
 
 def kernels(s):
     s = once(s, 'ARM_R256_NOP8_EB4 = 14,',
-             'ARM_R256_NOP8_EB4 = 14, ARM_R256_P128B = 15, ARM_R256_P128B_EB8 = 16, ARM_R256_P128B_EB8M = 17,')
+             'ARM_R256_NOP8_EB4 = 14, ARM_R256_P128B = 15, ARM_R256_P128B_M1 = 16, ARM_R256_P128B_EB8M = 17,')
     s = once(s, 'inline bool uses_r256(Arm arm) { return arm == ARM_R256_EB6 || arm == ARM_R256_EB4 || arm == ARM_R256_NOP8_EB6 || arm == ARM_R256_NOP8_EB4; }',
-             'inline bool uses_prime(Arm arm) { return arm == ARM_R256_P128B || arm == ARM_R256_P128B_EB8 || arm == ARM_R256_P128B_EB8M; }\n'
+             'inline bool uses_prime(Arm arm) { return arm == ARM_R256_P128B || arm == ARM_R256_P128B_M1 || arm == ARM_R256_P128B_EB8M; }\n'
              'inline bool uses_r256(Arm arm) { return arm == ARM_R256_EB6 || arm == ARM_R256_EB4 || arm == ARM_R256_NOP8_EB6 || arm == ARM_R256_NOP8_EB4 || uses_prime(arm); }')
     return once(s, '#include "Astra-R256.cuh"',
                 '#include "Astra-R256.cuh"\n#include "Astra-Prime.cuh"')
@@ -35,7 +35,7 @@ def live(s):
     tag = '        if (arm == v122::ARM_R256_NOP8_EB4) return "r256n4_scan";'
     return once(s, tag, tag + '''
         if (arm == v122::ARM_R256_P128B)      return "p128b_scan";
-        if (arm == v122::ARM_R256_P128B_EB8)  return "p128b_eb8_scan";
+        if (arm == v122::ARM_R256_P128B_M1)   return "p128b_m1_scan";
         if (arm == v122::ARM_R256_P128B_EB8M) return "p128b_eb8m_scan";''')
 
 
@@ -61,8 +61,8 @@ def registry(s):
     extra = (
         '    if (!std::strcmp(name,"p128b_scan"))         return reinterpret_cast<const void*>(v122::r256::prime_scan_db2cta<0,0,false>);\n'
         '    if (!std::strcmp(name,"p128b_scan_fb"))      return reinterpret_cast<const void*>(v122::r256::prime_scan_db2cta<0,0,true>);\n'
-        '    if (!std::strcmp(name,"p128b_eb8_scan"))     return reinterpret_cast<const void*>(v122::r256::prime_scan_db2cta<1,0,false>);\n'
-        '    if (!std::strcmp(name,"p128b_eb8_scan_fb"))  return reinterpret_cast<const void*>(v122::r256::prime_scan_db2cta<1,0,true>);\n'
+        '    if (!std::strcmp(name,"p128b_m1_scan"))      return reinterpret_cast<const void*>(v122::r256::prime_scan_db2cta<0,1,false>);\n'
+        '    if (!std::strcmp(name,"p128b_m1_scan_fb"))   return reinterpret_cast<const void*>(v122::r256::prime_scan_db2cta<0,1,true>);\n'
         '    if (!std::strcmp(name,"p128b_eb8m_scan"))    return reinterpret_cast<const void*>(v122::r256::prime_scan_db2cta<1,1,false>);\n'
         '    if (!std::strcmp(name,"p128b_eb8m_scan_fb")) return reinterpret_cast<const void*>(v122::r256::prime_scan_db2cta<1,1,true>);\n'
     )
@@ -70,14 +70,14 @@ def registry(s):
 
     s = once(s, '    if (!std::strcmp(env,"n9fr"))   return v122::ARM_N9FR;',
              '    if (!std::strcmp(env,"p128b"))  return v122::ARM_R256_P128B;\n'
-             '    if (!std::strcmp(env,"peb8"))   return v122::ARM_R256_P128B_EB8;\n'
+             '    if (!std::strcmp(env,"pm1"))    return v122::ARM_R256_P128B_M1;\n'
              '    if (!std::strcmp(env,"peb8m"))  return v122::ARM_R256_P128B_EB8M;\n'
              '    if (!std::strcmp(env,"n9fr"))   return v122::ARM_N9FR;')
     s = once(s, 'one of: r256, r256e4, r256n, r256n4, n9fr,',
-             'one of: r256, p128b, peb8, peb8m, n9fr, r256e4, r256n, r256n4,')
+             'one of: r256, p128b, pm1, peb8m, n9fr, r256e4, r256n, r256n4,')
     s = once(s, '        case v122::ARM_319:',
              '        case v122::ARM_R256_P128B:      return "ASTRA_R256_P128B";\n'
-             '        case v122::ARM_R256_P128B_EB8:  return "ASTRA_R256_P128B_EB8";\n'
+             '        case v122::ARM_R256_P128B_M1:   return "ASTRA_R256_P128B_M1";\n'
              '        case v122::ARM_R256_P128B_EB8M: return "ASTRA_R256_P128B_EB8M";\n'
              '        case v122::ARM_319:')
 
@@ -85,16 +85,16 @@ def registry(s):
     s = once(s, '    r256_test::run();', '    r256_test::run();\n    require(astra_prime_test::run_cpu_tests(), "PRIME CPU test failed");')
     s = once(s, '    r256_check_gpu();', '    r256_check_gpu();\n    prime_check_gpu();')
 
-    # 4 bench arms: R256_EB6, P128B, P128B_EB8, P128B_EB8M (all share exact R256 packA/packB!)
+    # 4 bench arms: R256_EB6, P128B, P128B_M1, P128B_EB8M (all share exact R256 packA/packB!)
     s = once(s, 'const v122::Arm arms[n_arms]={v122::ARM_R256_EB6,v122::ARM_R256_EB4,v122::ARM_R256_NOP8_EB6,v122::ARM_R256_NOP8_EB4};',
-             'const v122::Arm arms[n_arms]={v122::ARM_R256_EB6,v122::ARM_R256_P128B,v122::ARM_R256_P128B_EB8,v122::ARM_R256_P128B_EB8M};')
+             'const v122::Arm arms[n_arms]={v122::ARM_R256_EB6,v122::ARM_R256_P128B,v122::ARM_R256_P128B_M1,v122::ARM_R256_P128B_EB8M};')
     s = once(s, '''    const void* prod[n_arms]={scan_lookup_v122("r256_scan"),scan_lookup_v122("r256e4_scan"),
         scan_lookup_v122("r256n_scan"),scan_lookup_v122("r256n4_scan")};
     const void* counted[n_arms]={scan_lookup_v122("r256_scan_fb"),scan_lookup_v122("r256e4_scan_fb"),
         scan_lookup_v122("r256n_scan_fb"),scan_lookup_v122("r256n4_scan_fb")};''', '''    const void* prod[n_arms]={scan_lookup_v122("r256_scan"),scan_lookup_v122("p128b_scan"),
-        scan_lookup_v122("p128b_eb8_scan"),scan_lookup_v122("p128b_eb8m_scan")};
+        scan_lookup_v122("p128b_m1_scan"),scan_lookup_v122("p128b_eb8m_scan")};
     const void* counted[n_arms]={scan_lookup_v122("r256_scan_fb"),scan_lookup_v122("p128b_scan_fb"),
-        scan_lookup_v122("p128b_eb8_scan_fb"),scan_lookup_v122("p128b_eb8m_scan_fb")};''')
+        scan_lookup_v122("p128b_m1_scan_fb"),scan_lookup_v122("p128b_eb8m_scan_fb")};''')
 
     # No repack needed between arms (all 4 use exact R256 layout!)
     s = once(s, '''            } else if(i==2) {
@@ -191,7 +191,7 @@ def registry(s):
     s = once(s, old_burst, new_burst)
 
     s = once(s, 'best==0?"r256":best==1?"r256e4":best==2?"r256n":"r256n4"',
-             'best==0?"r256":best==1?"p128b":best==2?"peb8":"peb8m"')
+             'best==0?"r256":best==1?"p128b":best==2?"pm1":"peb8m"')
     s = s.replace('[R256_PAIR]', '[PRIME_PAIR]').replace('[R256_BASE]', '[PRIME_BASE]')
     s = s.replace('[R256_RESULT]', '[PRIME_RESULT]').replace('[R256_BENCH_DONE]', '[PRIME_BENCH_DONE]')
     return s
@@ -217,7 +217,7 @@ def integrate():
     for name in ('Astra-Prime.cuh', 'ada_v122_kernels.cuh'):
         shutil.copy2(K / name, OUT / name)
     with (OUT / 'COMMIT.txt').open('a', encoding='ascii') as f:
-        f.write('AstraPrime_v1=R256_EB6(frozen) vs P128B(EB6+L2::128B+0ILV+31i_rep), P128B_EB8(+clean_EB8), P128B_EB8M(+merged_stage)\n')
+        f.write('AstraPrime_v2=R256_EB6(frozen) vs P128B(EB6+L2::128B+0ILV+32i_rep), P128B_M1(EB6+merged_stage), P128B_EB8M(EB8+merged_stage)\n')
 
 
 def analyze_pipes_and_stalls(lines):
@@ -352,8 +352,8 @@ def audit():
         ('R256_fb',      'r256_scan_db2ctaILi0ELi1ELb1E'),
         ('P128B',        'prime_scan_db2ctaILi0ELi0ELb0E'),
         ('P128B_fb',     'prime_scan_db2ctaILi0ELi0ELb1E'),
-        ('P128B_EB8',    'prime_scan_db2ctaILi1ELi0ELb0E'),
-        ('P128B_EB8_fb', 'prime_scan_db2ctaILi1ELi0ELb1E'),
+        ('P128B_M1',     'prime_scan_db2ctaILi0ELi1ELb0E'),
+        ('P128B_M1_fb',  'prime_scan_db2ctaILi0ELi1ELb1E'),
         ('P128B_EB8M',   'prime_scan_db2ctaILi1ELi1ELb0E'),
         ('P128B_EB8M_fb','prime_scan_db2ctaILi1ELi1ELb1E'),
     ]
@@ -398,8 +398,8 @@ def audit():
     base = report['R256']
     base_int32 = base['pipes'].get('int32_alu', 0)
     base_lsu   = base['pipes'].get('lsu', 0)
-    print('\n=== UPGRADED 9-WAY SM89 SASS + SCOREBOARD + REPLAY AUDIT (Astra-Prime v1) ===', flush=True)
-    for label in ('R256', 'P128B', 'P128B_EB8', 'P128B_EB8M'):
+    print('\n=== UPGRADED 9-WAY SM89 SASS + SCOREBOARD + REPLAY AUDIT (Astra-Prime v2) ===', flush=True)
+    for label in ('R256', 'P128B', 'P128B_M1', 'P128B_EB8M'):
         r = report[label]
         p = r['pipes']
         print(f"{label:10s} | regs={r['regs']:3d} occ={r['occ']} kb={r['loop_kb']:5.2f} bar={r['bar_after']:2d} | "

@@ -1,11 +1,11 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0" || exit /b 1
-title Pearl Ada - Astra-Prime v1 (R256_EB6 vs P128B / P128B_EB8 / P128B_EB8M)
+title Pearl Ada - Astra-Prime v2 (R256_EB6 vs P128B / P128B_M1 / P128B_EB8M)
 set "ADA_V122_ARM=r256"
 if /i "%~1"=="r256" set "ADA_V122_ARM=r256"
 if /i "%~1"=="p128b" set "ADA_V122_ARM=p128b"
-if /i "%~1"=="peb8" set "ADA_V122_ARM=peb8"
+if /i "%~1"=="pm1" set "ADA_V122_ARM=pm1"
 if /i "%~1"=="peb8m" set "ADA_V122_ARM=peb8m"
 if /i "%~1"=="n9fr" set "ADA_V122_ARM=n9fr"
 if not "%~1"=="" if /i not "%~1"=="%ADA_V122_ARM%" goto invalid
@@ -14,9 +14,9 @@ set "POOL=prl-test.suprnova.cc:3390"
 set "WORKER=4070S-PRIME"
 set "SECONDS=0"
 echo.
-echo     Pearl Ada    /    Astra-Prime v1 (Scoreboard-Clean L2::128B + 31i Replay + EB8)    /    GPU %GPU%
+echo     Pearl Ada    /    Astra-Prime v2 (Scoreboard-Clean L2::128B + 32i Replay + Merged-Stage / EB8)    /    GPU %GPU%
 echo.
-echo     [1] Bench       R256_EB6 / P128B / P128B_EB8 / P128B_EB8M (32k Gate + ABBA + 3s Steady)
+echo     [1] Bench       R256_EB6 / P128B / P128B_M1 / P128B_EB8M (32k Gate + ABBA + 3s Steady)
 echo     [2] Mine        Suprnova testnet, %ADA_V122_ARM%, Ctrl+C to stop
 echo.
 choice /c 12 /n /m "Select [1/2] "
@@ -46,7 +46,7 @@ pause
 exit /b 0
 
 :invalid
-echo Usage: Start.bat [r256 ^| p128b ^| peb8 ^| peb8m ^| n9fr]
+echo Usage: Start.bat [r256 ^| p128b ^| pm1 ^| peb8m ^| n9fr]
 goto fail
 :missing
 echo Missing a required file. Extract the entire ZIP to one folder.
