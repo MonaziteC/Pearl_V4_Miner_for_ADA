@@ -263,9 +263,11 @@ def analyze_pipes_and_stalls(lines):
                     replay_blocks.append(blk)
 
     pipes = Counter()
-    hot_true = cold_true = loop_vote = 0
+    hot_true = cold_true = loop_vote = wide_loop = 0
     hot_stalls = hot_hi_stalls = 0
     for pc, ins, st in loop:
+        if 'IMAD.WIDE' in ins:
+            wide_loop += 1
         if pc in cold_pcs:
             cold_true += 1
             continue
@@ -303,6 +305,7 @@ def analyze_pipes_and_stalls(lines):
         cold_true=cold_true,
         loop_total=len(loop),
         loop_vote=loop_vote,
+        wide_loop=wide_loop,
         hot_stalls=hot_stalls,
         hot_hi_stalls=hot_hi_stalls,
         replay_blocks=len(replay_blocks),
