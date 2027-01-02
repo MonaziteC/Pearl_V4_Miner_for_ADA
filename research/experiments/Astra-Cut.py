@@ -101,7 +101,7 @@ def registry(s):
                 v122_launch(fn_nop8_a,dim3(1600*128/32),dim3(256),nullptr,da.p,pa_5p.p);
                 v122_launch(fn_nop8_b,dim3(10240*128/32),dim3(256),nullptr,db.p,pb_5p.p);
                 ck(cudaDeviceSynchronize());
-            }''', '')
+            }''', '            }')
 
     s = once(s, 'std::printf("[R256] epoch_packB_ms R256=%.4f NOP8=%.4f\\n", packB_ms, packB_nop8);',
              'std::printf("[CUT] epoch_packB_ms R256=%.4f (shared across all 4 arms)\\n", packB_ms);')
