@@ -26,8 +26,8 @@
 //          ZERO LDG (11,520 B panel, SMEM_U4PEEL = 46,080 B, 2 CTAs/SM, 42.2 MiB < 48 MiB L2).
 #pragma once
 
-constexpr size_t   SMEM_FPMIX       = SMEM_R256 + 512u; // 38,912 B (2 CTAs/SM)
-constexpr uint32_t FPMIX_LUT_OFF    = 38400u;           // 32 x uint4{sc, inv_sc, sh, clip}
+constexpr size_t   SMEM_FPMIX       = SMEM_R256 + 256u; // 38,656 B (2 CTAs/SM)
+constexpr uint32_t FPMIX_LUT_OFF    = 38400u;           // 32 x uint2{sc, inv_sc} (zero bank conflicts!)
 
 constexpr size_t   STRIDE_U4P       = 11520u;
 constexpr size_t   TILE_BYTES_U4P   = 128u * STRIDE_U4P; // 1,474,560 B (== 128 * STRIDE_5P)
@@ -129,10 +129,9 @@ __device__ __forceinline__ void d14_onehot_oneshot(
     do {
         asm volatile(
             "{\n\t"
-            ".reg .pred choose, nchoose, tiny, neg, do_add, do_sub;\n\t"
-            ".reg .pred p_add0, p_sub0, p_add1, p_sub1;\n\t"
+            ".reg .pred choose, tiny, neg, do_add;\n\t"
             ".reg .u32 idx, bit, aptr, bptr, xa, xb, ea, eb, ma, mb, sh, p, z;\n\t"
-            ".reg .u32 tm, sb, clip, nclip, mask;\n\t"
+            ".reg .u32 tm, sb, mask;\n\t"
             "setp.gt.u32 choose, %1, %0;\n\t"
             "bfind.u32 idx, %4;\n\t"
             "add.u32 aptr, %5, idx;\n\t"
@@ -150,16 +149,9 @@ __device__ __forceinline__ void d14_onehot_oneshot(
             "selp.b32 sb, %11, %10, choose;\n\t"
             "and.b32 sb, sb, bit;\n\t"
             "setp.ne.u32 neg, sb, 0;\n\t"
-            "selp.b32 clip, %13, %12, choose;\n\t"
-            "not.b32 nclip, clip;\n\t"
-            "selp.b32 mask, nclip, clip, tiny;\n\t"
+            "selp.b32 mask, %13, %12, choose;\n\t"
+            "@tiny not.b32 mask, mask;\n\t"
             "xor.pred do_add, tiny, neg;\n\t"
-            "not.pred nchoose, choose;\n\t"
-            "not.pred do_sub, do_add;\n\t"
-            "and.pred p_add0, nchoose, do_add;\n\t"
-            "and.pred p_sub0, nchoose, do_sub;\n\t"
-            "and.pred p_add1, choose,  do_add;\n\t"
-            "and.pred p_sub1, choose,  do_sub;\n\t"
             "shr.u32 ea, xa, 4;\n\t"
             "shr.u32 eb, xb, 4;\n\t"
             "add.u32 sh, ea, eb;\n\t"
@@ -168,10 +160,9 @@ __device__ __forceinline__ void d14_onehot_oneshot(
             "mul.lo.u32 p, ma, mb;\n\t"
             "shl.b32 p, p, sh;\n\t"
             "and.b32 z, p, mask;\n\t"
-            "@p_add0 add.u32 %2, %2, z;\n\t"
-            "@p_sub0 sub.u32 %2, %2, z;\n\t"
-            "@p_add1 add.u32 %3, %3, z;\n\t"
-            "@p_sub1 sub.u32 %3, %3, z;\n\t"
+            "@!do_add neg.s32 z, z;\n\t"
+            "@choose add.u32 %3, %3, z;\n\t"
+            "@!choose add.u32 %2, %2, z;\n\t"
             "}"
             : "+r"(m0), "+r"(m1), "+r"(lo0), "+r"(lo1), "+r"(u)
             : "r"(a_base), "r"(b_base),
@@ -547,11 +538,11 @@ __global__ void __launch_bounds__(256, 2) r256_oneshot_scan_db2cta(
 }
 
 // =========================================================================
-// 2. ASTRA_R256_FPMIX: Zero-MUFU Zero-I2FP INT32->FP32+LSU Pipe Relief (Isolated)
+// 2. ASTRA_R256_FPMIX: Zero-MUFU Zero-I2FP Zero-Spill LDS.64 + FP32 Pipe Relief
 // =========================================================================
 struct FpmixDeferred {
     uint32_t lo0, lo1;
-    uint32_t d0, d1;
+    uint32_t e0, e1;
 };
 
 __device__ __forceinline__ int32_t fpmix_carry_f2i(uint32_t p_old, uint32_t inv_sc_u) {
@@ -562,34 +553,13 @@ __device__ __forceinline__ int32_t fpmix_carry_f2i(uint32_t p_old, uint32_t inv_
     return res;
 }
 
-__device__ __forceinline__ int32_t fpmix_shift_combine(
-    uint32_t lo_u, int32_t hi_b, uint32_t d, uint32_t sh, int32_t neg_j) {
-    int32_t s32;
-    asm("{\n\t"
-        ".reg .u32 hi_sh, lo_sh, sum;\n\t"
-        "shf.l.wrap.b32 hi_sh, 0, %2, %4;\n\t"
-        "shf.r.wrap.b32 lo_sh, %1, 0, %3;\n\t"
-        "add.u32 sum, hi_sh, lo_sh;\n\t"
-        "sub.s32 %0, sum, %5;\n\t"
-        "}"
-        : "=r"(s32)
-        : "r"(lo_u), "r"(hi_b), "r"(d), "r"(sh), "r"(neg_j));
-    return s32;
-}
-
-__device__ __forceinline__ uint32_t fpmix_tri_end_now(
-    uint32_t lo_u, int32_t hi_b, int32_t neg_j, uint32_t d, uint32_t sh, uint32_t sc) {
-    const int32_t s32 = fpmix_shift_combine(lo_u, hi_b, d, sh, neg_j);
-    float f;
-    asm("cvt.rz.f32.s32 %0, %1;" : "=f"(f) : "r"(s32));
-    return __float_as_uint(f * __uint_as_float(sc));
-}
-
+template<bool MASK_E>
 __device__ __forceinline__ uint32_t fpmix_tri_end_defer(
-    uint32_t lut_base, uint32_t lo_u, int32_t hi_b, uint32_t p_old, uint32_t d) {
-    const uint4 L = next_ld_shared_u4(lut_base + (d << 4));
+    uint32_t lut_base, uint32_t lo_u, int32_t hi_b, uint32_t p_old, uint32_t e) {
+    const uint32_t addr = MASK_E ? (lut_base + ((e & 31u) << 3)) : ((lut_base - 1024u) + (e << 3));
+    const uint2 L = next_ld_shared_u2(addr);
     const int32_t neg_j = fpmix_carry_f2i(p_old, L.y);
-    const int32_t s32 = fpmix_shift_combine(lo_u, hi_b, d, L.z, neg_j);
+    const int32_t s32 = r256_shift_combine(lo_u, hi_b, e, neg_j);
     float f;
     asm("cvt.rz.f32.s32 %0, %1;" : "=f"(f) : "r"(s32));
     return __float_as_uint(f * __uint_as_float(L.x));
@@ -618,14 +588,14 @@ __device__ __forceinline__ void r256_fpmix_tri(
         e1 = mx >> 23;
     }
 
-    const uint32_t d0 = e0 & 31u;
-    const uint32_t d1 = e1 & 31u;
-    const uint4 L0 = next_ld_shared_u4(lut_base + (d0 << 4));
-    const uint4 L1 = next_ld_shared_u4(lut_base + (d1 << 4));
+    const uint2 L0 = next_ld_shared_u2(lut_base + ((e0 & 31u) << 3));
+    const uint2 L1 = next_ld_shared_u2(early_hi ? (lut_base + ((e1 & 31u) << 3)) : ((lut_base - 1024u) + (e1 << 3)));
+    const uint32_t sc0 = L0.x, sc1 = L1.x;
     const int32_t pre0 = fpmix_carry_f2i(p0, L0.y);
     const int32_t pre1 = fpmix_carry_f2i(p1, L1.y);
-    const uint32_t clip0 = L0.w;
-    const uint32_t clip1 = L1.w;
+    uint32_t clip0, clip1;
+    asm("bmsk.wrap.b32 %0,0,%1;" : "=r"(clip0) : "r"(e0));
+    asm("bmsk.wrap.b32 %0,0,%1;" : "=r"(clip1) : "r"(e1));
 
     uint32_t m0, m1;
     pending_pair_n9_r256<true>(ap, bp0, bp1, pair, da_dp, db_dp0, db_dp1, m0, m1, d15_bad);
@@ -646,12 +616,11 @@ __device__ __forceinline__ void r256_fpmix_tri(
                      clip0, clip1, r0, r1, lo0, lo1);
     }
 
-    p0 = fpmix_tri_end_now(lo0, hi0, pre0, d0, L0.z, L0.x);
-    p1 = fpmix_tri_end_now(lo1, hi1, pre1, d1, L1.z, L1.x);
+    p0 = r256_tri_end_i32(lo0, hi0, pre0, e0, sc0);
+    p1 = r256_tri_end_i32(lo1, hi1, pre1, e1, sc1);
 }
 
 __device__ __forceinline__ FpmixDeferred r256_fpmix_tri_pre_defer(
-    uint32_t lut_base,
     uint32_t da_p8, uint32_t db_p8,
     uint32_t oa, uint32_t ob,
     uint32_t da_dp, uint32_t db_dp0, uint32_t db_dp1,
@@ -665,10 +634,11 @@ __device__ __forceinline__ FpmixDeferred r256_fpmix_tri_pre_defer(
     uint32_t mx;
     const uint32_t cut = (tops >> 3) + 0x3b003b00u;
     asm("{.reg .b32 mag; abs.f16x2 mag,%1; max.f16x2 %0,mag,%2;}" : "=r"(mx) : "r"(pair), "r"(cut));
-    const uint32_t d0 = (mx >> 7) & 31u;
-    const uint32_t d1 = (mx >> 23) & 31u;
-    const uint32_t clip0 = next_ld_shared_u1(lut_base + (d0 << 4) + 12u);
-    const uint32_t clip1 = next_ld_shared_u1(lut_base + (d1 << 4) + 12u);
+    const uint32_t e0 = mx >> 7;
+    const uint32_t e1 = mx >> 23;
+    uint32_t clip0, clip1;
+    asm("bmsk.wrap.b32 %0,0,%1;" : "=r"(clip0) : "r"(e0));
+    asm("bmsk.wrap.b32 %0,0,%1;" : "=r"(clip1) : "r"(e1));
 
     uint32_t m0, m1;
     pending_pair_n9_r256<true>(ap, bp0, bp1, pair, da_dp, db_dp0, db_dp1, m0, m1, d15_bad);
@@ -688,7 +658,7 @@ __device__ __forceinline__ FpmixDeferred r256_fpmix_tri_pre_defer(
         d14_onehot_u(da_p8, db_p8, oa, ob, ta_cold, tb0, tb1, sx0, sx1,
                      clip0, clip1, r0, r1, lo0, lo1);
     }
-    return FpmixDeferred{lo0, lo1, d0, d1};
+    return FpmixDeferred{lo0, lo1, e0, e1};
 }
 
 template<bool COUNT_FB>
@@ -717,9 +687,7 @@ __global__ void __launch_bounds__(256, 2) r256_fpmix_scan_db2cta(
         const uint32_t d = tx;
         const uint32_t sc     = (d + 103u) << 23;                 // 2^(d - 24)
         const uint32_t inv_sc = 0x80000000u | ((151u - d) << 23); // -2^(24 - d)
-        const uint32_t sh     = (14u - d) & 31u;                  // 14 - d
-        const uint32_t clip   = (1u << d) - 1u;                   // (1 << d) - 1
-        reinterpret_cast<uint4*>(dyn_smem + FPMIX_LUT_OFF)[d] = make_uint4(sc, inv_sc, sh, clip);
+        reinterpret_cast<uint2*>(dyn_smem + FPMIX_LUT_OFF)[d] = make_uint2(sc, inv_sc);
     }
 
     const unsigned row0 = wr * 16u + g;
@@ -899,7 +867,7 @@ __global__ void __launch_bounds__(256, 2) r256_fpmix_scan_db2cta(
 
             if constexpr (j == 2) {
                 tp_j2r1 = r256_fpmix_tri_pre_defer(
-                    lut_base, da_p8, db_p8, 128u, 256u,
+                    da_p8, db_p8, 128u, 256u,
                     da_dp + 32u, dp_b0, dp_b1,
                     ap1_h, bp0_c, bp1_c, ta1_h, tb0, tb1, pair1,
                     prev[2][2], prev[2][3],
@@ -932,14 +900,14 @@ __global__ void __launch_bounds__(256, 2) r256_fpmix_scan_db2cta(
         const uint32_t dp_b0 = db_dp + 96u;
         const uint32_t dp_b1 = dp_b0 + 4u;
         const FpmixDeferred tp0 = r256_fpmix_tri_pre_defer(
-            lut_base, da_p8, db_p8, 0u, 384u,
+            da_p8, db_p8, 0u, 384u,
             da_dp, dp_b0, dp_b1,
             ap0_h, bp0_c, bp1_c, ta0_h, tb0, tb1, t6,
             prev[3][0], prev[3][1],
             (uint32_t(vv_c[0]) << 6) + 0x40000000u,
             (uint32_t(vv_c[1]) << 6) + 0x40000000u, d15_bad);
         const FpmixDeferred tp1 = r256_fpmix_tri_pre_defer(
-            lut_base, da_p8, db_p8, 128u, 384u,
+            da_p8, db_p8, 128u, 384u,
             da_dp + 32u, dp_b0, dp_b1,
             ap1_h, bp0_c, bp1_c, ta1_h, tb0, tb1, t7,
             prev[3][2], prev[3][3],
@@ -954,12 +922,12 @@ __global__ void __launch_bounds__(256, 2) r256_fpmix_scan_db2cta(
             bar_pin_acc ^= clk_u;
         }
 
-        prev[2][2] = fpmix_tri_end_defer(lut_base, tp_j2r1.lo0, hi_j2r1_0, prev[2][2], tp_j2r1.d0);
-        prev[2][3] = fpmix_tri_end_defer(lut_base, tp_j2r1.lo1, hi_j2r1_1, prev[2][3], tp_j2r1.d1);
-        prev[3][0] = fpmix_tri_end_defer(lut_base, tp0.lo0, hi_c[0], prev[3][0], tp0.d0);
-        prev[3][1] = fpmix_tri_end_defer(lut_base, tp0.lo1, hi_c[1], prev[3][1], tp0.d1);
-        prev[3][2] = fpmix_tri_end_defer(lut_base, tp1.lo0, hi_c[2], prev[3][2], tp1.d0);
-        prev[3][3] = fpmix_tri_end_defer(lut_base, tp1.lo1, hi_c[3], prev[3][3], tp1.d1);
+        prev[2][2] = fpmix_tri_end_defer<true>(lut_base, tp_j2r1.lo0, hi_j2r1_0, prev[2][2], tp_j2r1.e0);
+        prev[2][3] = fpmix_tri_end_defer<false>(lut_base, tp_j2r1.lo1, hi_j2r1_1, prev[2][3], tp_j2r1.e1);
+        prev[3][0] = fpmix_tri_end_defer<true>(lut_base, tp0.lo0, hi_c[0], prev[3][0], tp0.e0);
+        prev[3][1] = fpmix_tri_end_defer<false>(lut_base, tp0.lo1, hi_c[1], prev[3][1], tp0.e1);
+        prev[3][2] = fpmix_tri_end_defer<true>(lut_base, tp1.lo0, hi_c[2], prev[3][2], tp1.e0);
+        prev[3][3] = fpmix_tri_end_defer<false>(lut_base, tp1.lo1, hi_c[3], prev[3][3], tp1.e1);
     };
 
     const uint8_t* next_ptr = panel_base + STRIDE_R256;
@@ -1165,28 +1133,26 @@ __device__ __forceinline__ R256Pending u4p_tri_pre(
     // {6, 7} decode: 0->0, 1 pos->36/49, 1 neg->42, >=2-> >=72 (>= 64 -> bit-OR >= 64, 0 IMNMX!)
     uint32_t cold_flag;
     asm("{\n\t"
-        ".reg .b32 mag, cut, m0, m1, t_any, m_or;\n\t"
+        ".reg .b32 mag, cut, t_any, m_or;\n\t"
         ".reg .pred c0, c1, d0, d1, d_any, f_any, g_any, n0, n1;\n\t"
-        "abs.f16x2 mag, %3;\n\t"
+        "abs.f16x2 mag, %5;\n\t"
         "mov.b32 cut, 0x46804680; setp.ge.f16x2 c0|c1, mag, cut;\n\t"
         "mov.b32 cut, 0x47004700; setp.ge.f16x2 d0|d1, mag, cut;\n\t"
         "or.pred d_any, d0, d1;\n\t"
-        "mov.b32 m0, %4; mov.b32 m1, %5;\n\t"
-        "@c0 add.u32 m0, m0, %6;\n\t"
-        "@c1 add.u32 m1, m1, %7;\n\t"
+        "@c0 add.u32 %3, %3, %6;\n\t"
+        "@c1 add.u32 %4, %4, %7;\n\t"
         "lop3.b32 t_any, %8, %9, %10, 0xfe;\n\t"
         "setp.ne.or.u32 f_any, t_any, 0, d_any;\n\t"
-        "or.b32 m_or, m0, m1;\n\t"
+        "or.b32 m_or, %3, %4;\n\t"
         "setp.ge.or.u32 g_any, m_or, 64, f_any;\n\t"
-        "setp.eq.and.u32 n0, m0, 42, !g_any;\n\t"
-        "setp.eq.and.u32 n1, m1, 42, !g_any;\n\t"
+        "setp.eq.and.u32 n0, %3, 42, !g_any;\n\t"
+        "setp.eq.and.u32 n1, %4, 42, !g_any;\n\t"
         "@n0 add.u32 %0, %0, %11;\n\t"
         "@n1 add.u32 %1, %1, %12;\n\t"
         "selp.u32 %2, 1, 0, g_any;\n\t"
         "}"
-        : "+r"(lo0), "+r"(lo1), "=r"(cold_flag)
-        : "r"(pair),
-          "r"(c12_0), "r"(c12_1), "r"(cx_0), "r"(cx_1),
+        : "+r"(lo0), "+r"(lo1), "=r"(cold_flag), "+r"(c12_0), "+r"(c12_1)
+        : "r"(pair), "r"(cx_0), "r"(cx_1),
           "r"(ta), "r"(tb0), "r"(tb1),
           "r"(clip0), "r"(clip1));
 

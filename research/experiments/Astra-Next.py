@@ -365,7 +365,7 @@ def audit():
             if label.startswith('U4PEEL'):
                 dyn_smem = 46080
             elif label.startswith('FPMIX'):
-                dyn_smem = 38912
+                dyn_smem = 38656
             else:
                 dyn_smem = 38400
             vals['occ'] = api.sm89_max_blocks(vals['regs'], dyn_smem + vals['smem'])

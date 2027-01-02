@@ -18,7 +18,7 @@ namespace v122 {
 __global__ void next_ptx_probe(int32_t* out_c12, int32_t* out_cx, int32_t* out_ok) {
     __shared__ __align__(128) uint8_t s_a[512];  // [0..255]=am, [256..511]=a10
     __shared__ __align__(128) uint8_t s_b[256];  // [0..127]=bm, [128..255]=b10
-    __shared__ __align__(128) uint4   s_lut[32];
+    __shared__ __align__(128) uint2   s_lut[32];
     __shared__ __align__(128) uint8_t s_p8a[32];
     __shared__ __align__(128) uint8_t s_p8b[64];
 
@@ -47,9 +47,7 @@ __global__ void next_ptx_probe(int32_t* out_c12, int32_t* out_cx, int32_t* out_o
         const uint32_t d = lane;
         const uint32_t sc     = (d + 103u) << 23;
         const uint32_t inv_sc = 0x80000000u | ((151u - d) << 23);
-        const uint32_t sh     = (14u - d) & 31u;
-        const uint32_t clip   = (1u << d) - 1u;
-        s_lut[d] = make_uint4(sc, inv_sc, sh, clip);
+        s_lut[d] = make_uint2(sc, inv_sc);
     }
     s_p8a[lane]      = uint8_t(((lane % 10u) << 4) | (8u + (lane & 7u)));
     s_p8b[lane]      = uint8_t((((lane * 3u) % 9u) << 4) | (8u + ((lane * 5u) & 7u)));
@@ -75,7 +73,7 @@ __global__ void next_ptx_probe(int32_t* out_c12, int32_t* out_cx, int32_t* out_o
 
     // 2. FPMIX carry probe across d = 0..14
     const uint32_t d = lane % 15u;
-    const uint4 L = r256::next_ld_shared_u4(smem_addr(s_lut) + (d << 4));
+    const uint2 L = r256::next_ld_shared_u2(smem_addr(s_lut) + (d << 3));
     const float val = ((lane & 1u) ? -1.0f : 1.0f) * ldexpf(1.375f, int(d) - 5);
     const uint32_t p0 = (lane == 0u) ? 0u : __float_as_uint(val);
     int32_t ref_i;
